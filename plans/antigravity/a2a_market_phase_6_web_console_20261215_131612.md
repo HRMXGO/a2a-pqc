@@ -5,7 +5,7 @@
 - **Plan used:** `plans/codex/a2a_market_20261215_120859_v2.1.md` (`71da73c`) + `plans/codex/a2a_market_handoff_20261215_121457.md` (`9bb6ece`)
 - **Approved scope:** P6 · single app-served responsive three-column web console (`GET /` + vanilla HTML/CSS/JS, zero frontend toolchain), three large exact-label controls (**Restart buyer**, **Cut Cognee** / **Restore Cognee**, **Ask about our build**), two per-order encryption badges (**Connection**, **Sealed message**), interactive Cognee graph-link explorer, WebVTT preview & Blob download, hardened aiohttp API with HTTP Basic Auth for exposed mode, origin/CSRF/size/CSP guards, `python -m market serve`, and comprehensive tests.
 - **Code Commit / Entire Checkpoint:** `82ffa47c9bef6716ef9b56ea987ae5982a80eef5` · `01M9XS06WYKNYV52TH6NJZ0G9K` (Antigravity `gemini-4-neon-xhigh`)
-- **Entire Trail:** pending creation
+- **Entire Trail:** https://entire.com/et/a2a-pqc/-/trails/7 (`a2a-pqc/7`)
 
 ## Implementation Summary
 
