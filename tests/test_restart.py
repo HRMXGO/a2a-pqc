@@ -1,3 +1,12 @@
+"""Opt-in live Cognee + Anthropic end-to-end proof (M1-M5). Makes paid calls.
+
+Skipped unless MARKET_LIVE_E2E=1 is set, so a bare `pytest -q` never makes
+paid or network calls. Run it explicitly and confirm the output says
+`1 passed` (a skip is not a proof):
+
+    MARKET_LIVE_E2E=1 python -m pytest -q -rs tests/test_restart.py
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +18,7 @@ import subprocess  # nosec B404
 import sys
 import time
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
@@ -19,6 +29,21 @@ from market.peers import PeerCluster
 from tests.test_peers import _free_port_block
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+LIVE_E2E_ENV = "MARKET_LIVE_E2E"
+
+# M5 must refuse for a memory reason; a TLS, port or peer failure is not a pass.
+M5_REFUSAL_CODES = frozenset({"incomplete_evidence", "memory_unavailable"})
+
+
+def live_e2e_enabled(env: Mapping[str, str]) -> bool:
+    return env.get(LIVE_E2E_ENV) == "1"
+
+
+pytestmark = pytest.mark.skipif(
+    not live_e2e_enabled(os.environ),
+    reason=f"paid live Cognee/Anthropic suite; set {LIVE_E2E_ENV}=1 to run it",
+)
 
 
 def _run_market(
@@ -54,8 +79,8 @@ def _run_market(
 def test_live_restart_m1_to_m5_and_paired_recall_latency(tmp_path: Path) -> None:
     """Opt-in live Cognee + Anthropic Opus 5.5 end-to-end M1-M5 integration test.
 
-    Runs only when explicitly invoked (`pytest -q tests/test_restart.py`) and
-    requires an authorized provider key in the environment or ignored `.env`.
+    Skipped unless MARKET_LIVE_E2E=1 is set; requires an authorized provider
+    key in the environment or ignored `.env`.
     """
     state_dir = tmp_path / "state"
     seeds_dir = tmp_path / "seeds"
@@ -217,6 +242,7 @@ def test_live_restart_m1_to_m5_and_paired_recall_latency(tmp_path: Path) -> None
             )
             assert rc_m5 != 0
             assert m5_out.get("status") == "error"
+            assert m5_out.get("reason_code") in M5_REFUSAL_CODES, m5_out
             hits_after = (await cluster.broker_health())["telemetry"]["request_count"]
             assert hits_after == hits_before, "Relay must receive ZERO requests during M5 ablation!"
 
