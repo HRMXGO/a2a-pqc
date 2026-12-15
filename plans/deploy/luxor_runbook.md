@@ -103,8 +103,11 @@ deploy/luxor_deploy.sh run python -m market load                  # ONCE: live C
 deploy/luxor_deploy.sh run python -m market load-build            # reviewed build excerpt
 deploy/luxor_deploy.sh restart               # serve; public /health must say app=caption-market
 python3 -I deploy/luxor_verify_app.py "$(deploy/luxor_deploy.sh url)" anon page buy feedback buy:Pine \
-  restart-buyer buy:Pine cut restore buy:Pine
+  restart-buyer buy:Pine cut restore buy:Pine build:01M9XPYBVCY5ZFYDPGT8AR18EP
 ```
+
+The `cut` step expects fail-closed `HTTP 503`, `status=error`, `reason_code=memory_disconnected`; `409/refused`
+is reserved for `no_eligible_seller` (v2.1:150; corrected with AGYBLD at P8).
 
 `deploy/luxor_verify_app.py` reads the Basic Auth credentials from `deploy/.env.luxor`, never prints them,
 and sends `Origin: <public URL>` and `X-Caption-Desk: 1` on API writes, as the browser does. If anything

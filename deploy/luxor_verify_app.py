@@ -8,8 +8,10 @@ Usage: python3 -I deploy/luxor_verify_app.py URL STEP [STEP ...]
   buy[:SELLER]    POST /api/buy -> status selected (and seller name == SELLER if given)
   feedback        POST /api/feedback {"mode":"speakers","cap":5} (producer correction F1 into Cognee)
   restart-buyer   POST /api/restart-buyer -> new buyer PID != old PID
-  cut             POST /api/cognee-access {"connected": false}, then POST /api/buy must be refused (409)
+  cut             POST /api/cognee-access {"connected": false}, then POST /api/buy must fail closed:
+                  HTTP 503, status=error, reason_code=memory_disconnected
   restore         POST /api/cognee-access {"connected": true}
+  build[:ID]      POST /api/build-answer -> an Entire checkpoint id (== ID if given)
 Credentials: MARKET_DEMO_USER / MARKET_DEMO_PASSWORD from --env-file (default deploy/.env.luxor). Never printed.
 Exit 0 only if every step passes.
 """
@@ -150,10 +152,19 @@ def main(argv: list[str]) -> int:
         elif name == "cut":
             s1, _, p1, _ = c.req("POST", "/api/cognee-access", {"connected": False})
             s2, _, p2, ms = c.req("POST", "/api/buy")
-            ok = s1 == 200 and s2 == 409 and isinstance(p2, dict) and p2.get("status") == "refused"
+            # Disconnected memory fails closed: HTTP 503, status=error, reason_code=memory_disconnected
+            # (409/refused is reserved for no_eligible_seller, v2.1:150).
+            ok = (s1 == 200 and s2 == 503 and isinstance(p2, dict) and p2.get("status") == "error"
+                  and p2.get("reason_code") == "memory_disconnected")
             report(step, ok, f"cut HTTP {s1} ({p1.get('status') if isinstance(p1, dict) else p1!r:.60}); buy HTTP {s2} in "
                              f"{ms:.0f} ms status={p2.get('status') if isinstance(p2, dict) else ''} "
                              f"reason={p2.get('reason_code') if isinstance(p2, dict) else ''}")
+        elif name == "build":
+            s, _, p, ms = c.req("POST", "/api/build-answer")
+            cp = re.search(r"01[0-9A-HJKMNP-TV-Z]{24}", json.dumps(p))
+            got = cp.group(0) if cp else None
+            ok = s == 200 and (got == want if want else bool(got))
+            report(step, ok, f"HTTP {s} in {ms:.0f} ms checkpoint_id={got}")
         elif name == "restore":
             s, _, p, _ = c.req("POST", "/api/cognee-access", {"connected": True})
             report(step, s == 200, f"HTTP {s} status={p.get('status') if isinstance(p, dict) else p!r:.60}")
