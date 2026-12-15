@@ -1,3 +1,5 @@
+# Caption Desk · build state
+
 **Opened 2026-12-15 12:14:57 PST -0800 · A2A_PQC · Codex handoff batch · no implementation yet**
 
 Lane `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC` on `A2A_PQC`
@@ -5,6 +7,8 @@ Lane `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC` on `A2A_PQC`
 Lane base `0831f3287e403e3a15baa3a5ea87c6789cbbf375` (main) · audit baseline `7fb75b8a694c4dee3a28c30ca0e7e845308e7805` · HEAD at writing `f8af2f6995ff61e1bab103261a8f97c9507d8403`.
 
 **Coordinator addendum · 12:16 PST.** The one-page UI is mandatory. Show the job and two agents with status, the timed hire/refusal decision and returned Cognee sources, excerpts and graph links. Include large **Restart buyer**, **Cut Cognee** and **Ask about our build** controls. Each order needs two badges for its negotiated TLS group and a preview of its sealed ciphertext. Use simple, plain-language labels. No Waka or frontend toolchain. The build question and reviewed checkpoint ingestion move from stretch into core. See the paired handoff for the revised process boundary.
+
+**Provider addendum · 12:18 PST.** Coordinator selected Anthropic Opus 5.5 and local FastEmbed MiniLM, 384 dimensions. No OpenAI credentials or fallback. Use the coordinator-supplied configuration in the paired handoff. First use downloads the embedding model from Hugging Face. No env reads in the planner. Never print the file or its values. Phase 1 remains keyless.
 
 **Owner from Phase 1** — Antigravity, Gemini 4 Neon (XHigh), in this lane. Update this exact file in place. Pair it with the [implementation handoff](a2a_market_handoff_20261215_121457.md) and [selected v2.1](a2a_market_20261215_120859_v2.1.md) (`71da73c`, 9.30 / 9.80, mean 9.55). This is the live implementation index. Preserve the earlier planner history.
 
@@ -39,7 +43,7 @@ P2L stays visible if the key is late. Independent offline work may proceed. A fa
 
 | Item / owner | Initial evidence | Next evidence to record |
 |---|---|---|
-| Provider / user and implementer | `.env` absent at 12:14, user adding key | Presence and authorization only, provider/model names, real CHUNKS shape and graph readback, no secrets |
+| Provider / user and implementer | `.env` absent at 12:14, present and ignored at 12:18. Key validity untested | Record only presence, approval, cache warmup, actual CHUNKS shape and graph proof. No values or secrets |
 | Memory / implementer | No loaded run | Private run label, two domain UUIDs plus build UUID, fresh PID, actual hire, refusal with Cognee cut, restored hire and sourced build answer |
 | Performance / implementer | v2.1 lines 198–208. Setup-only median 19.136 ms fresh vs 0.0664 ms resident | Equal-operation cold/warm recall, full encrypted order, median/p95, failures, actual speed factors, correct-output impact |
 | Security / implementer | No tests or scans run | Focused/full commands, per-file coverage and omissions, SAST/SCA results, fixes and reruns |
