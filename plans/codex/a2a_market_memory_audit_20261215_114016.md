@@ -1,0 +1,41 @@
+# First audit · Cognee persistence and runtime
+
+**2026-12-15 11:40:16 PST -0800 · A2A_PQC · Codex · planning only**
+
+Lane `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC` on `A2A_PQC`
+
+Lane base `0831f3287e403e3a15baa3a5ea87c6789cbbf375` (main) · audit baseline `7fb75b8a694c4dee3a28c30ca0e7e845308e7805` · HEAD at writing `921a3e5f944f2761efb643974ef5e6c9977eeda0`.
+
+**Scope and evidence.** `plans/BRIEF.md:22–32`, Statement 17–21, 28–34, 109–167, [profile](a2a_market_qualification_audit_20261215_113734.md) and [workflow](a2a_market_product_audit_20261215_113912.md). There is no app, DB, interface, dataset writer, reader, provider config, migration, CI or test in the tree. `.gitignore:1–4` protects only part of the future runtime. All choices below are proposals. No code executed from dependencies.
+
+## Compatibility and SDK inspection
+
+- The [1.6.13 release](https://pypi.org/project/cognee/1.6.13/) requires Python ≥3.10 and <3.15. The event's bare `python3` fails this constraint here (3.15.2). Use `/opt/homebrew/opt/python@3.14/bin/python3.14` for the venv. Python 3.14.3 and its OpenSSL 3.6.2 support TLS 1.3. [Ladybug](https://pypi.org/project/ladybug/0.22.3/), [ONNX Runtime](https://pypi.org/project/onnxruntime/1.32.0/) and [Torch](https://pypi.org/project/torch/2.15.0/) publish matching arm64 wheels. Availability is not a solver, install, download or latency test.
+- Primary proposal for a timed build **if already approved** is a configured OpenAI provider for extraction and embedding per Statement 120–124. Otherwise select the release's local `cognee[gliner]==1.6.13` path at kickoff, CPU extraction plus FastEmbed. Its extra brings Torch and first-use model downloads. Establish graph viability immediately. Do not wait an hour to switch or silently incur spend. No Docker or MCP dependency.
+- Static source below is relative to `cognee/` in the [published wheel](https://pypi.org/project/cognee/1.6.13/#files), verified SHA-256 `c5fb7986f6529189446ce610a34233c06419363c295f519bcbf737c706c8290e`. This is evidence for designing the adapter, not a claim of observed results.
+
+| Source and symbol | Consequence for the proposed adapter |
+|---|---|
+| `__init__.py:24–35,50,77–80`, `shared/env_file.py:15–24,99–122`, `base_config.py:23–27,98–102`, `shared/utils.py:575` | Pin the env file, roots and telemetry choice **before** importing Cognee. Its env search and override can defeat assumptions. Keep absolute per-run system/data/cache/log directories under ignored state across invocations. Reject provider or root drift. |
+| `api/v1/remember/remember.py:1294–1309,1355–1404,2394–2414` | Use awaited `remember(text, dataset_name=..., run_in_background=False, self_improvement=False)` per source, no session ID. Require completed status and same nonempty dataset UUID, then verify by recall. Session acknowledgment alone may precede graph sync. |
+| `api/v1/recall/recall.py:539–575,724–742,782–807,978–1010,1133–1156,1230–1248` | Scope explicitly to graph and one dataset UUID. No free-text job or secrets in search history. Pin query type. Results are tagged entries. Reject markers, foreign IDs, errors, partial or empty results. |
+| `modules/search/types/SearchType.py:35–37,57–58,76–79`, `modules/retrieval/graph_completion_retriever.py:156–195,364–384,434–436` | Graph completion traverses triplets. CHUNKS alone is a vector lookup. Do not enable raw Cypher. Start with graph completion in context-only mode. |
+| `modules/search/methods/get_retriever_output.py:120–157`, `modules/recall/methods/normalize_search_payload.py:129–163`, `modules/recall/types/SearchResultItem.py:49–82` | `entry.text` can contain the whole rendered prompt including the question. `entry.metadata["evidence"]` is the structured reference list if available. No generation needed to make a selection. |
+| `modules/graph/utils/resolve_edges_to_text.py:38–61,87–91,102–133`, `modules/retrieval/utils/evidence.py:110–182,185–225` | Graph nodes can expose chunk text in delimited blocks. Graph edges expose IDs and relationship names. Source-segment links depend on provenance lookup. Verify actual returned shape and stable source coverage on the host before committing to a parser. |
+| `modules/retrieval/chunks_retriever.py:83–95`, `modules/recall/methods/normalize_search_payload.py:79–100` | If the renderer is unsuitable, test a graph-edge endpoint to chunk-ID join with a second CHUNKS call. Null identifiers are possible. Never trust a match by rank alone. |
+
+## Proposed persistence contract
+
+Use one synthetic workshop dataset, two brief source records and one optional append-only correction. Each short, normalized one-line record has source ID, version and strict typed fields in a fixed sentence or grammar. Graph query text contains no record or answer. Retrieve graph context with references, `top_k=32` on this tiny graph. Parse only complete node bodies matching the known grammar. Require actual graph-edge evidence, exact record digests and a complete evidence set. Dedupe identical bodies. Show validated facts and relation provenance. No model-generated action or parsing the question. If the renderer omits bodies, verify the alternative join above during the first-hour spike before choosing one adapter. No runtime downgrade or raw-text-only fallback.
+
+Input files are read only by `load`. Before mutating, lock one local workspace and atomically mark it pending. Persist only schema, SDK/provider identity, UUID and expected content digests as readiness metadata. Advance to ready only after graph readback of all expected records. This cannot answer a query on its own. Same input is a verified no-op, drift or partial mutations block. Never recover a failed correction by serving pre-correction facts. Archive failed state, rebuild isolated memory explicitly from samples and re-apply confirmed feedback. No migrations, serving of mixed schema, or concurrent access.
+
+## Proof obligations and consequences
+
+- **Refuted** that a nonempty result proves success. A system entry or templated prompt echo suffices to defeat that test. Use synthetic hostile and partial responses, and prove an empty graph cannot trigger work.
+- **Refuted** that an ingest success proves durable recall. Session writes can be asynchronous. Real test must close the writer, hide inputs, ask in a different PID, append feedback, exit, then repeat the task. Test interrupted feedback and deleted graph with readiness retained.
+- **Proven for the proposed state machine by enumeration.** Absent, pending and incompatible states have no send transition. Only ready plus complete fresh evidence can reach ranking. Assert all combinations including reversed record order, missing correction and lock contention. This does not defend against a hostile host rewriting both data and digests.
+- **Direct work** is one SDK adapter, an allowlisted writer, readiness journal and readback. **Downstream** the buyer receives typed facts or a refusal. Certificates, endpoints, output and raw job text stay out of the graph. Local graph, model downloads and diagnostics cost disk and startup time. Test never leaking env, prompts or local paths into the demo.
+- **No running baseline.** Time imports, ingestion, first and repeated recalls, and complete fresh-process asks separately. Target 100× by removing repeated ingest and answer generation. Hypothesis 2–10× over re-ingest plus recall, possibly near 1× if imports or embeddings dominate. One retrieval is preferred. No bypass for speed. Measure same data, provider and machine, including failures. Open dependencies are approval for any hosted calls, network/model availability, and live retrieval shape.
+
+**Read-only commands** — `python3 --version`, absolute Python 3.14 SSL probe, `curl -fsSL https://pypi.org/pypi/cognee/1.6.13/json`, Python stdlib in-memory PyPI metadata and SHA-verified zip reads, scoped Git comparisons and ignore probes passed. One guessed module name was absent. The wheel index identified `hybrid_retriever.py`, inspected at 408–417, which reports no cited chunks for context-only hybrid. No pip install, paid call, code build, database initialization, runtime timing or app test. The security pass must define safe output, keys and diagnostics.
