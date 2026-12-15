@@ -1,0 +1,39 @@
+# A2A PQC marketplace: planner handoff and index (claude)
+
+- Timezone: America/Los_Angeles (PST). Started 2026-12-15 11:33 PST.
+- Repo: `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC` (lane worktree), branch `A2A_PQC`,
+  base commit `7fb75b8` ("Enable Entire ... planner brief and folders"). Main checkout:
+  `/Users/pmendez_hrmxgo/orca/projects/A2A_PQC` on `main` (`0831f32`).
+- Role: Claude planner, one of three blind planners (Claude, Codex, Antigravity). Planning only. Writes only under
+  `plans/claude/`. Never opens `plans/codex/` or `plans/antigravity/` before all three v2 plans exist.
+
+## The user's words (verbatim, from plans/BRIEF.md)
+- "I want to contemplate the posibility of buildign a A2A marketplace with double layer of encryption."
+- "make sure we use entire instead of github and cognee."
+- Binding: "Agentic AI Hackathon 2.0: Official Problem Statement" (Agents With Memory, Powered by Cognee and Entire).
+  All five Mandatory Requirements are hard constraints.
+
+Source of the problem statement: the user pasted it to the coordinator session (Claude session `535d52ed`, same
+worktree). This planner extracted only that pasted block, verbatim, to its scratchpad; nothing else from the
+coordinator session was read.
+
+## Decisions
+User decisions (binding): use Entire (no GitHub); use Cognee; plan a greenfield build; sample data only; `.env`
+never committed; no Docker unless justified; one implementer, ~2.5 h; submissions close 16:30 PST.
+
+Everything else in these artifacts is the planner's **proposal**, marked as such.
+
+## Artifacts
+| Step | Path | Status |
+|---|---|---|
+| Handoff (this file) | `plans/claude/a2a_pqc_marketplace_handoff_20261215_113644.md` | done |
+| Audit pass 1: requirements, platform, Entire | `plans/claude/a2a_pqc_marketplace_platform_audit_*.md` | pending |
+| Audit pass 2: two encryption layers | `plans/claude/a2a_pqc_marketplace_crypto_audit_*.md` | pending |
+| Audit pass 3: Cognee memory | `plans/claude/a2a_pqc_marketplace_memory_audit_*.md` | pending |
+| v1 plan | `plans/claude/a2a_pqc_marketplace_*_v1.md` | pending |
+| Second audit | `plans/claude/a2a_pqc_marketplace_second_audit_*.md` | pending |
+| v2 plan | `plans/claude/a2a_pqc_marketplace_*_v2.md` | pending |
+
+## Approval status
+None. Planning only. In Orca the cross-scoring protocol (`orca-dual-agent.md`) selects the plan; the brief says
+cross-scoring instructions follow when all three v2 plans exist.
