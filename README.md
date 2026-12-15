@@ -15,10 +15,10 @@ Without persistent memory, a buyer repeatedly picks the cheapest offer and the p
 
 1. **Load-bearing Cognee memory (`market/memory.py`, `market/buyer.py`)**:
    - Two tiny synthetic sources in separate domain datasets:
-     - `data/offers.txt` -> `caption_offers_v1` (`M1`, `P1`)
-     - `data/brief.txt` -> `harbor_rules_v1` (`B1`, plus producer correction `F1`)
-   - One isolated build-decision dataset (`caption_build_v1`) loaded strictly from the reviewed single-line excerpt `data/build_decision.txt`, never queried during seller selection.
-   - Deterministic buyer evaluation joins per-dataset `SearchType.CHUNKS` records (never parsing generated prompts) and fails closed on missing facts, conflicting IDs, provider drift, or disconnected memory.
+     - `data/offers.txt` → `caption_offers_v1` (`M1`, `P1`)
+     - `data/brief.txt` → `harbor_rules_v1` (`B1`, plus producer correction `F1`)
+   - One isolated build-decision dataset (`caption_build_v1`) loaded strictly from the fixed reviewed single-line excerpt `data/build_decision.txt`, never queried during seller selection.
+   - Deterministic buyer evaluation joins per-dataset `SearchType.CHUNKS` records (never parsing generated prompts), requires real `graph_edge` evidence per domain on load/feedback, enforces an empty private `COGNEE_ENV_FILE` and effective-config verification, and fails closed on missing facts, conflicting IDs, provider drift, or disconnected memory (persisted cutoff file under `<run_dir>` checked before and after recall).
 2. **Two independent encryption layers (`market/wire.py`, `market/peers.py`)**:
    - **Layer 1 (Transport):** Verified **TLS 1.3** (`minimum_version = maximum_version = TLSv1_3`, `CERT_REQUIRED`, pinned in-process P-256 leaf certs) on both buyer → broker and broker → seller hops, with a pure-Python RFC 8446 ServerHello group observer (observed `TLSv1.3 / TLS_AES_256_GCM_SHA384 / X25519MLKEM768` on macOS OpenSSL 3.6.2).
    - **Layer 2 (Application E2E):** Independent pre-provisioned 256-bit directional **AES-256-GCM** keys per seller (`order` and `receipt` directions), fresh 12-byte random nonces with per-epoch replay guards, and canonical JSON AAD bound to `{v, buyer, seller, epoch, order_id, direction, suite, extension}`. The relay holds **zero** application keys and sees only ciphertext previews.
@@ -26,7 +26,18 @@ Without persistent memory, a buyer repeatedly picks the cheapest offer and the p
 3. **App-served one-page UI (`market/web.py`, `market/static/`)**:
    - Vanilla HTML, CSS, and JS served directly by aiohttp (no frontend toolchain, no external CDN, restrictive CSP, no `innerHTML` or `localStorage`).
    - Three columns: **Marketplace** (job + seller cards + Buy captions + Update workshop rule), **Decision timeline** (measured timings, **Connection** & **Sealed message** badges, cue preview + WebVTT download), and **Memory** (sources, returned excerpts, clickable graph links).
-   - Three large demo controls: **Restart buyer** (replaces the isolated Cognee-owning child process with a verified new PID), **Cut Cognee** / **Restore Cognee** (reversible adapter-boundary disconnect proving refusal with zero seller traffic), and **Ask about our build** (fresh Cognee recall on `caption_build_v1`).
+   - Three large demo controls: **Restart buyer** (replaces the isolated Cognee-owning child process with a verified new PID), **Cut Cognee** / **Restore Cognee** (reversible persisted disconnect proving refusal with zero seller traffic), and **Ask about our build** (fresh Cognee recall on `caption_build_v1`).
+
+## Entire Build Decision Story (M4)
+
+- **Code checkpoint:** `01M9XPYBVCY5ZFYDPGT8AR18EP` (commit `e19bd69`, files `market/memory.py`, `tests/test_memory.py`)
+- **Implementer transcript checkpoint:** `01M9XPZNB47866NTK3HW3EGTJF` (Antigravity `gemini-4-neon-xhigh`, session `449c68f2-fb71-4dfb-ae8e-53869b911dd9`, disclosing the shared-worktree commit/report session split recorded in `plans/codex/a2a_market_build_state_20261215_121457.md`)
+- **What happened:** Importing Cognee 1.6.13 logged its `.env` precedence override, so we locked `COGNEE_ENV_FILE` to a verified empty `0600` per-run file; we tested withheld `F1` recall and mid-write failures, ensuring `ready.json` is deleted before mutation and incomplete evidence refuses (`incomplete_evidence`) instead of silently regressing to Mint; our first Phase 2 run missed the 85% coverage gate (84%), prompting targeted negative tests that lifted coverage to 91.17%.
+- **Inspect remotely:**
+  ```bash
+  entire checkpoint explain 01M9XPYBVCY5ZFYDPGT8AR18EP --repo et/a2a-pqc/a2a-pqc
+  entire checkpoint explain 01M9XPZNB47866NTK3HW3EGTJF --repo et/a2a-pqc/a2a-pqc
+  ```
 
 ## Setup (Local macOS Python 3.14 / Luxor Linux Python 3.13)
 
@@ -65,31 +76,33 @@ python -m market ask
 python -m market serve
 ```
 
-Then open `http://127.0.0.1:8000` (exposed mode `HOST=0.0.0.0` requires `MARKET_DEMO_PASSWORD` for HTTP Basic Auth; only `GET /health` is unauthenticated and returns `{"status": "ok", "app": "caption-market", ...}`).
+Open `http://127.0.0.1:8000` (exposed mode `HOST=0.0.0.0` requires `MARKET_DEMO_PASSWORD` for HTTP Basic Auth; only `GET /health` is unauthenticated and returns `{"status": "ok", "app": "caption-market", ...}`).
 
-CLI demo commands share the same buyer logic:
-- `python -m market ask` — live Cognee recall & ranking (exits `0` on selection, non-zero on refusal/error)
+CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = refused `no_eligible_seller` or argparse usage):
+- `python -m market ask` — live Cognee recall, returned source IDs & ranking
 - `python -m market buy --launch-peers` — live Cognee recall + encrypted A2A order + validated WebVTT
 - `python -m market feedback speakers --cap 5` — append `F1` correction to `harbor_rules_v1`
 - `python -m market ask-build` — recall the reviewed build decision checkpoint from `caption_build_v1`
 
-## Testing, Coverage, Security & Measured Performance
+## Verified Test, Security & Performance Evidence
 
 ```bash
 python -m pytest -q --ignore=tests/test_restart.py --cov=market --cov-report=term-missing --cov-fail-under=85
 python -m coverage json -o .market-state/coverage.json
+python -m pytest -q tests/test_restart.py
 python -m bandit -r market -ll
 python -m pip_audit
 python -m pip check
 git diff --check
 ```
 
-- **Offline + multi-process loopback suite:** 37 tests (including 330 Hypothesis property/tamper/fuzz cases), **90.90% total statement coverage** (every module `>= 87%`), **0 Bandit findings**.
+- **Offline + multi-process loopback suite:** **97 passed**, **90.96% total statement coverage** (every module `>= 87%`), **0 Bandit findings**.
+- **Live M1–M5 integration (`tests/test_restart.py`):** **1 passed** against live Anthropic Opus 5.5 + FastEmbed MiniLM 384d + Cognee 1.6.13 across 5 separate OS PIDs (`load` `54984` → `ask1` `55183` → `buy1` `55218` → `buy2` `55299` → `ask_build` `55494`), seeds deleted after load, 3 distinct dataset UUIDs, **12 real `graph_edge` links**, verified Mint → feedback → Pine switch, verified `01M9XPYBVCY5ZFYDPGT8AR18EP` recall, and M5 missing-store ablation refusing with **0 relay requests**.
+- **Live browser walkthrough (`p2lprobe`, `http://127.0.0.1:8010`):** Verified Mint buy, real graph-link click, live F1 write, **Restart buyer** changing OS PID (`56453 → 56930`), Pine buy (`Ana: Doors open.`) with both encryption badges, **Cut Cognee** refusal with zero seller contact, **Restore Cognee**, **Ask about our build** (`01M9XPYBVCY5ZFYDPGT8AR18EP`), desktop & `390×844` mobile layouts, **0 console/CSP errors**.
 - **SCA disclosure (`pip-audit`):** 4 open advisories on transitive `orjson==3.13.0` (`PYSEC-2026-4403..4406`, latest on PyPI, pulled by `dlt` under `cognee==1.6.13`; unused by `market/`).
-- **Measured same-operation encrypted order latency (`n = 20`, full verified 2-hop TLS 1.3 + AES-256-GCM + A2A + VTT validation):**
-  - Fresh server & TLS per order vs persistent peers + reused TLS 1.3 session: median **`5.626 ms -> 0.844 ms`** (**`6.67×`**; p95 `6.723 ms -> 0.966 ms`, one-time startup `3.196 ms`).
-  - Persistent peers reconnect vs keepalive reuse: median **`2.179 ms -> 0.844 ms`** (**`2.58×`**; p95 `2.360 ms -> 0.966 ms`).
-- **Live Cognee restart suite (opt-in after provider authorization):** `python -m pytest -q tests/test_restart.py`.
+- **Measured same-operation latencies:**
+  - Encrypted 2-hop TLS 1.3 + AES-256-GCM + A2A + VTT order (`n = 20`): fresh server `5.626 ms` (p95 `6.723 ms`) → persistent reused `0.844 ms` (p95 `0.966 ms`, **`6.67×`**; one-time startup `3.196 ms`); reconnect `2.179 ms` → reuse `0.844 ms` (**`2.58×`**).
+  - Live Cognee CHUNKS recall on ready store (`n = 3`): 2 serial per-UUID calls `85.38 ms` median → 1 scoped multi-UUID call `53.71 ms` median (**`1.59×`**).
 
 ## Deployment (Luxor Sandbox)
 

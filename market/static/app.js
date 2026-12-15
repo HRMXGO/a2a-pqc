@@ -272,10 +272,14 @@
       el.graphLinks.appendChild(empty);
     } else {
       links.forEach((link) => {
+        const shortNode = (val) => {
+          const s = String(val || "");
+          return s.length > 18 ? `${s.slice(0, 8)}…` : s;
+        };
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "graph-chip";
-        btn.textContent = `${link.source} → ${link.target}`;
+        btn.textContent = `${link.relationship}: ${shortNode(link.source)} → ${shortNode(link.target)}`;
         btn.addEventListener("click", () => {
           el.graphLinks.querySelectorAll(".graph-chip").forEach((c) => c.classList.remove("is-active"));
           btn.classList.add("is-active");

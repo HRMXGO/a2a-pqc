@@ -37,10 +37,17 @@ def _run_market(
         check=False,
     )
     out = proc.stdout.strip()
-    try:
-        payload = json.loads(out) if out else {}
-    except json.JSONDecodeError:
-        payload = {"raw_stdout": out}
+    payload: dict[str, Any] = {}
+    if out:
+        try:
+            payload = json.loads(out)
+        except json.JSONDecodeError:
+            idx = out.find("\n{")
+            candidate = out[idx + 1 :] if idx != -1 else out[out.find("{") :]
+            try:
+                payload = json.loads(candidate) if candidate.startswith("{") else {"raw_stdout": out}
+            except json.JSONDecodeError:
+                payload = {"raw_stdout": out}
     return proc.returncode, payload, proc.stderr
 
 
@@ -63,6 +70,11 @@ def test_live_restart_m1_to_m5_and_paired_recall_latency(tmp_path: Path) -> None
     base_env["APP_STATE_DIR"] = str(state_dir)
     base_env["MARKET_RUN"] = run_name
     base_env["PYTHONUNBUFFERED"] = "1"
+    base_env["LOG_LEVEL"] = "ERROR"
+    base_env.setdefault(
+        "FASTEMBED_CACHE_PATH",
+        str((REPO_ROOT / ".market-state" / "models" / "fastembed").resolve()),
+    )
 
     # 1. Init per-run crypto keys and TLS 1.3 leaves in a separate process
     rc, init_out, err = _run_market(["init"], env=base_env)
@@ -151,7 +163,7 @@ def test_live_restart_m1_to_m5_and_paired_recall_latency(tmp_path: Path) -> None
             )
             assert rc_ab == 0, f"ask-build failed: {ab_out} {err_ab}"
             assert ab_out["checkpoint_id"] == lb_out["checkpoint_id"]
-            assert ab_out["pid"] != lb_out["pid"]
+            assert isinstance(ab_out["pid"], int) and ab_out["pid"] != buy2["pid"]
 
             # 8. Paired same-state recall latency: 2 serial per-UUID vs 1 multi-UUID (n=3)
             adapter = MemoryAdapter(paths, dotenv_path=REPO_ROOT / ".env")
