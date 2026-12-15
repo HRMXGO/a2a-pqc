@@ -81,21 +81,57 @@ Uncommitted changes are not deployed. Commit first, or set `DEPLOY_REF=<sha>`.
 | `COGNEE_ENV_FILE` | Points at the empty `~/.deploy/cognee.env` (mode 600). Cognee 1.6.13 loads a dotenv with override=True, so no dotenv may override the roots. `~/app/.env` does not exist. |
 | Exposure | Only :8000 is exposed. The preview URL is public, though unguessable: an anonymous GET answered 200 and Luxor adds no auth layer. So the app must enforce its own auth. Per v2.1, only `GET /health` is unauthenticated. |
 
-Switching to the app at P8. This is the same env for `deploy`, `run` and `restart`:
+### Demo login (HTTP Basic Auth)
+
+`market serve` refuses to bind `0.0.0.0` without `MARKET_DEMO_PASSWORD`. The local `.env` has only the six
+provider keys, so the deploy appends a second private file, `deploy/.env.luxor`. It is mode 600, gitignored
+by `.env.*`, and generated with `secrets.token_urlsafe(18)`. It holds `MARKET_DEMO_USER=producer` and
+`MARKET_DEMO_PASSWORD`. Only `GET /health` is anonymous. To read the password locally, without it reaching
+any log, run `grep MARKET_DEMO_PASSWORD deploy/.env.luxor` yourself. Through the Luxor edge (HTTP/2), an
+anonymous request gets `401` with `www-authenticate: Basic realm="Caption Desk"`, so browsers show a login
+prompt.
+
+### P8 switch procedure (the app needs `init` before `serve`: `not_initialized: Missing trust leaf`)
 
 ```bash
 export START_CMD='exec python -m market serve' EXPECT_APP=caption-market APP_EXTRA_ENV='MARKET_RUN=stage'
-deploy/luxor_deploy.sh                       # releases HEAD; app.conf now has START_CMD + MARKET_ORIGIN
-deploy/luxor_deploy.sh stop                  # single memory owner while bootstrapping
-deploy/luxor_deploy.sh run python -m market init
-deploy/luxor_deploy.sh run python -m market load
-deploy/luxor_deploy.sh run python -m market load-build    # after the reviewed build excerpt exists
-deploy/luxor_deploy.sh restart               # serve again; health must say app=caption-market
+export DEPLOY_REF=<frozen green sha>
+NO_START=1 deploy/luxor_deploy.sh            # release + deps + .env/.env.luxor + MiniLM warm; app left stopped
+deploy/luxor_deploy.sh run python -m market --json check-config   # booleans only
+deploy/luxor_deploy.sh run python -m market init                  # keys + TLS leaves for broker/mint/pine
+deploy/luxor_deploy.sh run python -m market load                  # ONCE: live Cognee writes (Anthropic)
+deploy/luxor_deploy.sh run python -m market load-build            # reviewed build excerpt
+deploy/luxor_deploy.sh restart               # serve; public /health must say app=caption-market
+python3 -I deploy/luxor_verify_app.py "$(deploy/luxor_deploy.sh url)" anon page buy feedback buy:Pine \
+  restart-buyer buy:Pine cut restore buy:Pine
 ```
 
-If the first `deploy` of the app fails its health check because the state is not loaded yet, run the
-`stop`/`run`/`restart` sequence above. If anything breaks, `deploy/luxor_deploy.sh rollback` returns to
-the previous release, or `DEPLOY_REF=<last green sha> deploy/luxor_deploy.sh` redeploys a known-good commit.
+`deploy/luxor_verify_app.py` reads the Basic Auth credentials from `deploy/.env.luxor`, never prints them,
+and sends `Origin: <public URL>` and `X-Caption-Desk: 1` on API writes, as the browser does. If anything
+breaks, `deploy/luxor_deploy.sh rollback` returns to the previous release, and
+`DEPLOY_REF=<last green sha> deploy/luxor_deploy.sh` redeploys a known-good commit.
+
+### App compatibility with the supervisor env (checked against `market/memory.py` and `market/web.py`)
+
+- `resolve_run_paths` appends `MARKET_RUN` once to our roots. With `MARKET_RUN=stage`, Cognee lands in
+  `~/state/cognee/{system,data,cache,logs}/stage` and the run dir is `~/state/stage`. All of it is persistent.
+- `configure_cognee_env` replaces our `COGNEE_ENV_FILE` with its own empty 0600 per-run file. It sets
+  `DLT_USE_JSON=simplejson` itself (Trail #12).
+- The env guard rejects `DB_*`, `VECTOR_DB_*`, `GRAPH_DATABASE_*`, `LLM_ENDPOINT`, `SSLKEYLOGFILE` and
+  similar keys. The supervisor exports none of them.
+- The POST origin check accepts `MARKET_ORIGIN`/`PUBLIC_ORIGIN`. The supervisor sets both to the preview URL.
+
+### Rehearsal on `cc12135` (14:07-14:12 PST, `MARKET_RUN=rehearsal`, no `load`, so no Anthropic calls)
+
+| Check | Result |
+|---|---|
+| First `deploy` with `START_CMD` | The supervisor restart-looped with `not_initialized`, so `NO_START` was added |
+| `check-config` | `status ok`, `llm_provider anthropic`, `llm_model anthropic/claude-opus-5-5`, `has_llm_api_key true` |
+| `init` | `{"roles": ["broker","mint","pine"], "status": "initialized"}` |
+| `restart` | Public `/health` returned `app=caption-market`, `run=rehearsal`, `buyer_pid 4011`, `memory_connected true` within 4 s |
+| `anon` | `/health` 200, anonymous `GET /` 401 with a Basic challenge, anonymous `POST /api/buy` 401 |
+| `page` | Authenticated `GET /` 200 in 130 ms with title and CSP; `/static/style.css` and `/static/app.js` 200 |
+| TLS stack | uv Python 3.13.14 links OpenSSL 3.5.7. Its default TLS 1.3 groups include X25519MLKEM768, but Python 3.13 cannot set groups explicitly. The negotiated group shows on the order badge. |
 
 ## Persistence of Cognee data and the model cache (memory demo)
 
