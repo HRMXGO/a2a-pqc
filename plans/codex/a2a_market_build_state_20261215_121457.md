@@ -14,10 +14,10 @@ Lane base `0831f3287e403e3a15baa3a5ea87c6789cbbf375` (main) · audit baseline `7
 
 ## Resume here
 
-- **Current state** — **P1 + P2 (offline) GREEN** (`e19bd69`, checkpoint `01M9XPYBVCY5ZFYDPGT8AR18EP`). `market/buyer.py` (98% cov) and `market/memory.py` (89% cov) passing 19 tests (91.17% total cov), 0 Bandit findings (even Low). Zero paid API calls made yet.
-- **Next step** — **P2L** awaiting coordinator authorization for paid Anthropic Opus 5.5 calls (`cognee.remember`/`recall` live probe + restart proof). Independent offline phases **P3–P6** can proceed immediately in parallel or right after P2L go.
-- **Clock** — Dec 15 PST (12:40 PST). Build 12:40–15:30, hard finish 16:10, demo 16:30. Preserve the web page, Cognee proof, two encryption layers, deployment and decision story.
-- **Last green application SHA / report / checkpoint** — `e19bd69` / `plans/antigravity/a2a_market_phase_2_memory_adapter_20261215_124014.md` / `01M9XPYBVCY5ZFYDPGT8AR18EP`. Last integration run — offline suite only (19 passed, 91.17% cov).
+- **Current state** — **P1 (Trail #2 merged), P2 offline (Trail #3 merged), and P3 offline GREEN** (`7c161a2`, checkpoint `01M9XQ6XW2CWKAF21HM58BFR6C` on `cd/p3-buyer-cli`). 21 passed in 0.59s, **92.10% total cov** (`__main__.py` 95%, `buyer.py` 98%, `memory.py` 89%), 0 Bandit findings. Entire remote `origin` (`et/a2a-pqc/a2a-pqc`) active with Trail-per-phase workflow. LUXTR sandbox `a2a-pqc` live on smoke `/health` with MiniLM warmed.
+- **Next step** — merge P3 Trail into `main`, branch `cd/p4-crypto-wire` (or run **P2L** live Anthropic probe immediately upon coordinator go).
+- **Clock** — Dec 15 PST (12:45 PST). Build 12:40–15:30, hard finish 16:10, demo 16:30. Preserve the web page, Cognee proof, two encryption layers, deployment and decision story.
+- **Last green application SHA / report / checkpoint** — `7c161a2` / `plans/antigravity/a2a_market_phase_3_buyer_cli_20261215_124455.md` / `01M9XQ6XW2CWKAF21HM58BFR6C`. Last integration run — offline suite (21 passed, 92.10% cov).
 
 ## Phase ledger
 
@@ -25,10 +25,10 @@ Update after every phase, interruption or change of owner. Replace “pending”
 
 | PST target | Phase and exit proof | State | Report / SHA / checkpoint | Integration / coverage / timing |
 |---|---|---|---|---|
-| 12:55 | P1 · ignores, environment, two sample sources, offline policy and first test | **done (green)** | `plans/antigravity/a2a_market_phase_1_foundation_policy_20261215_123457.md` · `64a6ff0` · `01M9XPKVBZFQ3X44MTYQ3BN7W9` | 11 passed (120 Hypothesis ex), 98.10% cov, 0 Bandit, `pip check` OK, FastEmbed 384d warmed, `orjson 3.13.0` unfixed transitive SCA noted |
-| 13:15 | P2 · SDK adapter, safe evidence view, separate build dataset and readiness checks offline | **done (green)** | `plans/antigravity/a2a_market_phase_2_memory_adapter_20261215_124014.md` · `e19bd69` · `01M9XPYBVCY5ZFYDPGT8AR18EP` | 19 passed (0.57s), 91.17% total cov (`buyer.py` 98%, `memory.py` 89%), 0 Bandit findings |
+| 12:55 | P1 · ignores, environment, two sample sources, offline policy and first test | **done (merged Trail #2)** | `plans/antigravity/a2a_market_phase_1_foundation_policy_20261215_123457.md` · `067382d` · `01M9XPNY00540EGR83MF82XYBN` · [Trail #2](https://entire.com/et/a2a-pqc/-/trails/2) | 11 passed (120 Hypothesis ex), 98.10% cov, 0 Bandit, `pip check` OK, FastEmbed 384d warmed, `orjson 3.13.0` unfixed transitive SCA noted |
+| 13:15 | P2 · SDK adapter, safe evidence view, separate build dataset and readiness checks offline | **done (merged Trail #3)** | `plans/antigravity/a2a_market_phase_2_memory_adapter_20261215_124014.md` · `aaa3e37` · `01M9XPZNB47866NTK3HW3EGTJF` · [Trail #3](https://entire.com/et/a2a-pqc/-/trails/3) | 19 passed (0.57s), 91.17% total cov (`buyer.py` 98%, `memory.py` 89%), 0 Bandit findings |
 | Earliest approved slot, aim 13:15 | P2L · live write/read, graph proof, exit and fresh ask with seeds unavailable | **awaiting paid-call go** | — | ready to run once authorized |
-| 13:30 | P3 · joined facts, ranking, cap and omission refusals, CLI and actual build decision candidate | pending | — | not run |
+| 13:30 | P3 · joined facts, ranking, cap and omission refusals, CLI and actual build decision candidate | **done (Trail pending)** | `plans/antigravity/a2a_market_phase_3_buyer_cli_20261215_124455.md` · `7c161a2` · `01M9XQ6XW2CWKAF21HM58BFR6C` | 21 passed (0.59s), 92.10% total cov (`__main__.py` 95%, `buyer.py` 98%, `memory.py` 89%), 0 Bandit, `check-config` OK |
 | 13:55 | P4 · keys, verified TLS with group evidence, sealed orders, safe preview and negatives | pending | — | not run |
 | 14:25 | P5 · persistent peers, restartable buyer, A2A, correct VTT, paired latency runs | pending | — | not run |
 | 14:50 | P6 · three-column app page, three required controls, two badges, changed hire or disclosed feedback cut | pending | — | not run |
@@ -47,7 +47,7 @@ P2L stays visible if the key is late. Independent offline work may proceed. A fa
 | Memory / implementer | No loaded run | Private run label, two domain UUIDs plus build UUID, fresh PID, actual hire, refusal with Cognee cut, restored hire and sourced build answer |
 | Performance / implementer | v2.1 lines 198–208. Setup-only median 19.136 ms fresh vs 0.0664 ms resident | Equal-operation cold/warm recall, full encrypted order, median/p95, failures, actual speed factors, correct-output impact |
 | Security / implementer | P2: Bandit 0 issues (Low/Med/High); `pip-audit` found 4 unfixed advisories on transitive `orjson==3.13.0` (`PYSEC-2026-4403..4406`, latest on PyPI, pulled by `dlt`/`cognee`, unused by app); P2 cov 91.17% | Focused/full commands, per-file coverage and omissions, SAST/SCA reruns, fixes |
-| Entire / implementer and owner | Enabled git-refs, no remote at handoff. Local commits only | Phase trailers, real build decision SHA/ID, safe outgoing review, authorized remote SHA and independent checkpoint open |
+| Entire / implementer and owner | Native remote `origin` (`et/a2a-pqc/a2a-pqc`) active; Trail #1 (setup/planning), Trail #2 (P1), Trail #3 (P2) merged into `main`; Antigravity checkpoints `01M9XPNY00540EGR83MF82XYBN`, `01M9XPZNB47866NTK3HW3EGTJF`, `01M9XQ6XW2CWKAF21HM58BFR6C` verified | Per-phase Trails P3–P8, final independent checkpoint open on `et/a2a-pqc/a2a-pqc` |
 | Eligibility / coordinator | Native Entire required by user. Two source-rule copies differ | Confirm accepted native route, first-edit chronology and kickoff check. Keep GitHub off. |
 | Luxor / LUXTR | [Runbook](../deploy/luxor_runbook.md), `deploy/luxor_deploy.sh`, `deploy/luxor_remote.sh`, `deploy/smoke_app.py` | Resource and egress check, approved deploy SHA, actual app health, protected URL reference, different PID after restart without load, rollback option |
 | Demo / coordinator | No runtime proof yet | M1–M5, browser at desktop and mobile widths, excerpts/links, before/after PIDs, no relay request during cutoff, restored recall, build ID and both badges, download, summary, cuts and blockers |
