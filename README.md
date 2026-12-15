@@ -28,6 +28,19 @@ Without persistent memory, a buyer repeatedly picks the cheapest offer and the p
    - Three columns: **Marketplace** (job + seller cards + Buy captions + Update workshop rule), **Decision timeline** (measured timings, **Connection** & **Sealed message** badges, cue preview + WebVTT download; the Connection badge's TLS versions come from the order's own connections, while each hop's key-exchange group comes from a separate verified handshake probe with the same `SSLContext` and is labelled as such), and **Memory** (sources, returned excerpts, clickable graph links).
    - Three large demo controls: **Restart buyer** (replaces the isolated Cognee-owning child process with a verified new PID), **Cut Cognee** / **Restore Cognee** (reversible persisted disconnect proving refusal with zero seller traffic), and **Ask about our build** (fresh Cognee recall on `caption_build_v1`).
 
+## Second Product: Contract Review (same marketplace)
+
+Search **contract review** and Harbor finds two more seller agents on the same broker, directory, A2A, TLS 1.3 and sealed AES-256-GCM path. Only the sellers and what they deliver are new:
+
+- **Cedar Contract Review**: `C1` Quick risk scan (3 credits), `C2` Full clause review (6 credits).
+- **Willow Legal Review**: `W1` Full clause review (5 credits).
+
+Harbor sends `market/samples/sample_mutual_nda.txt` inside the sealed order. This is a fictional mutual NDA, sample data only, with deliberate problems: a 3-year auto-renewal with 180 days' notice, one-sided termination, uncapped one-way liability, a Delaware-only venue with a waiver, and more. The broker sees only ciphertext. The seller returns a review from `market/contract_review.py`: fixed rules, offline, no model calls, so it gives the same findings on stage every time. Each finding gives the clause, risk level, a plain-English reason, a suggested fix and the quoted text. The quick scan runs 4 checks. The full review runs 8 and adds a sign-or-negotiate summary. Because the rules are deterministic, Harbor reruns them on the contract it sent and rejects any review that differs. The page shows the findings as a table, with **Download review** (.txt).
+
+**Harbor's contract brief is budget-only (6 credits) and fixed in code** (`CONTRACT_BRIEF_CAP` in `market/buyer.py`). It is not in Cognee because the memory grammar (`_OFFER_RE`, `_BRIEF_RE`, `_FEEDBACK_RE`) is caption-specific, and we left it unchanged. Cognee is still recalled before every contract search and purchase, so **Cut Cognee** refuses with zero seller traffic and **Restart buyer** behaves exactly as for captions.
+
+Captions are unchanged. A search with no matching service (for example "boba tea nearby") still lists no sellers. The new sellers need their own keys and TLS leaves, so a run made before this change must be replaced with a fresh `init`, `load` and `load-build`.
+
 ## Entire Build Decision Story (M4)
 
 - **Decision checkpoint:** `01M9XVCCJDESHFF8V6NTQWWMRK` (Trail #12, commit `cc12135`, files `README.md`, `market/__init__.py`, `market/memory.py`, `tests/test_orjson_advisory.py`). Its own session transcript holds the whole story.
