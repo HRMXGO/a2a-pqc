@@ -535,26 +535,14 @@ def test_graph_store_fallback_sanitization_and_error_branches(tmp_path: Path) ->
     offers_file, brief_file = _write_seed_files(tmp_path)
     paths = resolve_run_paths(run="gstore", env={"APP_STATE_DIR": str(tmp_path / "st")})
     sdk = FakeCogneeSDK()
+
+    # Load requires real graph edges (Trail #3 finding 1); the global store fallback is gone.
+    adapter = MemoryAdapter(paths, sdk=sdk)
+    loaded = asyncio.run(adapter.load_seeds(offers_file, brief_file))
+    assert loaded["graph_status"] == "verified_evidence_edges"
     sdk.include_graph_edges = False
 
-    class FakeGraphEngine:
-        async def get_graph_data(self) -> tuple[list[Any], list[Any]]:
-            return (
-                [("n1", {"name": "/private/abs/Harbor"}), ("n2", {"name": "Pine"})],
-                [("n1", "n2", "requires_speakers"), ("n1", "n2", "requires_speakers")],
-            )
-
-    async def _loader() -> FakeGraphEngine:
-        return FakeGraphEngine()
-
-    adapter = MemoryAdapter(paths, sdk=sdk, graph_engine_loader=_loader)
-    loaded = asyncio.run(adapter.load_seeds(offers_file, brief_file))
-    assert loaded["graph_status"] == "verified_graph_store"
-    assert len(loaded["graph_links"]) == 1
-    assert loaded["graph_links"][0]["source"] == "Harbor"
-    assert "/private" not in loaded["graph_links"][0]["source"]
-
-    # Without store loader and without evidence edges -> honest no_graph_edges
+    # Read path without evidence edges -> honest, display-only no_graph_edges
     adapter_no_graph = MemoryAdapter(paths, sdk=sdk)
     rec = asyncio.run(adapter_no_graph.recall_evidence())
     assert rec["evidence"]["graph_status"] == "no_graph_edges"
