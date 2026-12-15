@@ -34,6 +34,13 @@ Everything else in these artifacts is the planner's **proposal**, marked as such
 | Second audit | `plans/claude/a2a_pqc_marketplace_second_audit_*.md` | pending |
 | v2 plan | `plans/claude/a2a_pqc_marketplace_*_v2.md` | pending |
 
+## Shared-index note
+All three planners share this worktree's git index. Commit `47a3e30` (claude, audit pass 1) also captured
+`plans/codex/a2a_market_qualification_audit_20261215_113734.md`, which the Codex planner had staged at that moment.
+This planner saw only the file name in `git log --name-only` output and did not open it. History was not rewritten
+(other agents commit concurrently). From then on, claude commits use `git commit -- plans/claude/` so only this
+folder is committed.
+
 ## Approval status
 None. Planning only. In Orca the cross-scoring protocol (`orca-dual-agent.md`) selects the plan; the brief says
 cross-scoring instructions follow when all three v2 plans exist.
