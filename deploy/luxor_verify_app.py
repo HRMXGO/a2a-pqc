@@ -2,7 +2,9 @@
 
 Usage: python3 -I deploy/luxor_verify_app.py [--expect-run=RUN] [--allow-writes] [--protected-runs=demo] URL STEP...
 
-Read-only steps (safe on the demo run): anon, page, health, ask, buy[:SELLER], restart-buyer, build[:ID].
+Read-only steps (safe on the demo run): anon, page, health, ask, buy[:SELLER], search:QUERY[:EXPECT],
+purchase:QUERY[:SELLER], restart-buyer, build[:ID]. (Orders and searches never write the Cognee store; only
+load, load-build and feedback do.)
 Write steps change the run's Cognee store or persisted state: feedback (permanent F1 correction), cut and
 restore (persisted memory cutoff). They need --allow-writes and are ALWAYS refused when /health reports a
 protected run (default: demo), because a corrected demo store opens on Pine and loses the live learning
@@ -13,6 +15,10 @@ moment (P8 review B1). The run is read from the anonymous /health before any ste
   health          print run, buyer_pid, memory_connected
   ask             POST /api/ask -> show which seller qualifies
   buy[:SELLER]    POST /api/buy -> status selected (and seller name == SELLER if given)
+  search:QUERY[:EXPECT]  POST /api/ask {"query": QUERY} (directory search, scored by recalled rules).
+                  EXPECT: none (no matches) | any (at least one offer) | A,B,... (each seller name appears)
+  purchase:QUERY[:SELLER]  search QUERY, then POST /api/buy {"query", "offer_id"} for the top eligible offer,
+                  as the page's Buy button does -> status selected (seller == SELLER if given)
   feedback        POST /api/feedback {"mode":"speakers","cap":5} (producer correction F1 into Cognee)
   restart-buyer   POST /api/restart-buyer -> new buyer PID != old PID
   cut             POST /api/cognee-access {"connected": false}, then POST /api/buy must fail closed:
@@ -154,6 +160,40 @@ def main(argv: list[str]) -> int:
             csp = hget(hd, "Content-Security-Policy")
             report(step, ok, f"GET / {s} in {ms:.0f} ms, title={'Caption Desk' in html}, CSP={'yes' if csp else 'no'}, "
                              f"assets {st}")
+        elif name in ("search", "purchase"):
+            query, _, expect = want.partition(":")
+            s, _, p, ms = c.req("POST", "/api/ask", {"query": query})
+            d = p.get("decision") if isinstance(p, dict) and isinstance(p.get("decision"), dict) else {}
+            offers = d.get("offers") or (p.get("offers") if isinstance(p, dict) else None) or []
+            names = [str(o.get("seller_name") or o.get("seller_id") or "?") for o in offers]
+            shown = "; ".join(
+                f"{o.get('seller_name') or o.get('seller_id')} {o.get('record_id')} {o.get('mode')} "
+                f"{o.get('credits')}cr score={o.get('score')}{' eligible' if o.get('eligible') else ''}"
+                f"{' SELECTED' if o.get('selected') else ''}" for o in offers
+            )
+            status = p.get("status") if isinstance(p, dict) else None
+            if name == "search":
+                if expect == "none":
+                    ok = s == 200 and not offers
+                elif expect in ("", "any"):
+                    ok = s == 200 and bool(offers)
+                else:
+                    ok = s == 200 and all(any(w.lower() in n.lower() for n in names) for w in expect.split(","))
+                scored = all(o.get("score") is not None for o in offers)
+                report(step, ok, f"HTTP {s} in {ms:.0f} ms status={status} product={d.get('product')} "
+                                 f"scored={scored} offers [{shown}]")
+            else:
+                sel = next((o for o in offers if o.get("selected")), None)
+                if s != 200 or sel is None:
+                    report(step, False, f"search HTTP {s} status={status}: no selected offer [{shown}]")
+                    continue
+                s2, _, p2, ms2 = c.req("POST", "/api/buy", {"query": query, "offer_id": sel.get("record_id")})
+                seller = seller_of(p2)
+                ok = (s2 == 200 and isinstance(p2, dict) and p2.get("status") == "selected"
+                      and (not expect or expect.lower() in str(seller).lower()))
+                report(step, ok, f"best match {sel.get('seller_name')} {sel.get('record_id')}; buy HTTP {s2} in "
+                                 f"{ms2:.0f} ms status={p2.get('status') if isinstance(p2, dict) else '?'} "
+                                 f"seller={seller} {badges_of(p2)}")
         elif name == "health":
             s, _, h, _ = c.req("GET", "/health", auth=False)
             report(step, s == 200, json.dumps(h)[:200])

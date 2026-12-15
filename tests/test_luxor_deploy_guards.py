@@ -321,3 +321,36 @@ def test_bootstrap_run_refuses_a_run_that_had_a_load_attempt(tmp_path: Path) -> 
     (home / "state" / "demo" / "loading.json").write_text("{}")
     r = _deploy(cli, home, "bootstrap-run", "demo")
     assert r.returncode != 0 and "already had a load attempt" in r.stderr
+
+
+class _SearchClient(_FakeClient):
+    OFFERS = [
+        {"seller_name": "Mint Captions", "record_id": "M1", "mode": "basic", "credits": 2, "score": 90,
+         "eligible": True, "selected": True},
+        {"seller_name": "Pine Captions", "record_id": "P2", "mode": "basic", "credits": 3, "score": 80,
+         "eligible": True},
+        {"seller_name": "Oak Captions", "record_id": "O1", "mode": "speakers", "credits": 5, "score": 10},
+    ]
+
+    def req(self, method: str, path: str, body: Any = None, auth: bool = True) -> Any:
+        _FakeClient.calls.append((method, path))
+        if path == "/api/ask":
+            if body and "boba" in body.get("query", ""):
+                return 200, {}, {"status": "empty", "offers": []}, 1.0
+            return 200, {}, {"status": "selected", "decision": {"product": "captions", "offers": self.OFFERS}}, 1.0
+        if path == "/api/buy":
+            assert body == {"query": "captions", "offer_id": "M1"}
+            return 200, {}, {"status": "selected", "decision": {"selected": {"seller_name": "Mint Captions"}}}, 1.0
+        return super().req(method, path, body, auth)
+
+
+def test_verifier_search_and_purchase_steps_are_read_only_and_checked(verifier: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(verifier, "Client", _SearchClient)
+    _FakeClient.run = "demo"
+    url = "https://caption-desk-demo.example"
+    assert verifier.main(["--expect-run=demo", url, "search:captions:Mint,Pine,Oak"]) == 0
+    assert verifier.main([url, "search:captions:Mint,Harbor"]) == 1
+    assert verifier.main([url, "search:boba tea nearby:none"]) == 0
+    assert verifier.main([url, "search:captions:none"]) == 1
+    assert verifier.main([url, "purchase:captions:Mint"]) == 0
+    assert verifier.main([url, "purchase:captions:Pine"]) == 1

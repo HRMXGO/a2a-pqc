@@ -3,18 +3,18 @@
 Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. Implementer: AGYBLD (Caption Desk,
 `plans/codex/a2a_market_build_state_20261215_121457.md`, handoff `plans/codex/a2a_market_handoff_20261215_121457.md:195-205`).
 
-Status 14:55 PST, 2026-12-15: **P8 review fixes (trail_13 B1/I1/I2, trail_1 I4, trail_8_9_10 I2).** The P8
-verification wrote the F1 correction into `stage`, so `stage` is now the *corrected rehearsal store* and the
-live demo moves to a fresh, never-corrected run `demo` (see "Runs" and "Demo procedure"). Until the demo run is
-loaded the sandbox serves main `cb4503d` (Trail #23) on `stage`; a restart from a fresh shell kept
-`market serve` on `stage` (I1 fixed live, 14:52). The final state is in "Demo run log" below.
+Status 15:37 PST, 2026-12-15: **demo live.** The sandbox serves main `6b2a29e080e2cc93156d9d216c4ed2d33f9e20fb`
+(UIX new UI, live directory and Oak; CRX contract-review sellers, Trail 27; FIXF decision checkpoint, Trail 22)
+on the fresh, never-corrected run `MARKET_RUN=demo`. `stage` stays the corrected rehearsal store. Every
+read-only check passed; see "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4,
+trail_8_9_10 I2) are in Trails 23-25.
 
 ## Live deployment
 
 | Item | Value |
 |---|---|
 | Public URL | Not recorded in the repo. Print it with `deploy/luxor_deploy.sh url`. The coordinator has it. `GET /health` is open; everything else needs the demo Basic Auth. |
-| Release | See "Demo run log". `4fb01392217850d374e5ba9fd12cdd437ac36224` (Trail #19) served `stage` at P8. |
+| Release | `6b2a29e080e2cc93156d9d216c4ed2d33f9e20fb` on `MARKET_RUN=demo` (previous release `cb4503d`, for rollback). `4fb0139` served `stage` at P8. |
 | Sandbox | name `a2a-pqc` (id: `luxor sandbox get a2a-pqc`; not recorded here), 2 vCPU / 4096 MB / 10 GiB, created 12:30 PST |
 | Lifetime | `timeout_at` 2026-12-16 20:30 UTC (24h, not sticky). After that it pauses, keeping disk and memory. |
 | Credits | $100.00 in event credits and $0 paid at 12:30. Spend was $0.02 by 12:37. No payment, top-up or upgrade. |
@@ -124,7 +124,7 @@ prompt.
 
 | Run | State | Use |
 |---|---|---|
-| `demo` | Loaded and built, **never corrected**. Protected: tooling refuses feedback/cut/restore. | Served for the live demo, which opens on Mint and learns Pine live. |
+| `demo` | Loaded and built on `6b2a29e`, **never corrected** (`rules=1`). Protected: tooling refuses feedback/cut/restore. | Served for the live demo, which opens on Mint and learns Pine live. |
 | `stage` | Loaded at P8 on `4fb0139`, then **corrected** (F1 written by the P8 verifier), so it picks Pine. | Rehearsal of writing steps only (`--allow-writes`). Never serve it for the demo. |
 | `rehearsal` | Initialized, never loaded. | Spare name for a bootstrap. |
 | `*.aborted-*`, `*.reset-*` | Moved-aside state. | Evidence only; delete after the demo. |
@@ -139,9 +139,12 @@ DEPLOY_REF=<main sha> NO_START=1 START_CMD='exec python -m market serve' EXPECT_
   deploy/luxor_deploy.sh                  # release + deps + .env/.env.luxor + MiniLM warm; app left stopped
 deploy/luxor_deploy.sh bootstrap-run demo # check-config, init, load (ONCE, live Anthropic), load-build. No feedback.
 deploy/luxor_deploy.sh switch-run demo    # serve demo; public /health must say app=caption-market run=demo
-python3 -I deploy/luxor_verify_app.py --expect-run=demo "$(deploy/luxor_deploy.sh url)" \
-  anon page buy:Mint build:<checkpoint from data/build_decision.txt>
+python3 -I deploy/luxor_verify_app.py --expect-run=demo "$(deploy/luxor_deploy.sh url)" anon page \
+  "search:captions:Mint,Pine,Oak" "search:contract review:Cedar,Willow" "search:boba tea nearby:none" \
+  purchase:captions:Mint build:<checkpoint from data/build_decision.txt>
 ```
+
+(From another checkout, add `--env-file=<path to deploy/.env.luxor>`; the verifier reads the demo login there.)
 
 Read-only verification only: `buy:Mint` asserts the pre-correction winner. The demo itself performs the
 correction, the restart and the cut in front of the audience. Never run `feedback`, `cut` or `restore`
@@ -169,9 +172,30 @@ one round of live Anthropic calls; stay within the coordinator's go.
 
 ## Demo run log
 
-Pending: the `demo` run is bootstrapped from the main SHA that carries FIXF's new decision checkpoint
-(`data/build_decision.txt`, checkpoint `01M9XVCCJDESHFF8V6NTQWWMRK`) and these deploy fixes. Results are
-recorded here after the deploy.
+The coordinator's GO came at 15:34 PST for main `6b2a29e` (UIX, CRX and FIXF merged). The script ran the
+runbook's demo procedure; the release is `6b2a29e`, while the tooling came from the same main.
+
+| PST | Step | Result |
+|---|---|---|
+| 15:34:55 | Gate: offline suite on `6b2a29e` | Passed in 16 s. Decision checkpoint `01M9XVCCJDESHFF8V6NTQWWMRK`; F1 rule-count semantics unchanged. |
+| 15:35:11 | `NO_START` deploy | 47 files, deps unchanged, MiniLM warm. `stage` stopped. |
+| 15:35:24 | `bootstrap-run demo` | Before: `demo` absent. `check-config` OK, `init` (broker plus all seller peers), live `load` 15 s (`status loaded`, verified evidence edges, load-time decision **Mint M1**, with Pine P1 eligible), `load-build` 15 s with checkpoint `01M9XVCCJDESHFF8V6NTQWWMRK`. After: `loaded=1 built=1 rules=1 corrected=0`. |
+| 15:36:26 | `switch-run demo` | Guards passed (loaded, built, not corrected). Public `/health`: `app=caption-market`, `run=demo`, `memory_connected true`. |
+| 15:37:05 | Read-only verifier on the public URL | Every step passed (table below). |
+| 15:37:20 | `run-state demo` | Still `rules=1 corrected=0`: verification wrote nothing. |
+
+| Check | Result |
+|---|---|
+| `anon` | `/health` 200; anonymous `GET /` 401 with a Basic challenge; anonymous `POST /api/buy` 401 |
+| `page` | Authenticated `GET /` 200 in 180 ms, title "Caption Desk · Workshop caption marketplace", CSP, assets 200 |
+| Search "captions" | Scored and ranked: Mint M1 basic 2 cr (100, selected), Pine P2 basic 3 cr (98), Pine P1 speakers 4 cr (96), Oak O1 speakers 5 cr (94) |
+| Search "contract review" | `product=contract_review`: Cedar C1 scan 3 cr (100, selected), Willow W1 full 5 cr (96), Cedar C2 full 6 cr (94) |
+| Search "boba tea nearby" | `status=empty`, no offers |
+| Buy the pre-correction best match | Search "captions", then `POST /api/buy` for M1: hired **Mint**, 200 in 0.5 s, `hop1_group` and `hop2_group` X25519MLKEM768 (`handshake_probe`) |
+| Ask about our build | `POST /api/build-answer` 200 in 1.1 s, `checkpoint_id=01M9XVCCJDESHFF8V6NTQWWMRK` |
+
+The first scripted verification attempt (15:36:32) did not start: the verifier ran from the tooling
+checkout without `--env-file` and stopped before sending a request. It was rerun at 15:37 with the flag.
 
 ### P8 procedure as run at 14:29 (historical; it caused trail_13 B1)
 
