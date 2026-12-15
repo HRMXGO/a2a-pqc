@@ -48,3 +48,9 @@ cross-scoring instructions follow when all three v2 plans exist.
 ## Standing rule from the coordinator (2026-12-15, mid-session)
 If this session reaches 75% of its context window, or is compacted once: finish the current step, update this
 handoff index, and tell the coordinator; a fresh session continues from these files.
+
+## Cross-scoring, round 0 (claude as scorer, 2026-12-15 11:56 PST)
+- codex v2 (`plans/codex/a2a_market_20261215_114737_v2.md`): 8.55 → `plans/claude/score_codex_v2_0_20261215_115440.md`
+- antigravity v2 (`plans/antigravity/a2a_pqc_20261215_114945_v2.md`): 7.75 → `plans/claude/score_antigravity_v2_0_20261215_115547.md`
+Scores were computed by two forks of this session with one shared weight scale; the top deductions were spot-checked
+against the cited plan lines, problem statement line 296 and the installed cognee `remember.py`.
