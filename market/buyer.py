@@ -353,3 +353,231 @@ def decide_from_records(
         expected_rule_count=expected_rule_count,
     )
     return evaluate_offers(offers, rules)
+
+
+_ERROR_STATUS_MAP: dict[str, int] = {
+    "bad_request": 400,
+    "invalid_feedback": 400,
+    "invalid_run_name": 400,
+    "invalid_build_excerpt": 400,
+    "invalid_seed_files": 400,
+    "memory_busy": 409,
+    "no_eligible_seller": 409,
+    "already_loaded": 409,
+    "conflicting_correction": 409,
+    "peer_error": 502,
+    "invalid_receipt": 502,
+    "seller_declined": 502,
+    "memory_timeout": 504,
+    "peer_timeout": 504,
+}
+
+
+def error_http_status(code: str) -> int:
+    return _ERROR_STATUS_MAP.get(code, 503)
+
+
+def error_payload(
+    code: str,
+    message: str,
+    *,
+    run: str | None = None,
+    pid: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "status": "error",
+        "reason_code": code,
+        "message": message,
+        "http_status": error_http_status(code),
+        "run": run,
+        "pid": pid,
+    }
+
+
+def _format_vtt_ts(ms: int) -> str:
+    hours, rem = divmod(ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def expected_cue_lines(
+    mode: str,
+    cues: Sequence[dict[str, Any]] = SAMPLE_CUES,
+) -> list[dict[str, str]]:
+    if mode not in ("basic", "speakers"):
+        raise ValueError("Caption mode must be 'basic' or 'speakers'.")
+    formatted: list[dict[str, str]] = []
+    for cue in cues:
+        start_ts = _format_vtt_ts(int(cue["start_ms"]))
+        end_ts = _format_vtt_ts(int(cue["end_ms"]))
+        line = (
+            f"{cue['speaker']}: {cue['text']}"
+            if mode == "speakers"
+            else str(cue["text"])
+        )
+        formatted.append(
+            {
+                "timing": f"{start_ts} --> {end_ts}",
+                "text": line,
+            }
+        )
+    return formatted
+
+
+def render_webvtt(
+    mode: str,
+    cues: Sequence[dict[str, Any]] = SAMPLE_CUES,
+) -> str:
+    blocks = ["WEBVTT"]
+    for item in expected_cue_lines(mode, cues):
+        blocks.append(f"{item['timing']}\n{item['text']}")
+    return "\n\n".join(blocks) + "\n"
+
+
+def validate_webvtt(
+    vtt_text: str,
+    mode: str,
+    cues: Sequence[dict[str, Any]] = SAMPLE_CUES,
+) -> list[dict[str, str]]:
+    if not isinstance(vtt_text, str):
+        raise EvidenceError("invalid_vtt", "WebVTT payload must be text.")
+    normalized = vtt_text.replace("\r\n", "\n")
+    expected_items = expected_cue_lines(mode, cues)
+    expected_text = render_webvtt(mode, cues)
+    if normalized.strip() != expected_text.strip():
+        raise EvidenceError(
+            "invalid_vtt",
+            "Returned WebVTT cues do not match the ordered workshop lines and caption mode.",
+        )
+    return expected_items
+
+
+def build_decision_timeline(
+    decision: dict[str, Any],
+    timing_ms: dict[str, Any],
+    *,
+    action: str = "ask",
+    order_elapsed_ms: float | None = None,
+) -> list[dict[str, Any]]:
+    rule = decision["effective_rule"]
+    rule_detail = (
+        f"Speaker names needed, budget cap {rule['cap']} credits."
+        if rule["mode"] == "speakers"
+        else f"Basic captions allowed, budget cap {rule['cap']} credits."
+    )
+    recall_ms = float(timing_ms.get("recall_ms", 0.0))
+    total_ms = float(timing_ms.get("total_ms", recall_ms))
+
+    steps: list[dict[str, Any]] = [
+        {
+            "step": "Checked memory",
+            "detail": "Recalled seller offers and workshop rules live from Cognee.",
+            "elapsed_ms": recall_ms,
+            "status": "ok",
+        },
+        {
+            "step": "Found the rule",
+            "detail": rule_detail,
+            "elapsed_ms": round(max(0.0, total_ms - recall_ms), 2),
+            "status": "ok",
+        },
+    ]
+
+    selected = decision.get("selected")
+    if selected is None:
+        steps.append(
+            {
+                "step": "No hire",
+                "detail": decision["summary"],
+                "elapsed_ms": 0.0,
+                "status": "refused",
+            }
+        )
+    elif action == "buy":
+        steps.append(
+            {
+                "step": f"Hired {selected['seller_name']}",
+                "detail": decision["summary"],
+                "elapsed_ms": round(float(order_elapsed_ms or 0.0), 2),
+                "status": "ok",
+            }
+        )
+    else:
+        steps.append(
+            {
+                "step": f"Best match: {selected['seller_name']}",
+                "detail": decision["summary"],
+                "elapsed_ms": 0.0,
+                "status": "ok",
+            }
+        )
+    return steps
+
+
+def format_decision_response(
+    recalled: dict[str, Any],
+    *,
+    action: str = "ask",
+    order_elapsed_ms: float | None = None,
+) -> dict[str, Any]:
+    decision = recalled["decision"]
+    rule = decision["effective_rule"]
+    timeline = build_decision_timeline(
+        decision,
+        recalled["timing_ms"],
+        action=action,
+        order_elapsed_ms=order_elapsed_ms,
+    )
+    return {
+        "status": decision["status"],
+        "reason_code": decision["reason_code"],
+        "action": action,
+        "run": recalled["run"],
+        "pid": recalled["pid"],
+        "job": {
+            "title": "Harbor Workshop Captions",
+            "format": "WebVTT",
+            "cue_count": len(SAMPLE_CUES),
+            "required_mode": rule["mode"],
+            "required_label": (
+                "Speaker names needed" if rule["mode"] == "speakers" else "Basic captions"
+            ),
+            "budget_cap": rule["cap"],
+        },
+        "decision": decision,
+        "timeline": timeline,
+        "evidence": recalled["evidence"],
+        "readiness": recalled["readiness"],
+        "timing_ms": recalled["timing_ms"],
+    }
+
+
+class BuyerService:
+    """Shared buyer controller used by both CLI commands and the web API."""
+
+    def __init__(self, adapter: Any) -> None:
+        self.adapter = adapter
+
+    async def load(self, offers_path: Any, brief_path: Any) -> dict[str, Any]:
+        return await self.adapter.load_seeds(offers_path, brief_path)
+
+    async def ask(self) -> dict[str, Any]:
+        recalled = await self.adapter.recall_evidence(include_graph=True)
+        return format_decision_response(recalled, action="ask")
+
+    async def feedback(self, mode: str, cap: int) -> dict[str, Any]:
+        updated = await self.adapter.record_feedback(mode, cap)
+        response = format_decision_response(updated, action="feedback")
+        response["mutated"] = updated.get("mutated", True)
+        response["feedback_text"] = updated.get("feedback_text")
+        return response
+
+    async def load_build(self, excerpt_path: Any) -> dict[str, Any]:
+        return await self.adapter.load_build_decision(excerpt_path)
+
+    async def ask_build(self) -> dict[str, Any]:
+        return await self.adapter.ask_build_decision()
+
+    def set_cutoff(self, enabled: bool) -> dict[str, Any]:
+        return self.adapter.set_cutoff(enabled)

@@ -377,3 +377,145 @@ def test_property_order_invariance_and_optimality(
                 other["credits"],
                 other["seller_id"],
             )
+
+
+def test_webvtt_rendering_and_strict_validation() -> None:
+    from market.buyer import render_webvtt, validate_webvtt
+
+    basic_vtt = render_webvtt("basic")
+    assert basic_vtt.startswith("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nDoors open.")
+    assert "Ana:" not in basic_vtt
+    cues_basic = validate_webvtt(basic_vtt, "basic")
+    assert len(cues_basic) == 2 and cues_basic[0]["text"] == "Doors open."
+
+    speaker_vtt = render_webvtt("speakers")
+    assert "Ana: Doors open." in speaker_vtt and "Bo: Welcome." in speaker_vtt
+    cues_sp = validate_webvtt(speaker_vtt, "speakers")
+    assert cues_sp[0]["text"] == "Ana: Doors open."
+
+    # Basic output rejected when speaker mode required
+    with pytest.raises(EvidenceError) as exc:
+        validate_webvtt(basic_vtt, "speakers")
+    assert exc.value.code == "invalid_vtt"
+
+    # Extra cue or altered text rejected
+    with pytest.raises(EvidenceError):
+        validate_webvtt(speaker_vtt + "\n00:00:04.000 --> 00:00:06.000\nExtra.\n", "speakers")
+    with pytest.raises(EvidenceError):
+        validate_webvtt(123, "basic")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        render_webvtt("deluxe")
+
+
+def test_cli_end_to_end_offline_and_refusal_exit_codes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    from market.__main__ import run_cli
+    from market.buyer import error_http_status
+    from market.memory import MemoryAdapter, resolve_run_paths
+    from tests.test_memory import FakeCogneeSDK
+
+    assert error_http_status("invalid_feedback") == 400
+    assert error_http_status("no_eligible_seller") == 409
+    assert error_http_status("invalid_receipt") == 502
+    assert error_http_status("memory_disconnected") == 503
+    assert error_http_status("memory_timeout") == 504
+
+    offers_file = tmp_path / "offers.txt"
+    brief_file = tmp_path / "brief.txt"
+    build_file = tmp_path / "build_decision.txt"
+    offers_file.write_text(
+        "M1 Mint offers basic WebVTT for 2 credits.\n"
+        "P1 Pine offers speakers WebVTT for 4 credits.\n",
+        encoding="utf-8",
+    )
+    brief_file.write_text("B1 Harbor needs basic WebVTT within 5 credits.\n", encoding="utf-8")
+    build_file.write_text(
+        "CHECKPOINT 01M9XPZNB47866NTK3HW3EGTJF: Fail-closed F1 completeness prevents regressing to Mint.\n",
+        encoding="utf-8",
+    )
+
+    sdk = FakeCogneeSDK()
+    paths = resolve_run_paths(run="clitest", env={"APP_STATE_DIR": str(tmp_path / "st")})
+    adapter = MemoryAdapter(paths, sdk=sdk)
+
+    def _factory(_run: str | None) -> MemoryAdapter:
+        return adapter
+
+    # check-config works offline and never exposes secrets
+    rc = run_cli(["--json", "check-config"], adapter_factory=_factory)
+    assert rc == 0
+    cfg = json.loads(capsys.readouterr().out)
+    assert cfg["llm_provider"] == "anthropic" and cfg["embedding_dimensions"] == 384
+
+    # ask before load returns exit code 1 with safe error
+    assert run_cli(["ask"], adapter_factory=_factory) == 1
+    assert "not_loaded" in capsys.readouterr().out
+
+    # load -> ask (Mint at 2)
+    assert (
+        run_cli(
+            ["--json", "load", "--offers", str(offers_file), "--brief", str(brief_file)],
+            adapter_factory=_factory,
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    assert run_cli(["ask"], adapter_factory=_factory) == 0
+    ask_human = capsys.readouterr().out
+    assert "Mint" in ask_human and "memory:" in ask_human
+
+    # feedback speakers --cap 5 -> Pine at 4
+    assert run_cli(["--json", "feedback", "speakers", "--cap", "5"], adapter_factory=_factory) == 0
+    fb_out = json.loads(capsys.readouterr().out)
+    assert fb_out["decision"]["selected"]["seller_id"] == "pine"
+    assert fb_out["timeline"][1]["step"] == "Found the rule"
+
+    # load-build + ask-build
+    assert (
+        run_cli(["--json", "load-build", "--file", str(build_file)], adapter_factory=_factory)
+        == 0
+    )
+    capsys.readouterr()
+    assert run_cli(["ask-build"], adapter_factory=_factory) == 0
+    build_out = capsys.readouterr().out
+    assert "01M9XPZNB47866NTK3HW3EGTJF" in build_out
+
+    # Cap 3 in a fresh run -> refusal exit code 2
+    sdk2 = FakeCogneeSDK()
+    paths2 = resolve_run_paths(run="clirefuse", env={"APP_STATE_DIR": str(tmp_path / "st2")})
+    adapter2 = MemoryAdapter(paths2, sdk=sdk2)
+    assert (
+        run_cli(
+            ["load", "--offers", str(offers_file), "--brief", str(brief_file)],
+            adapter_factory=lambda _r: adapter2,
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        run_cli(
+            ["--json", "feedback", "speakers", "--cap", "3"],
+            adapter_factory=lambda _r: adapter2,
+        )
+        == 2
+    )
+    ref_out = json.loads(capsys.readouterr().out)
+    assert ref_out["status"] == "refused" and ref_out["reason_code"] == "no_eligible_seller"
+    assert ref_out["timeline"][-1]["step"] == "No hire"
+
+    # Unimplemented stub command returns exit code 1 cleanly
+    assert run_cli(["--json", "serve"], adapter_factory=_factory) == 1
+    assert json.loads(capsys.readouterr().out)["reason_code"] == "not_implemented"
+
+    # Verify committed data/build_decision.txt parses cleanly
+    from market.memory import parse_build_excerpt
+
+    cid, text = parse_build_excerpt(
+        (REPO_ROOT / "data" / "build_decision.txt").read_text(encoding="utf-8")
+    )
+    assert cid == "01M9XPZNB47866NTK3HW3EGTJF"
+    assert "COGNEE_ENV_FILE" in text
