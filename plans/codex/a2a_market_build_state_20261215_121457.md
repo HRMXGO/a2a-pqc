@@ -14,10 +14,10 @@ Lane base `0831f3287e403e3a15baa3a5ea87c6789cbbf375` (main) · audit baseline `7
 
 ## Resume here
 
-- **Current state** — selected, pre-build. No marketplace, fixtures, manifest, tests or runtime results yet. LUXTR has drafted deployment scripts at `c307d9a`. A smoke page is separate from the app.
-- **Next step** — read the handoff's full list, check lane and Entire capture, then begin **P1 offline**. No LLM key or remote is needed. Record the new session, current HEAD and availability flags below. Never write credentials or transcript excerpts here.
-- **Clock** — Dec 15 PST. Build 12:40–15:30, hard finish 16:10, demo 16:30. Preserve the web page, Cognee proof, two encryption layers, deployment and decision story.
-- **Last green application SHA / report / checkpoint** — none. Last integration run, failures, fixes and changes carried forward — none yet.
+- **Current state** — **P1 GREEN** (`64a6ff0`, checkpoint `01M9XPKVBZFQ3X44MTYQ3BN7W9`). `.venv` (Python 3.14.3, OpenSSL 3.6.2) installed cleanly with `cognee[anthropic]==1.6.13`, `cryptography==50.0.2`, `aiohttp==3.14.5`, dev tools; FastEmbed MiniLM warmed (384 dims); `market/buyer.py` + `tests/test_buyer.py` passing at 98.10% coverage, 0 Bandit issues. Antigravity session `449c68f2-fb71-4dfb-ae8e-53869b911dd9` active in Entire.
+- **Next step** — implement **P2 offline** (`market/memory.py` + `tests/test_memory.py` with mocked SDK boundary, private `COGNEE_ENV_FILE`, run-scoped roots, completeness/readiness, cutoff flag, and separate `caption_build_v1` dataset). Then ask coordinator for explicit go before **P2L** live Anthropic API calls.
+- **Clock** — Dec 15 PST (12:35 PST). Build 12:40–15:30, hard finish 16:10, demo 16:30. Preserve the web page, Cognee proof, two encryption layers, deployment and decision story.
+- **Last green application SHA / report / checkpoint** — `64a6ff0` / `plans/antigravity/a2a_market_phase_1_foundation_policy_20261215_123457.md` / `01M9XPKVBZFQ3X44MTYQ3BN7W9`. Last integration run — none yet (P1 offline unit/property tests only).
 
 ## Phase ledger
 
@@ -25,8 +25,8 @@ Update after every phase, interruption or change of owner. Replace “pending”
 
 | PST target | Phase and exit proof | State | Report / SHA / checkpoint | Integration / coverage / timing |
 |---|---|---|---|---|
-| 12:55 | P1 · ignores, environment, two sample sources, offline policy and first test | ready to start | — | not run |
-| 13:15 | P2 · SDK adapter, safe evidence view, separate build dataset and readiness checks offline | pending | — | not run |
+| 12:55 | P1 · ignores, environment, two sample sources, offline policy and first test | **done (green)** | `plans/antigravity/a2a_market_phase_1_foundation_policy_20261215_123457.md` · `64a6ff0` · `01M9XPKVBZFQ3X44MTYQ3BN7W9` | 11 passed (120 Hypothesis ex), 98.10% cov, 0 Bandit, `pip check` OK, FastEmbed 384d warmed, `orjson 3.13.0` unfixed transitive SCA noted |
+| 13:15 | P2 · SDK adapter, safe evidence view, separate build dataset and readiness checks offline | **in_progress** | — | not run |
 | Earliest approved slot, aim 13:15 | P2L · live write/read, graph proof, exit and fresh ask with seeds unavailable | pending provider | — | not run |
 | 13:30 | P3 · joined facts, ranking, cap and omission refusals, CLI and actual build decision candidate | pending | — | not run |
 | 13:55 | P4 · keys, verified TLS with group evidence, sealed orders, safe preview and negatives | pending | — | not run |
@@ -43,10 +43,10 @@ P2L stays visible if the key is late. Independent offline work may proceed. A fa
 
 | Item / owner | Initial evidence | Next evidence to record |
 |---|---|---|
-| Provider / user and implementer | `.env` absent at 12:14, present and ignored at 12:18. Key validity untested | Record only presence, approval, cache warmup, actual CHUNKS shape and graph proof. No values or secrets |
+| Provider / user and implementer | `.env` present and ignored; boolean check confirms all 6 coordinator keys present (`LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`); no values printed; FastEmbed MiniLM warmed (384 dims) | Coordinator authorization for P2L paid Anthropic calls, actual CHUNKS shape and graph proof. No values or secrets |
 | Memory / implementer | No loaded run | Private run label, two domain UUIDs plus build UUID, fresh PID, actual hire, refusal with Cognee cut, restored hire and sourced build answer |
 | Performance / implementer | v2.1 lines 198–208. Setup-only median 19.136 ms fresh vs 0.0664 ms resident | Equal-operation cold/warm recall, full encrypted order, median/p95, failures, actual speed factors, correct-output impact |
-| Security / implementer | No tests or scans run | Focused/full commands, per-file coverage and omissions, SAST/SCA results, fixes and reruns |
+| Security / implementer | P1: Bandit 0 issues; `pip-audit` found 4 unfixed advisories on transitive `orjson==3.13.0` (`PYSEC-2026-4403..4406`, latest on PyPI, pulled by `dlt`/`cognee`, unused by app); P1 cov 98.10% | Focused/full commands, per-file coverage and omissions, SAST/SCA reruns, fixes |
 | Entire / implementer and owner | Enabled git-refs, no remote at handoff. Local commits only | Phase trailers, real build decision SHA/ID, safe outgoing review, authorized remote SHA and independent checkpoint open |
 | Eligibility / coordinator | Native Entire required by user. Two source-rule copies differ | Confirm accepted native route, first-edit chronology and kickoff check. Keep GitHub off. |
 | Luxor / LUXTR | [Runbook](../deploy/luxor_runbook.md), `deploy/luxor_deploy.sh`, `deploy/luxor_remote.sh`, `deploy/smoke_app.py` | Resource and egress check, approved deploy SHA, actual app health, protected URL reference, different PID after restart without load, rollback option |
