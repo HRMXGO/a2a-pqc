@@ -2,7 +2,7 @@
 
 - **Timestamp:** 2026-12-15 14:24:57 PST (65 minutes ahead of 15:30 PST feature freeze)
 - **Implementer:** Antigravity (`AGYBLD`, Gemini 4 Neon XHigh, session `449c68f2-fb71-4dfb-ae8e-53869b911dd9`)
-- **Branch / Trail:** `cd/p8-freeze-final` → Entire Trail *(pending creation)*
+- **Branch / Trail:** `cd/p8-freeze-final` → [Trail #19](https://entire.com/et/a2a-pqc/-/trails/19) (`01M9XX2WMZZ2ED2RG5S03PA7PJ`, base `b6e04d3`)
 - **Post-fix base on `origin/main`:** `b6e04d3` (incorporating all five review-fix Trails #14–#18 plus FIX12's personal-email redaction + regression test `tests/test_no_personal_email.py` atop Trail #13 `fa6f4c8` and Trail #12 `cc12135`)
 - **Supersedes:** Earlier pre-fix Trail #13 (`fa6f4c8`); LUXTR held on `MARKET_RUN=stage` (`msg_d29e5d41114e`) and moved the partial pre-fix `stage` directories aside cleanly so this final frozen SHA deploys onto a clean `stage` store.
 
