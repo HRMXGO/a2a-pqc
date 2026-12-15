@@ -1,0 +1,1046 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping, MutableMapping
+from uuid import UUID
+
+from dotenv import dotenv_values
+
+from market.buyer import (
+    BUILD_DATASET,
+    OFFERS_DATASET,
+    RULES_DATASET,
+    EvidenceError,
+    decide_from_records,
+    format_feedback_sentence,
+    parse_offer_record,
+    parse_rule_record,
+)
+
+RUN_NAME_RE = re.compile(r"^[a-z0-9]{1,24}$")
+CHECKPOINT_LINE_RE = re.compile(r"^CHECKPOINT\s+([A-Z0-9]{10,40}):\s+(.+)$", re.DOTALL)
+_SECRET_LEAK_RE = re.compile(r"(sk-ant-|sk-proj-|LLM_API_KEY=|ANTHROPIC_API_KEY=)")
+
+RECALL_QUERY = "Harbor WebVTT offers, requirements and producer corrections"
+GRAPH_QUERY = "Harbor caption offers, rules, and relationships"
+BUILD_QUESTION = "Why did we change how the buyer verifies memory and corrections?"
+
+EXPECTED_PROVIDER: dict[str, Any] = {
+    "llm_provider": "anthropic",
+    "llm_model": "anthropic/claude-opus-5-5",
+    "embedding_provider": "fastembed",
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+    "embedding_dimensions": 384,
+}
+
+SCHEMA_VERSION = 1
+READ_TIMEOUT_S = 30.0
+WRITE_TIMEOUT_S = 90.0
+_UNSAFE_ENV_KEYS = ("SSLKEYLOGFILE", "COGNEE_API_URL", "COGNEE_REMOTE_URL")
+
+
+class MemoryError(RuntimeError):
+    """Fail-closed error from the Cognee memory adapter."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class RunPaths:
+    run: str
+    state_root: Path
+    run_dir: Path
+    ready_file: Path
+    cognee_env_file: Path
+    logs_dir: Path
+    system_root: Path
+    data_root: Path
+    cache_root: Path
+    cognee_logs_dir: Path
+
+
+def validate_run_name(run: str) -> str:
+    if not isinstance(run, str) or not RUN_NAME_RE.fullmatch(run):
+        raise MemoryError(
+            "invalid_run_name",
+            "Run name must be 1-24 lowercase letters or digits.",
+        )
+    return run
+
+
+def _ensure_private_dir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
+def _append_run_once(base: Path, run: str) -> Path:
+    resolved = base.expanduser().resolve()
+    if resolved.name == run:
+        return resolved
+    return resolved / run
+
+
+def resolve_run_paths(
+    run: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    repo_root: Path | None = None,
+) -> RunPaths:
+    source_env = env if env is not None else os.environ
+    validated_run = validate_run_name(
+        run if run is not None else source_env.get("MARKET_RUN", "stage")
+    )
+    root_dir = repo_root.resolve() if repo_root else Path.cwd().resolve()
+    state_base_raw = source_env.get("APP_STATE_DIR", "").strip()
+    state_root = (
+        Path(state_base_raw).expanduser().resolve()
+        if state_base_raw
+        else (root_dir / ".market-state").resolve()
+    )
+
+    def _root_for(var: str, default_leaf: str) -> Path:
+        raw = source_env.get(var, "").strip()
+        base = Path(raw) if raw else (state_root / "cognee" / default_leaf)
+        return _append_run_once(base, validated_run)
+
+    system_root = _root_for("SYSTEM_ROOT_DIRECTORY", "system")
+    data_root = _root_for("DATA_ROOT_DIRECTORY", "data")
+    cache_root = _root_for("CACHE_ROOT_DIRECTORY", "cache")
+    cognee_logs_dir = _root_for("COGNEE_LOGS_DIR", "logs")
+
+    _ensure_private_dir(state_root)
+    run_dir = _ensure_private_dir(state_root / validated_run)
+    logs_dir = _ensure_private_dir(run_dir / "logs")
+    _ensure_private_dir(system_root)
+    _ensure_private_dir(data_root)
+    _ensure_private_dir(cache_root)
+    _ensure_private_dir(cognee_logs_dir)
+
+    cognee_env_file = run_dir / "cognee.env"
+    if not cognee_env_file.exists():
+        fd = os.open(cognee_env_file, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
+    os.chmod(cognee_env_file, 0o600)
+
+    return RunPaths(
+        run=validated_run,
+        state_root=state_root,
+        run_dir=run_dir,
+        ready_file=run_dir / "ready.json",
+        cognee_env_file=cognee_env_file,
+        logs_dir=logs_dir,
+        system_root=system_root,
+        data_root=data_root,
+        cache_root=cache_root,
+        cognee_logs_dir=cognee_logs_dir,
+    )
+
+
+def _private_key_lookup(
+    environ: Mapping[str, str],
+    dotenv_path: Path | None,
+) -> str | None:
+    direct = environ.get("LLM_API_KEY", "").strip()
+    if direct:
+        return direct
+    if dotenv_path is not None and dotenv_path.is_file():
+        values = dotenv_values(dotenv_path)
+        candidate = (values.get("LLM_API_KEY") or "").strip()
+        if candidate:
+            return candidate
+    return None
+
+
+def check_provider_config(
+    *,
+    environ: Mapping[str, str] | None = None,
+    dotenv_path: Path | None = None,
+) -> dict[str, Any]:
+    env_map = environ if environ is not None else os.environ
+    has_key = _private_key_lookup(env_map, dotenv_path) is not None
+    return {
+        "has_llm_api_key": has_key,
+        **EXPECTED_PROVIDER,
+    }
+
+
+def configure_cognee_env(
+    paths: RunPaths,
+    *,
+    environ: MutableMapping[str, str] | None = None,
+    dotenv_path: Path | None = None,
+) -> dict[str, Any]:
+    target = environ if environ is not None else os.environ
+    for forbidden in _UNSAFE_ENV_KEYS:
+        if target.get(forbidden, "").strip():
+            raise MemoryError(
+                "unsafe_env",
+                f"Disallowed runtime environment override detected ({forbidden}).",
+            )
+
+    api_key = _private_key_lookup(target, dotenv_path)
+    if not api_key:
+        raise MemoryError(
+            "missing_api_key",
+            "Anthropic API credential is not configured for the memory runtime.",
+        )
+
+    target["LLM_PROVIDER"] = str(EXPECTED_PROVIDER["llm_provider"])
+    target["LLM_MODEL"] = str(EXPECTED_PROVIDER["llm_model"])
+    target["LLM_API_KEY"] = api_key
+    target["EMBEDDING_PROVIDER"] = str(EXPECTED_PROVIDER["embedding_provider"])
+    target["EMBEDDING_MODEL"] = str(EXPECTED_PROVIDER["embedding_model"])
+    target["EMBEDDING_DIMENSIONS"] = str(EXPECTED_PROVIDER["embedding_dimensions"])
+    target["TELEMETRY_DISABLED"] = "1"
+    target["CACHING"] = "false"
+    target["IMPROVE_AUTO_ENABLED"] = "false"
+    target["COGNEE_ENV_FILE"] = str(paths.cognee_env_file)
+    target["SYSTEM_ROOT_DIRECTORY"] = str(paths.system_root)
+    target["DATA_ROOT_DIRECTORY"] = str(paths.data_root)
+    target["CACHE_ROOT_DIRECTORY"] = str(paths.cache_root)
+    target["COGNEE_LOGS_DIR"] = str(paths.cognee_logs_dir)
+    # Remove any inherited OpenAI key so Cognee can never fall back to OpenAI.
+    target.pop("OPENAI_API_KEY", None)
+
+    return {
+        "has_llm_api_key": True,
+        "provider_valid": True,
+        "run": paths.run,
+    }
+
+
+def parse_build_excerpt(raw: str) -> tuple[str, str]:
+    if not isinstance(raw, str):
+        raise MemoryError("invalid_build_excerpt", "Build excerpt must be text.")
+    text = raw.strip()
+    if not text or len(text) > 2000:
+        raise MemoryError(
+            "invalid_build_excerpt",
+            "Build excerpt must be non-empty and at most 2000 characters.",
+        )
+    if _SECRET_LEAK_RE.search(text):
+        raise MemoryError(
+            "invalid_build_excerpt",
+            "Build excerpt contains disallowed credential markers.",
+        )
+    match = CHECKPOINT_LINE_RE.fullmatch(text)
+    if not match:
+        raise MemoryError(
+            "invalid_build_excerpt",
+            "Build excerpt must start with 'CHECKPOINT <ID>: <summary>'.",
+        )
+    checkpoint_id, body = match.groups()
+    cleaned_body = " ".join(body.split())
+    if len(cleaned_body) < 12:
+        raise MemoryError("invalid_build_excerpt", "Build excerpt summary is too short.")
+    return checkpoint_id, f"CHECKPOINT {checkpoint_id}: {cleaned_body}"
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".ready.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _enum_name(value: Any) -> str:
+    if hasattr(value, "value"):
+        return str(value.value)
+    if hasattr(value, "name"):
+        return str(value.name)
+    return str(value)
+
+
+def _attr_or_key(obj: Any, *names: str) -> Any:
+    for name in names:
+        if isinstance(obj, Mapping) and name in obj:
+            return obj[name]
+        if hasattr(obj, name):
+            return getattr(obj, name)
+    return None
+
+
+def _sanitize_label(raw: Any, fallback: str = "") -> str:
+    if raw is None:
+        return fallback
+    text = " ".join(str(raw).strip().split())
+    if not text:
+        return fallback
+    # Strip any absolute filesystem paths if accidentally echoed in metadata.
+    if text.startswith("/") and "/" in text[1:]:
+        return Path(text).name
+    return text[:180]
+
+
+def _extract_graph_links_from_entries(
+    entries: list[Any],
+    dataset_labels: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    links: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for entry in entries:
+        ds_id = str(_attr_or_key(entry, "dataset_id") or "")
+        ds_name = dataset_labels.get(ds_id) or str(_attr_or_key(entry, "dataset_name") or "")
+        metadata = _attr_or_key(entry, "metadata") or {}
+        if not isinstance(metadata, Mapping):
+            continue
+        evidence_list = metadata.get("evidence") or []
+        if not isinstance(evidence_list, list):
+            continue
+        for ref in evidence_list:
+            if not isinstance(ref, Mapping):
+                continue
+            kind = str(ref.get("kind") or "")
+            if kind not in ("graph_edge", "triplet"):
+                continue
+            src = _sanitize_label(
+                ref.get("source_node_id") or ref.get("sourceNodeId") or ref.get("label"),
+                "node",
+            )
+            dst = _sanitize_label(
+                ref.get("target_node_id") or ref.get("targetNodeId") or ref.get("artifact_id"),
+                "node",
+            )
+            rel = _sanitize_label(
+                ref.get("relationship_name") or ref.get("relationshipName") or kind,
+                "related_to",
+            )
+            ref_ds = str(ref.get("dataset_id") or ref.get("datasetId") or ds_id)
+            key = (ref_ds, src, rel, dst)
+            if key in seen:
+                continue
+            seen.add(key)
+            links.append(
+                {
+                    "id": _sanitize_label(
+                        ref.get("artifact_id") or ref.get("artifactId"), f"edge-{len(links) + 1}"
+                    ),
+                    "kind": kind,
+                    "dataset_id": ref_ds,
+                    "dataset_name": dataset_labels.get(ref_ds, ds_name),
+                    "source": src,
+                    "relationship": rel,
+                    "target": dst,
+                    "label": _sanitize_label(ref.get("label"), f"{src} -> {rel} -> {dst}"),
+                    "data_id": _sanitize_label(ref.get("data_id") or ref.get("dataId")) or None,
+                }
+            )
+            if len(links) >= 24:
+                break
+    return links
+
+
+def _links_from_graph_data(
+    nodes: list[Any],
+    edges: list[Any],
+    dataset_labels: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    node_names: dict[str, str] = {}
+    for node in nodes:
+        if isinstance(node, (tuple, list)) and len(node) >= 2:
+            nid = str(node[0])
+            props = node[1] if isinstance(node[1], Mapping) else {}
+            label = props.get("name") or props.get("type") or nid
+            node_names[nid] = _sanitize_label(label, nid)
+    links: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    default_ds_id = next(iter(dataset_labels.keys()), "")
+    default_ds_name = dataset_labels.get(default_ds_id, "")
+    for idx, edge in enumerate(edges):
+        if not isinstance(edge, (tuple, list)) or len(edge) < 3:
+            continue
+        src_id, dst_id = str(edge[0]), str(edge[1])
+        rel_name = _sanitize_label(edge[2], "related_to")
+        src_label = node_names.get(src_id, _sanitize_label(src_id, "node"))
+        dst_label = node_names.get(dst_id, _sanitize_label(dst_id, "node"))
+        key = (src_label, rel_name, dst_label)
+        if key in seen:
+            continue
+        seen.add(key)
+        links.append(
+            {
+                "id": f"graph-edge-{idx + 1}",
+                "kind": "graph_edge",
+                "dataset_id": default_ds_id,
+                "dataset_name": default_ds_name,
+                "source": src_label,
+                "relationship": rel_name,
+                "target": dst_label,
+                "label": f"{src_label} — {rel_name} → {dst_label}",
+                "data_id": None,
+            }
+        )
+        if len(links) >= 24:
+            break
+    return links
+
+
+class MemoryAdapter:
+    """Single-owner Cognee memory adapter with strict validation and demo cutoff."""
+
+    def __init__(
+        self,
+        paths: RunPaths,
+        *,
+        sdk: Any | None = None,
+        dotenv_path: Path | None = None,
+        read_timeout_s: float = READ_TIMEOUT_S,
+        write_timeout_s: float = WRITE_TIMEOUT_S,
+        graph_engine_loader: Any | None = None,
+    ) -> None:
+        self.paths = paths
+        self._sdk = sdk
+        self._dotenv_path = dotenv_path
+        self._read_timeout_s = read_timeout_s
+        self._write_timeout_s = write_timeout_s
+        self._graph_engine_loader = graph_engine_loader
+        self._lock = asyncio.Lock()
+        self._cutoff = False
+
+    @property
+    def cutoff(self) -> bool:
+        return self._cutoff
+
+    def set_cutoff(self, enabled: bool) -> dict[str, Any]:
+        self._cutoff = bool(enabled)
+        return {
+            "cutoff": self._cutoff,
+            "status": "disconnected" if self._cutoff else "connected",
+            "message": "Memory disconnected" if self._cutoff else "Memory connected",
+        }
+
+    def _require_connected(self) -> None:
+        if self._cutoff:
+            raise MemoryError("memory_disconnected", "Memory disconnected")
+
+    def _get_sdk(self) -> Any:
+        if self._sdk is not None:
+            return self._sdk
+        configure_cognee_env(self.paths, dotenv_path=self._dotenv_path)
+        import cognee  # lazy import ONLY after env & roots are configured
+
+        self._sdk = cognee
+        return self._sdk
+
+    def read_readiness(self) -> dict[str, Any]:
+        if not self.paths.ready_file.is_file():
+            raise MemoryError(
+                "not_loaded",
+                f"Run '{self.paths.run}' has no ready memory store. Load sample sources first.",
+            )
+        try:
+            data = json.loads(self.paths.ready_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise MemoryError("invalid_readiness", "Readiness file could not be read.") from exc
+
+        if not isinstance(data, dict):
+            raise MemoryError("invalid_readiness", "Readiness manifest must be a JSON object.")
+        if data.get("schema_version") != SCHEMA_VERSION or data.get("run") != self.paths.run:
+            raise MemoryError("invalid_readiness", "Readiness manifest does not match this run.")
+        if data.get("provider") != EXPECTED_PROVIDER:
+            raise MemoryError(
+                "provider_drift",
+                "Memory store provider/embedding settings do not match the configured runtime.",
+            )
+        expected_count = data.get("expected_rule_count")
+        if isinstance(expected_count, bool) or expected_count not in (1, 2):
+            raise MemoryError("invalid_readiness", "Invalid expected rule count in readiness.")
+        for key in ("offers_dataset_id", "rules_dataset_id"):
+            raw_id = data.get(key)
+            try:
+                UUID(str(raw_id))
+            except ValueError as exc:
+                raise MemoryError("invalid_readiness", f"Invalid dataset UUID for {key}.") from exc
+        if data["offers_dataset_id"] == data["rules_dataset_id"]:
+            raise MemoryError(
+                "dataset_isolation_error",
+                "Offers and rules datasets share the same UUID.",
+            )
+        return data
+
+    async def _remember_one(
+        self,
+        sdk: Any,
+        text: str,
+        *,
+        dataset_name: str,
+        dataset_id: UUID | None = None,
+    ) -> UUID:
+        kwargs: dict[str, Any] = {
+            "dataset_name": dataset_name,
+            "run_in_background": False,
+            "self_improvement": False,
+        }
+        if dataset_id is not None:
+            kwargs["dataset_id"] = dataset_id
+        try:
+            result = await asyncio.wait_for(
+                sdk.remember(text, **kwargs),
+                timeout=self._write_timeout_s,
+            )
+        except TimeoutError as exc:
+            raise MemoryError("memory_timeout", "Memory write timed out.") from exc
+        except Exception as exc:
+            raise MemoryError("memory_write_failed", "Memory write failed.") from exc
+
+        status = _attr_or_key(result, "status")
+        err = _attr_or_key(result, "error")
+        after_err = _attr_or_key(result, "after_run_error")
+        ds_id_raw = _attr_or_key(result, "dataset_id")
+        if status != "completed" or err or after_err or not ds_id_raw:
+            raise MemoryError(
+                "memory_write_failed",
+                f"Memory write for {dataset_name} did not complete cleanly.",
+            )
+        try:
+            returned_uuid = UUID(str(ds_id_raw))
+        except ValueError as exc:
+            raise MemoryError(
+                "memory_write_failed",
+                f"Memory write returned an invalid dataset UUID for {dataset_name}.",
+            ) from exc
+        if dataset_id is not None and returned_uuid != dataset_id:
+            raise MemoryError(
+                "dataset_isolation_error",
+                f"Memory write returned unexpected dataset UUID for {dataset_name}.",
+            )
+        return returned_uuid
+
+    async def _recall_chunks_with_retry(
+        self,
+        sdk: Any,
+        query: str,
+        dataset_ids: list[UUID],
+        *,
+        top_k: int = 8,
+    ) -> list[Any]:
+        deadline = time.monotonic() + self._read_timeout_s
+        for attempt in range(2):
+            remaining = max(0.1, deadline - time.monotonic())
+            try:
+                entries = await asyncio.wait_for(
+                    sdk.recall(
+                        query,
+                        query_type=sdk.SearchType.CHUNKS,
+                        scope="graph",
+                        dataset_ids=dataset_ids,
+                        top_k=top_k,
+                        only_context=False,
+                    ),
+                    timeout=remaining,
+                )
+            except TimeoutError as exc:
+                raise MemoryError("memory_timeout", "Memory recall timed out.") from exc
+            except Exception as exc:
+                raise MemoryError("memory_unavailable", "Memory recall failed.") from exc
+
+            if not isinstance(entries, list):
+                raise MemoryError("memory_unavailable", "Memory recall returned invalid payload.")
+
+            has_system_marker = any(_attr_or_key(e, "source") == "system" for e in entries)
+            if has_system_marker:
+                if attempt == 0:
+                    continue
+                raise MemoryError(
+                    "memory_unavailable",
+                    "Memory store returned a system marker instead of graph chunks.",
+                )
+            return entries
+        raise MemoryError("memory_unavailable", "Memory recall did not succeed.")  # pragma: no cover
+
+    async def _inspect_graph_store_edges(
+        self,
+        dataset_labels: Mapping[str, str],
+    ) -> list[dict[str, Any]]:
+        """Inspect genuine graph engine edges when completion references omit edges."""
+        loader = self._graph_engine_loader
+        if loader is None:
+            try:
+                from cognee.infrastructure.databases.graph import get_graph_engine
+
+                loader = get_graph_engine
+            except Exception:
+                return []
+        try:
+            engine = await asyncio.wait_for(loader(), timeout=10.0)
+            nodes, edges = await asyncio.wait_for(engine.get_graph_data(), timeout=10.0)
+        except Exception:
+            return []
+        return _links_from_graph_data(nodes or [], edges or [], dataset_labels)
+
+    async def _recall_graph_evidence(
+        self,
+        sdk: Any,
+        dataset_labels: Mapping[str, str],
+        *,
+        allow_store_inspect: bool = False,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        all_links: list[dict[str, Any]] = []
+        for ds_id_str in dataset_labels:
+            entries: list[Any] = []
+            try:
+                raw_entries = await asyncio.wait_for(
+                    sdk.recall(
+                        GRAPH_QUERY,
+                        query_type=sdk.SearchType.GRAPH_COMPLETION,
+                        scope="graph",
+                        dataset_ids=[UUID(ds_id_str)],
+                        top_k=6,
+                        only_context=True,
+                        include_references=True,
+                    ),
+                    timeout=self._read_timeout_s,
+                )
+                if isinstance(raw_entries, list):
+                    entries = raw_entries
+            except Exception:
+                entries = []
+            if entries:
+                all_links.extend(_extract_graph_links_from_entries(entries, dataset_labels))
+
+        if all_links:
+            return "verified_evidence_edges", all_links
+        if allow_store_inspect:
+            store_links = await self._inspect_graph_store_edges(dataset_labels)
+            if store_links:
+                return "verified_graph_store", store_links
+        return "no_graph_edges", []
+
+    def _parse_market_chunks(
+        self,
+        entries: list[Any],
+        offers_id: str,
+        rules_id: str,
+    ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
+        if not entries:
+            raise MemoryError("incomplete_evidence", "Memory recall returned no records.")
+        allowed = {offers_id: OFFERS_DATASET, rules_id: RULES_DATASET}
+        offer_texts: list[str] = []
+        rule_texts: list[str] = []
+        excerpts: list[dict[str, Any]] = []
+
+        for entry in entries:
+            source = _attr_or_key(entry, "source")
+            kind = _enum_name(_attr_or_key(entry, "kind")).lower()
+            search_type = _enum_name(_attr_or_key(entry, "search_type")).upper()
+            ds_id = str(_attr_or_key(entry, "dataset_id") or "")
+            text = _attr_or_key(entry, "text")
+
+            if source != "graph" or kind != "chunk" or search_type != "CHUNKS":
+                raise MemoryError(
+                    "invalid_chunk_entry",
+                    "Memory recall returned an entry with unexpected source or type.",
+                )
+            if ds_id not in allowed:
+                raise MemoryError(
+                    "unexpected_dataset",
+                    "Memory recall returned an entry from an unrecognized dataset.",
+                )
+            if not isinstance(text, str) or not text.strip():
+                raise MemoryError("malformed_evidence", "Memory chunk text is empty.")
+
+            ds_name = allowed[ds_id]
+            metadata = _attr_or_key(entry, "metadata") or {}
+            if not isinstance(metadata, Mapping):
+                metadata = {}
+            record_id = text.strip().split()[0]
+            if ds_id == offers_id:
+                offer_texts.append(text)
+            else:
+                rule_texts.append(text)
+
+            excerpts.append(
+                {
+                    "record_id": record_id,
+                    "dataset_name": ds_name,
+                    "dataset_id": ds_id,
+                    "source_label": (
+                        "From the seller bulletin"
+                        if ds_name == OFFERS_DATASET
+                        else ("From your correction" if record_id == "F1" else "From the workshop brief")
+                    ),
+                    "text": " ".join(text.strip().split()),
+                    "data_id": _sanitize_label(metadata.get("data_id")) or None,
+                    "chunk_id": _sanitize_label(metadata.get("chunk_id")) or None,
+                }
+            )
+        return offer_texts, rule_texts, excerpts
+
+    async def load_seeds(
+        self,
+        offers_path: Path,
+        brief_path: Path,
+    ) -> dict[str, Any]:
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            if self.paths.ready_file.exists():
+                raise MemoryError(
+                    "already_loaded",
+                    f"Run '{self.paths.run}' is already loaded. Choose a fresh run name to reload.",
+                )
+            offer_lines = [
+                line.strip()
+                for line in offers_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            brief_lines = [
+                line.strip()
+                for line in brief_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            try:
+                parsed_offers = [parse_offer_record(line) for line in offer_lines]
+                parsed_rules = [parse_rule_record(line) for line in brief_lines]
+            except EvidenceError as exc:
+                raise MemoryError(exc.code, exc.message) from exc
+            if {o.record_id for o in parsed_offers} != {"M1", "P1"} or {
+                r.record_id for r in parsed_rules
+            } != {"B1"}:
+                raise MemoryError(
+                    "invalid_seed_files",
+                    "Seed files must contain M1 and P1 offers plus B1 brief.",
+                )
+
+            sdk = self._get_sdk()
+            t0 = time.perf_counter()
+
+            offer_uuids: set[UUID] = set()
+            for rec in parsed_offers:
+                ds_uuid = await self._remember_one(sdk, rec.text, dataset_name=OFFERS_DATASET)
+                offer_uuids.add(ds_uuid)
+            if len(offer_uuids) != 1:
+                raise MemoryError(
+                    "dataset_isolation_error",
+                    "Offer records resolved to inconsistent dataset UUIDs.",
+                )
+            offers_uuid = next(iter(offer_uuids))
+
+            rule_uuids: set[UUID] = set()
+            for rec in parsed_rules:
+                ds_uuid = await self._remember_one(sdk, rec.text, dataset_name=RULES_DATASET)
+                rule_uuids.add(ds_uuid)
+            if len(rule_uuids) != 1:
+                raise MemoryError(
+                    "dataset_isolation_error",
+                    "Rule records resolved to inconsistent dataset UUIDs.",
+                )
+            rules_uuid = next(iter(rule_uuids))
+
+            if offers_uuid == rules_uuid:
+                raise MemoryError(
+                    "dataset_isolation_error",
+                    "Offers and rules domains must have distinct dataset UUIDs.",
+                )
+
+            # Verify full CHUNKS readback and decision before marking ready.
+            entries = await self._recall_chunks_with_retry(
+                sdk, RECALL_QUERY, [offers_uuid, rules_uuid], top_k=8
+            )
+            offer_texts, rule_texts, excerpts = self._parse_market_chunks(
+                entries, str(offers_uuid), str(rules_uuid)
+            )
+            try:
+                decision = decide_from_records(offer_texts, rule_texts, expected_rule_count=1)
+            except EvidenceError as exc:
+                raise MemoryError(exc.code, exc.message) from exc
+
+            dataset_labels = {
+                str(offers_uuid): OFFERS_DATASET,
+                str(rules_uuid): RULES_DATASET,
+            }
+            graph_status, graph_links = await self._recall_graph_evidence(
+                sdk,
+                dataset_labels,
+                allow_store_inspect=(self._graph_engine_loader is not None or self._sdk is None),
+            )
+
+            ready_manifest = {
+                "schema_version": SCHEMA_VERSION,
+                "run": self.paths.run,
+                "provider": dict(EXPECTED_PROVIDER),
+                "offers_dataset_id": str(offers_uuid),
+                "rules_dataset_id": str(rules_uuid),
+                "expected_rule_count": 1,
+                "build_dataset_id": None,
+                "build_checkpoint_id": None,
+            }
+            _atomic_write_json(self.paths.ready_file, ready_manifest)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "status": "loaded",
+                "run": self.paths.run,
+                "pid": os.getpid(),
+                "offers_dataset_id": str(offers_uuid),
+                "rules_dataset_id": str(rules_uuid),
+                "expected_rule_count": 1,
+                "graph_status": graph_status,
+                "graph_links": graph_links,
+                "excerpts": excerpts,
+                "decision": decision,
+                "timing_ms": elapsed_ms,
+            }
+
+    async def _recall_unlocked(self, ready: Mapping[str, Any], *, include_graph: bool = True) -> dict[str, Any]:
+        sdk = self._get_sdk()
+        offers_id = str(ready["offers_dataset_id"])
+        rules_id = str(ready["rules_dataset_id"])
+        expected_rule_count = int(ready["expected_rule_count"])
+
+        t0 = time.perf_counter()
+        entries = await self._recall_chunks_with_retry(
+            sdk, RECALL_QUERY, [UUID(offers_id), UUID(rules_id)], top_k=8
+        )
+        recall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        offer_texts, rule_texts, excerpts = self._parse_market_chunks(
+            entries, offers_id, rules_id
+        )
+        try:
+            decision = decide_from_records(
+                offer_texts, rule_texts, expected_rule_count=expected_rule_count
+            )
+        except EvidenceError as exc:
+            raise MemoryError(exc.code, exc.message) from exc
+
+        dataset_labels = {offers_id: OFFERS_DATASET, rules_id: RULES_DATASET}
+        graph_status = "skipped"
+        graph_links: list[dict[str, Any]] = []
+        if include_graph:
+            graph_status, graph_links = await self._recall_graph_evidence(
+                sdk,
+                dataset_labels,
+                allow_store_inspect=(self._graph_engine_loader is not None or self._sdk is None),
+            )
+
+        return {
+            "status": decision["status"],
+            "run": self.paths.run,
+            "pid": os.getpid(),
+            "decision": decision,
+            "evidence": {
+                "sources": [
+                    {"dataset_name": OFFERS_DATASET, "dataset_id": offers_id, "label": "Seller bulletin"},
+                    {"dataset_name": RULES_DATASET, "dataset_id": rules_id, "label": "Workshop brief & rules"},
+                ],
+                "excerpts": excerpts,
+                "graph_status": graph_status,
+                "graph_links": graph_links,
+            },
+            "readiness": {
+                "offers_dataset_id": offers_id,
+                "rules_dataset_id": rules_id,
+                "expected_rule_count": expected_rule_count,
+                "build_loaded": bool(ready.get("build_dataset_id")),
+            },
+            "timing_ms": {
+                "recall_ms": recall_ms,
+                "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            },
+        }
+
+    async def recall_evidence(self, *, include_graph: bool = True) -> dict[str, Any]:
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            ready = self.read_readiness()
+            return await self._recall_unlocked(ready, include_graph=include_graph)
+
+    async def record_feedback(self, mode: str, cap: int) -> dict[str, Any]:
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            ready = self.read_readiness()
+            current = await self._recall_unlocked(ready, include_graph=False)
+            rules_by_id = {r["record_id"]: r for r in current["decision"]["rules"]}
+            b1_cap = int(rules_by_id["B1"]["cap"])
+            try:
+                f1_text = format_feedback_sentence(mode, cap, max_cap=b1_cap)
+            except ValueError as exc:
+                raise MemoryError("invalid_feedback", str(exc)) from exc
+
+            if "F1" in rules_by_id:
+                if rules_by_id["F1"]["text"] == f1_text:
+                    verified = await self._recall_unlocked(ready, include_graph=True)
+                    verified["mutated"] = False
+                    verified["feedback_text"] = f1_text
+                    return verified
+                raise MemoryError(
+                    "conflicting_correction",
+                    "A different correction is already stored in this run; start a new run to change it.",
+                )
+
+            sdk = self._get_sdk()
+            rules_uuid = UUID(str(ready["rules_dataset_id"]))
+            # Remove readiness before mutating so a crash or failure fails closed.
+            self.paths.ready_file.unlink(missing_ok=True)
+            await self._remember_one(
+                sdk,
+                f1_text,
+                dataset_name=RULES_DATASET,
+                dataset_id=rules_uuid,
+            )
+
+            updated_ready = dict(ready)
+            updated_ready["expected_rule_count"] = 2
+            verified = await self._recall_unlocked(updated_ready, include_graph=True)
+            _atomic_write_json(self.paths.ready_file, updated_ready)
+            verified["mutated"] = True
+            verified["feedback_text"] = f1_text
+            return verified
+
+    async def load_build_decision(self, excerpt_path: Path) -> dict[str, Any]:
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            ready = self.read_readiness()
+            if not excerpt_path.is_file():
+                raise MemoryError(
+                    "missing_build_excerpt",
+                    "Reviewed build excerpt file was not found.",
+                )
+            checkpoint_id, normalized = parse_build_excerpt(
+                excerpt_path.read_text(encoding="utf-8")
+            )
+            sdk = self._get_sdk()
+            t0 = time.perf_counter()
+            build_uuid = await self._remember_one(
+                sdk,
+                normalized,
+                dataset_name=BUILD_DATASET,
+            )
+            if str(build_uuid) in {
+                str(ready["offers_dataset_id"]),
+                str(ready["rules_dataset_id"]),
+            }:
+                raise MemoryError(
+                    "dataset_isolation_error",
+                    "Build dataset UUID collided with a marketplace dataset UUID.",
+                )
+
+            # Verify readback from build dataset only.
+            entries = await self._recall_chunks_with_retry(
+                sdk, BUILD_QUESTION, [build_uuid], top_k=4
+            )
+            if not entries:
+                raise MemoryError(
+                    "build_memory_unavailable",
+                    "Build decision readback returned no chunks.",
+                )
+            matched = any(checkpoint_id in str(_attr_or_key(e, "text") or "") for e in entries)
+            if not matched:
+                raise MemoryError(
+                    "build_memory_unavailable",
+                    "Build decision readback did not return the verified checkpoint ID.",
+                )
+
+            updated_ready = dict(ready)
+            updated_ready["build_dataset_id"] = str(build_uuid)
+            updated_ready["build_checkpoint_id"] = checkpoint_id
+            _atomic_write_json(self.paths.ready_file, updated_ready)
+            return {
+                "status": "loaded",
+                "dataset_name": BUILD_DATASET,
+                "build_dataset_id": str(build_uuid),
+                "offers_dataset_id": str(ready["offers_dataset_id"]),
+                "rules_dataset_id": str(ready["rules_dataset_id"]),
+                "checkpoint_id": checkpoint_id,
+                "timing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+    async def ask_build_decision(self) -> dict[str, Any]:
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            ready = self.read_readiness()
+            build_id = ready.get("build_dataset_id")
+            expected_cid = ready.get("build_checkpoint_id")
+            if not build_id or not expected_cid:
+                raise MemoryError(
+                    "build_memory_unavailable",
+                    "No reviewed build decision is loaded for this run.",
+                )
+            try:
+                build_uuid = UUID(str(build_id))
+            except ValueError as exc:
+                raise MemoryError("invalid_readiness", "Invalid build dataset UUID.") from exc
+
+            sdk = self._get_sdk()
+            t0 = time.perf_counter()
+            entries = await self._recall_chunks_with_retry(
+                sdk, BUILD_QUESTION, [build_uuid], top_k=4
+            )
+            recall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+            excerpts: list[dict[str, Any]] = []
+            matched_text: str | None = None
+            for entry in entries:
+                source = _attr_or_key(entry, "source")
+                ds_id = str(_attr_or_key(entry, "dataset_id") or "")
+                text = str(_attr_or_key(entry, "text") or "").strip()
+                if source != "graph" or ds_id != str(build_uuid) or not text:
+                    raise MemoryError(
+                        "unexpected_dataset",
+                        "Build recall returned an unexpected entry.",
+                    )
+                if expected_cid in text and matched_text is None:
+                    matched_text = " ".join(text.split())
+                metadata = _attr_or_key(entry, "metadata") or {}
+                excerpts.append(
+                    {
+                        "dataset_name": BUILD_DATASET,
+                        "dataset_id": str(build_uuid),
+                        "source_label": "From our build checkpoint",
+                        "text": " ".join(text.split()),
+                        "data_id": _sanitize_label(metadata.get("data_id")) or None,
+                        "chunk_id": _sanitize_label(metadata.get("chunk_id")) or None,
+                    }
+                )
+            if not matched_text:
+                raise MemoryError(
+                    "build_memory_unavailable",
+                    "Recalled build memory did not contain the expected checkpoint ID.",
+                )
+
+            graph_status, graph_links = await self._recall_graph_evidence(
+                sdk, {str(build_uuid): BUILD_DATASET}, allow_store_inspect=False
+            )
+            return {
+                "status": "ok",
+                "run": self.paths.run,
+                "pid": os.getpid(),
+                "question": BUILD_QUESTION,
+                "checkpoint_id": str(expected_cid),
+                "answer": matched_text,
+                "dataset_name": BUILD_DATASET,
+                "dataset_id": str(build_uuid),
+                "excerpts": excerpts,
+                "graph_status": graph_status,
+                "graph_links": graph_links,
+                "timing_ms": recall_ms,
+            }
