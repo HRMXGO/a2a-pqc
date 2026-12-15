@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Caption Desk · Private Workshop Marketplace</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Caption Desk</h1>
+      <p class="subtitle">Private workshop caption marketplace backed by live Cognee memory</p>
+    </div>
+    <div class="meta-pills" aria-label="Runtime status">
+      <span class="pill" id="pill-run">Run: —</span>
+      <span class="pill" id="pill-pid">Buyer process: —</span>
+      <span class="pill pill-ok" id="pill-memory">Memory: Connected</span>
+    </div>
+  </header>
+
+  <section class="control-bar" aria-label="Demo controls">
+    <button type="button" class="btn btn-control" id="btn-restart">Restart buyer</button>
+    <button type="button" class="btn btn-control btn-warn" id="btn-cutoff">Cut Cognee</button>
+    <button type="button" class="btn btn-control btn-accent" id="btn-build">Ask about our build</button>
+  </section>
+
+  <div class="status-banner" id="status-banner" role="status" aria-live="polite">
+    Checking memory for caption offers and workshop rules…
+  </div>
+
+  <section class="build-panel hidden" id="build-panel" aria-label="Build decision memory">
+    <div class="panel-head">
+      <h2>Our build decision</h2>
+      <span class="badge-chip" id="build-checkpoint-id">Checkpoint: —</span>
+    </div>
+    <p class="build-question" id="build-question"></p>
+    <p class="build-answer" id="build-answer"></p>
+    <p class="muted" id="build-meta"></p>
+  </section>
+
+  <main class="columns">
+    <!-- Column 1: Marketplace -->
+    <section class="card" aria-labelledby="h-market">
+      <div class="panel-head">
+        <h2 id="h-market">Marketplace</h2>
+        <span class="badge-chip" id="job-rule-chip">Checking rules…</span>
+      </div>
+
+      <div class="job-box">
+        <div class="job-title" id="job-title">Harbor Workshop Captions</div>
+        <div class="job-details" id="job-details">Two timed cues · WebVTT captions</div>
+      </div>
+
+      <div class="seller-list" id="seller-list" aria-label="Caption sellers">
+        <p class="muted">Waiting for Cognee offers…</p>
+      </div>
+
+      <div class="primary-actions">
+        <button type="button" class="btn btn-primary" id="btn-buy" disabled>Buy captions</button>
+        <button type="button" class="btn btn-secondary hidden" id="btn-download">Download WebVTT</button>
+      </div>
+
+      <form class="correction-box" id="feedback-form">
+        <h3>Update workshop rule</h3>
+        <p class="muted">Tell the buyer to remember that speaker names are needed for future orders.</p>
+        <div class="form-row">
+          <label for="cap-input">Budget cap (credits)</label>
+          <input id="cap-input" name="cap" type="number" min="1" max="5" value="5" required>
+        </div>
+        <button type="submit" class="btn btn-secondary" id="btn-feedback">Require speaker names</button>
+      </form>
+    </section>
+
+    <!-- Column 2: Decision timeline & protection badges -->
+    <section class="card" aria-labelledby="h-timeline">
+      <div class="panel-head">
+        <h2 id="h-timeline">Decision timeline</h2>
+        <span class="muted" id="timeline-elapsed">—</span>
+      </div>
+
+      <ol class="timeline" id="timeline-list">
+        <li class="muted">Waiting for live recall…</li>
+      </ol>
+
+      <div class="badges-box hidden" id="order-badges" aria-label="Order encryption badges">
+        <h3>Order protection</h3>
+        <div class="badge-card">
+          <div class="badge-title">Connection</div>
+          <div class="badge-value" id="badge-tls">—</div>
+          <div class="badge-sub" id="badge-tls-sub">Verified TLS 1.3 on both hops</div>
+        </div>
+        <div class="badge-card">
+          <div class="badge-title">Sealed message</div>
+          <div class="badge-value mono" id="badge-sealed">—</div>
+          <div class="badge-sub" id="badge-sealed-sub">Encrypted end to end; relay cannot read the order</div>
+        </div>
+      </div>
+
+      <div class="preview-box hidden" id="vtt-preview-box" aria-label="Delivered caption preview">
+        <h3>Delivered captions</h3>
+        <div class="cue-list" id="cue-list"></div>
+      </div>
+    </section>
+
+    <!-- Column 3: Memory (Cognee evidence & graph links) -->
+    <section class="card" aria-labelledby="h-memory">
+      <div class="panel-head">
+        <h2 id="h-memory">Memory</h2>
+        <span class="badge-chip" id="graph-status-chip">Live Cognee</span>
+      </div>
+
+      <div class="memory-section">
+        <h3>Sources</h3>
+        <ul class="source-list" id="source-list"></ul>
+      </div>
+
+      <div class="memory-section">
+        <h3>Returned excerpts</h3>
+        <div class="excerpt-list" id="excerpt-list"></div>
+      </div>
+
+      <div class="memory-section">
+        <h3>Graph links</h3>
+        <div class="graph-links" id="graph-links"></div>
+        <div class="graph-detail hidden" id="graph-detail" role="region" aria-live="polite"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

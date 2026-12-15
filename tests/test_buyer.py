@@ -507,10 +507,6 @@ def test_cli_end_to_end_offline_and_refusal_exit_codes(
     assert ref_out["status"] == "refused" and ref_out["reason_code"] == "no_eligible_seller"
     assert ref_out["timeline"][-1]["step"] == "No hire"
 
-    # Unimplemented stub command returns exit code 1 cleanly
-    assert run_cli(["--json", "serve"], adapter_factory=_factory) == 1
-    assert json.loads(capsys.readouterr().out)["reason_code"] == "not_implemented"
-
     # Verify committed data/build_decision.txt parses cleanly
     from market.memory import parse_build_excerpt
 

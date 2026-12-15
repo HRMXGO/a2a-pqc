@@ -22,6 +22,7 @@ from market.peers import (
     run_buyer_worker_loop,
     run_peer_server,
 )
+from market.web import serve_app
 from market.wire import WireError, init_run_crypto
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -83,7 +84,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_worker.add_argument("--req-fd", type=int, required=True)
     p_worker.add_argument("--resp-fd", type=int, required=True)
 
-    sub.add_parser("serve", help="Run the Caption Desk web server and local peers.")
+    p_serve = sub.add_parser("serve", help="Run the Caption Desk web server and local peers.")
+    p_serve.add_argument("--host", default=None)
+    p_serve.add_argument("--port", type=int, default=None)
+    p_serve.add_argument("--base-port", type=int, default=None)
     return parser
 
 
@@ -196,6 +200,16 @@ async def _dispatch_async(
             if cluster is not None:
                 await cluster.stop()
         return (0 if res["status"] == "selected" else 2), res
+
+    if args.command == "serve":
+        await serve_app(
+            adapter.paths,
+            host=args.host,
+            port=args.port,
+            base_port=args.base_port,
+            repo_root=REPO_ROOT,
+        )
+        return 0, {"status": "stopped"}
 
     if args.command == "load-build":
         res = await service.load_build(Path(args.file))
