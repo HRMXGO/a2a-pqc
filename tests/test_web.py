@@ -380,3 +380,53 @@ def test_serve_app_starts_real_peers_and_buyer_worker_cleanly(tmp_path: Path) ->
                 await task
 
     asyncio.run(_run())
+
+
+def test_web_unexpected_exception_returns_safe_500_no_traceback(tmp_path: Path) -> None:
+    paths = resolve_run_paths(run="weberr", env={"APP_STATE_DIR": str(tmp_path / "st")})
+
+    class FailingBackend:
+        cutoff = False
+        pid = 9999
+
+        def set_cutoff(self, enabled: bool) -> dict[str, Any]:
+            raise RuntimeError("secret-internal-path /private/leak")
+
+        async def start(self) -> int:
+            return 9999
+
+        async def stop(self) -> None:
+            return None
+
+        async def call(self, op: str, **kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("secret-internal-path /private/leak")
+
+        async def restart(self) -> dict[str, Any]:
+            raise RuntimeError("secret-internal-path /private/leak")
+
+    web_port = _free_port_block(1)
+    app = create_web_app(paths, FailingBackend(), host="127.0.0.1", port=web_port, env={})
+
+    async def _run() -> None:
+        runner = await _start_web(app, web_port)
+        base_url = f"http://127.0.0.1:{web_port}"
+        hdrs = {"Origin": base_url, CSRF_HEADER: CSRF_VALUE, "Content-Type": "application/json"}
+        try:
+            async with aiohttp.ClientSession(trust_env=False) as sess:
+                for route, payload in (
+                    ("/api/ask", {}),
+                    ("/api/buy", {}),
+                    ("/api/feedback", {"mode": "speakers", "cap": 5}),
+                    ("/api/restart-buyer", {}),
+                    ("/api/cognee-access", {"connected": False}),
+                    ("/api/build-answer", {}),
+                ):
+                    async with sess.post(f"{base_url}{route}", data=json.dumps(payload).encode(), headers=hdrs) as r:
+                        assert r.status == 500
+                        body = await r.json()
+                        assert body["reason_code"] == "internal_error"
+                        assert "secret-internal-path" not in json.dumps(body)
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(_run())

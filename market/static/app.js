@@ -50,9 +50,7 @@
     el.btnCutoff.disabled = state;
     el.btnBuild.disabled = state;
     el.btnFeedback.disabled = state;
-    if (state) {
-      el.btnBuy.disabled = true;
-    }
+    el.btnBuy.disabled = state;
     if (message) {
       setStatus(message, "info");
     }

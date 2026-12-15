@@ -296,6 +296,14 @@ def create_web_app(
             return web.json_response(data)
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
+        except Exception:
+            return _json_error(
+                "internal_error",
+                "Unexpected server error.",
+                run=paths.run,
+                pid=backend.pid,
+                status=500,
+            )
 
     async def handle_buy(request: web.Request) -> web.Response:
         try:
@@ -308,6 +316,14 @@ def create_web_app(
             return web.json_response(data)
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
+        except Exception:
+            return _json_error(
+                "internal_error",
+                "Unexpected server error.",
+                run=paths.run,
+                pid=backend.pid,
+                status=500,
+            )
 
     async def handle_feedback(request: web.Request) -> web.Response:
         try:
@@ -322,6 +338,14 @@ def create_web_app(
             return web.json_response(data)
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
+        except Exception:
+            return _json_error(
+                "internal_error",
+                "Unexpected server error.",
+                run=paths.run,
+                pid=backend.pid,
+                status=500,
+            )
 
     async def handle_restart_buyer(request: web.Request) -> web.Response:
         try:
@@ -347,6 +371,14 @@ def create_web_app(
             return web.json_response(result)
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
+        except Exception:
+            return _json_error(
+                "internal_error",
+                "Unexpected server error.",
+                run=paths.run,
+                pid=backend.pid,
+                status=500,
+            )
 
     async def handle_cognee_access(request: web.Request) -> web.Response:
         try:
@@ -367,6 +399,14 @@ def create_web_app(
             )
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
+        except Exception:
+            return _json_error(
+                "internal_error",
+                "Unexpected server error.",
+                run=paths.run,
+                pid=backend.pid,
+                status=500,
+            )
 
     async def handle_build_answer(request: web.Request) -> web.Response:
         try:
@@ -377,6 +417,14 @@ def create_web_app(
             return web.json_response(data)
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
+        except Exception:
+            return _json_error(
+                "internal_error",
+                "Unexpected server error.",
+                run=paths.run,
+                pid=backend.pid,
+                status=500,
+            )
 
     app.router.add_get("/health", handle_health)
     for route_path in STATIC_ALLOWLIST:
