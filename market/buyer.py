@@ -355,21 +355,84 @@ def decide_from_records(
     return evaluate_offers(offers, rules)
 
 
+# Every reason code the package raises is mapped explicitly (tests/test_errors.py
+# enforces it): invalid input 400, busy or ineligible 409, invalid peer 502,
+# memory or local service unavailable 503, timeout 504 (v2.1:150).
 _ERROR_STATUS_MAP: dict[str, int] = {
+    # Invalid client or operator input.
     "bad_request": 400,
     "invalid_feedback": 400,
     "invalid_run_name": 400,
     "invalid_build_excerpt": 400,
     "invalid_seed_files": 400,
+    "missing_build_excerpt": 400,
+    "auth_required": 400,
+    "invalid_role": 400,
+    "invalid_order_body": 400,
+    "invalid_headers": 400,
+    "unauthorized": 401,
+    "forbidden_origin": 403,
+    "missing_csrf_header": 403,
+    # Busy, ineligible or conflicting state.
     "memory_busy": 409,
     "no_eligible_seller": 409,
     "already_loaded": 409,
     "conflicting_correction": 409,
+    "already_initialized": 409,
+    # Invalid peer: seller, relay, A2A, envelope or receipt content.
     "peer_error": 502,
+    "peer_exited": 502,
     "invalid_receipt": 502,
     "seller_declined": 502,
+    "invalid_vtt": 502,
+    "invalid_card": 502,
+    "tls_error": 502,
+    "tls_probe_failed": 502,
+    "invalid_json": 502,
+    "duplicate_json_key": 502,
+    "invalid_utf8": 502,
+    "payload_too_large": 502,
+    "invalid_rpc": 502,
+    "invalid_envelope": 502,
+    "invalid_header": 502,
+    "invalid_base64": 502,
+    "invalid_nonce": 502,
+    "invalid_ciphertext": 502,
+    "auth_failed": 502,
+    "seller_mismatch": 502,
+    "direction_mismatch": 502,
+    "epoch_mismatch": 502,
+    "order_mismatch": 502,
+    "replayed_nonce": 502,
+    # Memory or local buyer service unavailable (fail closed).
+    "memory_unavailable": 503,
+    "memory_disconnected": 503,
+    "memory_write_failed": 503,
+    "not_loaded": 503,
+    "invalid_readiness": 503,
+    "provider_drift": 503,
+    "dataset_isolation_error": 503,
+    "missing_api_key": 503,
+    "unsafe_env": 503,
+    "build_memory_unavailable": 503,
+    "unexpected_dataset": 503,
+    "invalid_chunk_entry": 503,
+    "malformed_evidence": 503,
+    "forbidden_marker": 503,
+    "incomplete_evidence": 503,
+    "unexpected_evidence": 503,
+    "conflicting_evidence": 503,
+    "invalid_rule_cap": 503,
+    "worker_unavailable": 503,
+    "restart_failed": 503,
+    "not_initialized": 503,
+    "invalid_keys": 503,
+    "invalid_key": 503,
+    # Timeouts.
     "memory_timeout": 504,
     "peer_timeout": 504,
+    # Internal.
+    "not_implemented": 501,
 }
 
 
@@ -406,7 +469,7 @@ def expected_cue_lines(
     cues: Sequence[dict[str, Any]] = SAMPLE_CUES,
 ) -> list[dict[str, str]]:
     if mode not in ("basic", "speakers"):
-        raise ValueError("Caption mode must be 'basic' or 'speakers'.")
+        raise EvidenceError("bad_request", "Caption mode must be 'basic' or 'speakers'.")
     formatted: list[dict[str, str]] = []
     for cue in cues:
         start_ts = _format_vtt_ts(int(cue["start_ms"]))

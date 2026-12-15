@@ -183,7 +183,11 @@ async def _parse_api_body(request: web.Request) -> dict[str, Any]:
     raw = b"".join(chunks)
     if not raw.strip():
         return {}
-    return strict_loads_json(raw, max_bytes=MAX_API_BODY_BYTES)
+    try:
+        return strict_loads_json(raw, max_bytes=MAX_API_BODY_BYTES)
+    except WireError as exc:
+        # JSON codes map to 502 for peer output; a bad client body is a 400.
+        raise WireError("bad_request", "Request body must be one UTF-8 JSON object.") from exc
 
 
 def create_web_app(
