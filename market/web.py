@@ -274,9 +274,19 @@ def create_web_app(
     app = web.Application(middlewares=[security_middleware], client_max_size=MAX_API_BODY_BYTES + 256)
 
     async def on_startup(_app: web.Application) -> None:
-        if peer_cluster is not None:
-            await peer_cluster.start()
-        await backend.start()
+        # aiohttp skips on_cleanup when startup fails, so reap every child here:
+        # a supervisor restart must never find orphans holding the peer ports.
+        try:
+            if peer_cluster is not None:
+                await peer_cluster.start()
+            await backend.start()
+        except BaseException:
+            try:
+                await backend.stop()
+            finally:
+                if peer_cluster is not None:
+                    await peer_cluster.stop()
+            raise
 
     async def on_cleanup(_app: web.Application) -> None:
         await backend.stop()
@@ -294,6 +304,20 @@ def create_web_app(
                 "run": paths.run,
                 "buyer_pid": backend.pid,
                 "memory_connected": not backend.cutoff,
+            }
+        )
+
+    async def handle_state(_request: web.Request) -> web.Response:
+        # Authenticated read of the persisted cutoff so a reloaded page never inverts the toggle.
+        cut = backend.cutoff
+        return web.json_response(
+            {
+                "status": "ok",
+                "app": APP_ID,
+                "run": paths.run,
+                "pid": backend.pid,
+                "cutoff": cut,
+                "memory_connected": not cut,
             }
         )
 
@@ -449,6 +473,7 @@ def create_web_app(
     app.router.add_get("/health", handle_health)
     for route_path in STATIC_ALLOWLIST:
         app.router.add_get(route_path, handle_static)
+    app.router.add_get("/api/state", handle_state)
     app.router.add_post("/api/ask", handle_ask)
     app.router.add_post("/api/buy", handle_buy)
     app.router.add_post("/api/feedback", handle_feedback)
@@ -492,18 +517,20 @@ async def serve_app(
         peer_cluster=cluster,
     )
     runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, bind_host, bind_port)
-    await site.start()
-
-    stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:  # pragma: no cover
-            pass
     try:
+        # Startup and bind share the cleanup path: a busy port or a failed child
+        # start stops every peer and buyer process before the error propagates.
+        await runner.setup()
+        site = web.TCPSite(runner, bind_host, bind_port)
+        await site.start()
+
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except NotImplementedError:  # pragma: no cover
+                pass
         await stop_event.wait()
     finally:
         await runner.cleanup()
