@@ -942,6 +942,8 @@ class BuyerWorkerController:
         os.set_inheritable(req_r, True)
         os.set_inheritable(resp_w, True)
         env = dict(os.environ)
+        env.pop("MARKET_DEMO_PASSWORD", None)
+        env.pop("MARKET_DEMO_USER", None)
         env["APP_STATE_DIR"] = str(self.paths.state_root)
         env["MARKET_RUN"] = self.paths.run
         env["PYTHONUNBUFFERED"] = "1"
@@ -993,7 +995,7 @@ class BuyerWorkerController:
         self._pid = int(res["payload"]["pid"])
         return self._pid
 
-    async def _rpc_unlocked(self, request: Mapping[str, Any], *, timeout_s: float = 95.0) -> dict[str, Any]:
+    async def _rpc_unlocked(self, request: Mapping[str, Any], *, timeout_s: float = 125.0) -> dict[str, Any]:
         if self._proc is None or self._proc.poll() is not None:
             raise WireError("worker_unavailable", "Buyer worker process is not running.")
 
