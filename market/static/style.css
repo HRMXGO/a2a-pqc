@@ -256,6 +256,19 @@ dd { margin: 0; font-weight: 600; text-align: right; }
 .captions time { font: .92rem ui-monospace, monospace; color: var(--muted); }
 .captions strong { color: var(--blue); }
 
+#review-summary { margin-top: .8rem; font-weight: 600; text-wrap: pretty; }
+.table-wrap { overflow-x: auto; margin-top: .8rem; }
+#findings { width: 100%; border-collapse: collapse; font-size: .95rem; }
+#findings caption { text-align: left; color: var(--muted); padding-bottom: .4rem; }
+#findings th, #findings td { text-align: left; vertical-align: top; padding: .55rem .5rem; border-top: 1px solid var(--line); }
+#findings th { font-size: .82rem; color: var(--muted); font-weight: 600; }
+#findings td strong { display: block; }
+#findings q { display: block; margin-top: .25rem; color: var(--muted); font-size: .85rem; }
+#findings .risk { font-weight: 700; text-transform: uppercase; font-size: .78rem; white-space: nowrap; }
+#findings .risk-high { color: #a3221a; }
+#findings .risk-medium { color: var(--rust); }
+#findings .risk-low { color: var(--green); }
+
 .proof { margin: 1.3rem 0; padding: 0; overflow-wrap: anywhere; }
 summary { cursor: pointer; list-style: none; font-weight: 600; }
 summary::-webkit-details-marker { display: none; }

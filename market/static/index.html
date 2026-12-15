@@ -75,7 +75,7 @@
               <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
             </svg>
             <input id="query" type="search" aria-label="Search the marketplace" maxlength="120"
-                   value="captions for a workshop" placeholder="Search for workshop captions" required>
+                   value="captions for a workshop" placeholder="Workshop captions or contract review" required>
           </label>
           <button type="submit" id="btn-search" class="primary" disabled>Search</button>
         </form>
@@ -104,7 +104,7 @@
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
               </svg>
-              Download .vtt
+              <span id="download-label">Download .vtt</span>
             </button>
           </div>
           <p id="caption-info">A WebVTT file pairs each line with its start and end time.</p>
@@ -113,6 +113,18 @@
             <li><time datetime="PT2S">00:02 – 00:04</time> Welcome.</li>
           </ul>
           <ul id="cues" aria-label="Delivered captions" hidden></ul>
+          <div id="review" hidden>
+            <p id="review-summary"></p>
+            <div class="table-wrap">
+              <table id="findings">
+                <caption id="findings-caption">Findings</caption>
+                <thead>
+                  <tr><th scope="col">Risk</th><th scope="col">Clause</th><th scope="col">Why it matters</th><th scope="col">Suggested fix</th></tr>
+                </thead>
+                <tbody id="findings-body"></tbody>
+              </table>
+            </div>
+          </div>
           <div id="receipt" hidden>
             <h3>
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">

@@ -88,7 +88,8 @@
     }
 
     const points = tier.breakdown;
-    const detail = element("p", `Style ${points.style}/40 · Within budget ${points.budget}/40 · Price ${points.price}/20. The lowest price earns 20 points. Each extra credit costs 2 points.`);
+    const fit = tier.deliverable_kind === "contract_review" ? "Any tier accepted" : "Style";
+    const detail = element("p", `${fit} ${points.style}/40 · Within budget ${points.budget}/40 · Price ${points.price}/20. The lowest price earns 20 points. Each extra credit costs 2 points.`);
     detail.id = `score-${tier.record_id}`;
     const toggle = disclosure(`${tier.score}% match`, detail);
     toggle.setAttribute("aria-label", `${tier.score}% match · Score breakdown for ${tier.company}, ${tier.label}`);
@@ -170,6 +171,12 @@
     }
     rules(rule, source);
     byId("btn-change").hidden = !canChange;
+    if (decision.product === "contract_review") {
+      showText("style", "Any review tier");
+      showText("budget", `Up to ${credits(data.job.budget_cap)}`);
+      showText("source", "Harbor’s contract brief is budget-only and fixed in the app. Cognee must still be connected before Harbor buys.");
+      byId("btn-change").hidden = true;
+    }
     byId("testing").hidden = false;
     memoryStatus("Memory connected", "ready");
     showProof(data);
@@ -182,7 +189,9 @@
     lastOrder = order;
     const cues = byId("cues");
     cues.replaceChildren();
-    cues.hidden = !order;
+    cues.hidden = !order || Boolean(order.review);
+    byId("review").hidden = true;
+    showText("download-label", order?.review ? "Download review" : "Download .vtt");
     byId("btn-download").hidden = !order;
     byId("sample").hidden = !example;
     byId("order-proof").hidden = !order;
@@ -194,7 +203,8 @@
     }
     showText("protection", `Only Harbor and ${order.seller_name} can read the order and receipt. The broker forwards them without the keys.`);
     showText("caption-info", `Delivered by ${order.seller_name} · ${credits(order.credits)}`);
-    for (const cue of order.cue_previews) {
+    if (order.review) showReview(order);
+    for (const cue of order.cue_previews ?? []) {
       const row = document.createElement("li");
       const timing = element("time", cue.timing.split(" --> ").map((stamp) => stamp.slice(3, 8)).join(" – "));
       timing.dateTime = cue.timing.split(" ")[0];
@@ -215,6 +225,26 @@
     showText("probe", `A separate handshake probe with the same settings reported groups ${connection.hop1_group} / ${connection.hop2_group}.`);
     showText("sealed", `AES-256-GCM seals the order and receipt end to end. The broker has no message keys. Relay time ${sealed.relay_elapsed_ms} ms.`);
     showText("ciphertext", `Ciphertext prefix ${sealed.order_prefix_b64} · Order ${sealed.order_ciphertext_bytes} bytes · Receipt ${sealed.receipt_ciphertext_bytes} bytes`);
+  }
+
+  function showReview(order) {
+    const review = order.review;
+    const counts = review.counts;
+    showText("caption-heading", `${review.tier_name} delivered`);
+    showText("caption-info", `${review.contract} (sample data, not legal advice) · Delivered by ${order.seller_name} · ${credits(order.credits)}`);
+    showText("review-summary", review.summary
+      ?? `${review.findings.length} risky clauses: ${counts.high} high, ${counts.medium} medium, ${counts.low} low.`);
+    showText("findings-caption", `${review.findings.length} findings from ${review.checks_run} checks`);
+    byId("findings-body").replaceChildren(...review.findings.map((finding) => {
+      const row = document.createElement("tr");
+      const risk = element("td", finding.risk);
+      risk.className = `risk risk-${finding.risk}`;
+      const clause = document.createElement("td");
+      clause.append(element("strong", finding.clause), element("q", finding.quote));
+      row.append(risk, clause, element("td", finding.why), element("td", finding.fix));
+      return row;
+    }));
+    byId("review").hidden = false;
   }
 
   function showProof(data) {
@@ -313,17 +343,17 @@
     rules({ mode: "basic", cap: 5 },
       "Original workshop brief (B1). Harbor checks for saved preferences when you search.", true);
     showOrder(null, true);
-    outcome("Find a caption seller", "Harbor checks live offers from independent demo seller agents. It ranks them by caption style, budget and price. You choose who to hire.");
+    outcome("Find a seller", "Harbor checks live offers from independent demo seller agents, for workshop captions or contract review. It ranks them by fit, budget and price. You choose who to hire.");
   }
 
   async function search() {
     clearDecision();
-    outcome("Finding available sellers…", "Harbor is checking the live directory for workshop caption services.");
+    outcome("Finding available sellers…", "Harbor is checking the live directory for matching services.");
     const data = await apiPost("/api/ask", { query: query.value.trim() });
     searched = data.query;
     if (data.status === "empty") {
       outcome(`No selling agents are available for "${searched}" in this marketplace right now.`,
-        "Try searching for workshop captions.");
+        "Try workshop captions or contract review.");
       showText("rule", "No offers to score. Your preferences haven’t changed.");
       return;
     }
@@ -364,7 +394,9 @@
       ? "This was the lowest price that met your rules."
       : "You chose this tier over a cheaper match.";
     outcome(`Harbor hired ${order.seller_name} for ${credits(order.credits)}`,
-      `${reason} ${order.mode === "speakers" ? "The file includes speaker names." : "The basic captions don’t identify speakers."}`);
+      `${reason} ${order.review
+        ? `${order.review.findings.length} findings, ${order.review.counts.high} high risk. Harbor checked every finding against its own run of the same rules.`
+        : order.mode === "speakers" ? "The file includes speaker names." : "The basic captions don’t identify speakers."}`);
   }
 
   function editPreferences(open) {
@@ -543,8 +575,11 @@
   byId("btn-download").addEventListener("click", () => {
     if (!lastOrder) return;
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([lastOrder.vtt], { type: "text/vtt;charset=utf-8" }));
-    link.download = `harbor-${lastOrder.seller_id}-${lastOrder.mode}.vtt`;
+    const review = Boolean(lastOrder.review_text);
+    link.href = URL.createObjectURL(review
+      ? new Blob([lastOrder.review_text], { type: "text/plain;charset=utf-8" })
+      : new Blob([lastOrder.vtt], { type: "text/vtt;charset=utf-8" }));
+    link.download = `harbor-${lastOrder.seller_id}-${lastOrder.mode}${review ? "-review.txt" : ".vtt"}`;
     link.click();
     URL.revokeObjectURL(link.href);
   });
