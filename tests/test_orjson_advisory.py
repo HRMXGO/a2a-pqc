@@ -1,8 +1,11 @@
 """orjson 3.13.0 (cognee -> dlt) has unpatched advisories PYSEC-2026-4403..4406.
 
-The app must keep orjson out of its runtime: dlt chooses its JSON backend once, at
-import time, from DLT_USE_JSON, so the app sets DLT_USE_JSON=simplejson itself before
-anything can import cognee or dlt.
+dlt chooses its JSON backend once, at import time, from DLT_USE_JSON, so the app sets
+DLT_USE_JSON=simplejson itself before anything can import cognee or dlt. dlt then never
+parses or serializes with orjson. The orjson module itself is still imported by
+"import cognee" (dlt's filesystem destination imports it unconditionally and
+fastapi.responses imports it for ORJSONResponse); neither is reached by the app, and
+blocking the module makes "import cognee" fail, so these tests pin dlt's backend.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ adapter._get_sdk()
 # dlt.common rebinds its "json" attribute to the chosen impl; read the package itself.
 dlt_json = sys.modules["dlt.common.json"]
 print(json.dumps({
-    "orjson_loaded": "orjson" in sys.modules,
+    "dlt_orjson_backend_loaded": "dlt.common.json._orjson" in sys.modules,
     "dlt_json_impl": dlt_json.json.__name__,
     "dlt_use_json": os.environ.get("DLT_USE_JSON"),
 }))
@@ -55,7 +58,7 @@ def _probe_env(tmp_path: Path, inherited: str | None) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("inherited", [None, "orjson"], ids=["unset", "inherited-orjson"])
-def test_memory_runtime_import_never_loads_orjson(tmp_path: Path, inherited: str | None) -> None:
+def test_memory_runtime_dlt_never_uses_orjson_backend(tmp_path: Path, inherited: str | None) -> None:
     (tmp_path / "home").mkdir()
     proc = subprocess.run(  # nosec B603
         [sys.executable, "-c", _PROBE],
@@ -68,7 +71,7 @@ def test_memory_runtime_import_never_loads_orjson(tmp_path: Path, inherited: str
     )
     assert proc.returncode == 0, proc.stderr[-4000:]
     result = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert result["orjson_loaded"] is False
+    assert result["dlt_orjson_backend_loaded"] is False
     assert result["dlt_json_impl"] == "dlt.common.json._simplejson"
     assert result["dlt_use_json"] == "simplejson"
 

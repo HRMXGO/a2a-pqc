@@ -14,6 +14,7 @@ from uuid import UUID
 
 from dotenv import dotenv_values
 
+from market import DLT_JSON_BACKEND
 from market.buyer import (
     BUILD_DATASET,
     OFFERS_DATASET,
@@ -259,6 +260,9 @@ def configure_cognee_env(
     target["DATA_ROOT_DIRECTORY"] = str(paths.data_root)
     target["CACHE_ROOT_DIRECTORY"] = str(paths.cache_root)
     target["COGNEE_LOGS_DIR"] = str(paths.cognee_logs_dir)
+    # Keep orjson (PYSEC-2026-4403..4406) out of the runtime: dlt reads this when
+    # cognee first imports it. Set by the app; an inherited value never wins.
+    target["DLT_USE_JSON"] = DLT_JSON_BACKEND
     # Remove any inherited OpenAI key so Cognee can never fall back to OpenAI.
     target.pop("OPENAI_API_KEY", None)
 
