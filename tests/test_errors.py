@@ -360,11 +360,17 @@ class _BrokenAdapter:
 def test_cli_unexpected_exception_prints_generic_internal_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from market.__main__ import run_cli
+
     for mode in ("raise", "keyerror"):
         adapter = _BrokenAdapter(tmp_path, mode)
-        code, out = _cli(["--json", "ask"], lambda _r, a=adapter: a, capsys)
+        code = run_cli(["--json", "ask"], adapter_factory=lambda _r, a=adapter: a)
+        captured = capsys.readouterr()
+        out = captured.out
         assert code == 1
-        _assert_safe(out, "leaked detail", "/Users/someone", "sk-ant-", "decision")
+        _assert_safe(out + captured.err, "leaked detail", "/Users/someone", "sk-ant-", "decision")
+        # stderr names only the exception class, for the supervisor log.
+        assert captured.err.strip() in ("internal_error (RuntimeError)", "internal_error (KeyError)")
         payload = json.loads(out)
         assert payload["status"] == "error"
         assert payload["reason_code"] == "internal_error"

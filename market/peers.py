@@ -16,7 +16,13 @@ import aiohttp
 from aiohttp import web
 
 from market.buyer import SAMPLE_CUES, EvidenceError, render_webvtt, validate_webvtt
-from market.memory import RunPaths, read_cutoff_flag, write_cutoff_flag
+from market.memory import (
+    READ_TIMEOUT_S,
+    WRITE_TIMEOUT_S,
+    RunPaths,
+    read_cutoff_flag,
+    write_cutoff_flag,
+)
 from market.wire import (
     A2A_VERSION,
     EXTENSION_URI,
@@ -658,6 +664,7 @@ async def run_peer_server(
     broker_port: int | None = None,
     mint_port: int | None = None,
     pine_port: int | None = None,
+    parent_pid: int | None = None,
 ) -> None:
     ssl_ctx = build_server_ssl_context(paths, role)
     if role == "broker":
@@ -684,10 +691,31 @@ async def run_peer_server(
             loop.add_signal_handler(sig, stop_event.set)
         except NotImplementedError:  # pragma: no cover
             pass
+    watcher = (
+        asyncio.create_task(watch_parent(parent_pid, stop_event)) if parent_pid is not None else None
+    )
     try:
         await stop_event.wait()
     finally:
+        if watcher is not None:
+            watcher.cancel()
         await runner.cleanup()
+
+
+async def watch_parent(parent_pid: int, stop_event: asyncio.Event, *, interval_s: float = 0.5) -> None:
+    """Stop a peer once its `serve` parent is gone (SIGKILL, OOM).
+
+    Peers share the parent's session, so an abnormal `serve` exit would leave them
+    bound; the supervisor's restart would then fail closed on port_busy forever.
+    """
+    while not stop_event.is_set():
+        if os.getppid() != parent_pid:
+            stop_event.set()
+            return
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_s)
+        except asyncio.TimeoutError:
+            pass
 
 
 def minimal_peer_env(paths: RunPaths) -> dict[str, str]:
@@ -787,6 +815,8 @@ class PeerCluster:
                     str(self.mint_port),
                     "--broker-port",
                     str(self.broker_port),
+                    "--parent-pid",
+                    str(os.getpid()),
                 ],
             ),
             (
@@ -804,6 +834,8 @@ class PeerCluster:
                     str(self.pine_port),
                     "--broker-port",
                     str(self.broker_port),
+                    "--parent-pid",
+                    str(os.getpid()),
                 ],
             ),
             (
@@ -823,6 +855,8 @@ class PeerCluster:
                     str(self.mint_port),
                     "--pine-port",
                     str(self.pine_port),
+                    "--parent-pid",
+                    str(os.getpid()),
                 ],
             ),
         ]
@@ -875,6 +909,8 @@ class PeerCluster:
 
 
 ALLOWED_WORKER_OPS = frozenset({"ping", "ask", "buy", "feedback", "ask_build", "shutdown"})
+# Ops that unlink ready.json before writing to Cognee (memory.record_feedback).
+MUTATING_WORKER_OPS = frozenset({"feedback"})
 
 
 async def run_buyer_worker_loop(
@@ -942,17 +978,24 @@ class BuyerWorkerController:
         extra_env: Mapping[str, str] | None = None,
         # > WRITE_TIMEOUT_S + READ_TIMEOUT_S (120 s): P8 live feedback on Luxor.
         rpc_timeout_s: float = 125.0,
+        # feedback = recall + write + verified recall + graph recall per dataset (2).
+        mutating_rpc_timeout_s: float = 4 * READ_TIMEOUT_S + WRITE_TIMEOUT_S + 30.0,
     ) -> None:
         self.paths = paths
         self.broker_port = int(broker_port)
         self.repo_root = repo_root or Path(__file__).resolve().parent.parent
         self._extra_env = dict(extra_env or {})
         self._rpc_timeout_s = float(rpc_timeout_s)
+        self._mutating_rpc_timeout_s = float(mutating_rpc_timeout_s)
         self._lock = asyncio.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._req_w: Any = None
         self._resp_r: Any = None
         self._pid: int | None = None
+
+    def timeout_for(self, op: str) -> float:
+        """Mutating ops must not be killed between the readiness unlink and the ready write."""
+        return self._mutating_rpc_timeout_s if op in MUTATING_WORKER_OPS else self._rpc_timeout_s
 
     @property
     def cutoff(self) -> bool:
@@ -1146,7 +1189,7 @@ class BuyerWorkerController:
         async with self._lock:
             if self._proc is None or self._proc.poll() is not None:
                 await self._spawn_unlocked()
-            res = await self._rpc_unlocked({"op": op, **kwargs})
+            res = await self._rpc_unlocked({"op": op, **kwargs}, timeout_s=self.timeout_for(op))
             if not res.get("ok"):
                 raise WireError(str(res.get("code", "memory_unavailable")), str(res.get("message", "Request failed.")))
             return res["payload"]

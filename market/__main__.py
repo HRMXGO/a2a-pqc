@@ -92,6 +92,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_peer.add_argument("--broker-port", type=int, default=None)
     p_peer.add_argument("--mint-port", type=int, default=None)
     p_peer.add_argument("--pine-port", type=int, default=None)
+    p_peer.add_argument("--parent-pid", type=int, default=None, help=argparse.SUPPRESS)
 
     p_worker = sub.add_parser("buyer-worker", help="Internal restartable buyer worker loop.")
     p_worker.add_argument("--broker-port", type=int, required=True)
@@ -203,6 +204,7 @@ async def _dispatch_async(
             broker_port=args.broker_port if args.broker_port is not None else base_port,
             mint_port=args.mint_port,
             pine_port=args.pine_port,
+            parent_pid=args.parent_pid,
         )
         return 0, {"status": "stopped", "role": args.role}
 
@@ -269,8 +271,10 @@ def run_cli(
         payload = error_payload(exc.code, exc.message, pid=os.getpid())
         _print_result(payload, as_json=args.as_json)
         return 1
-    except Exception:
-        # Never print a traceback, path or exception text (v2.1:150).
+    except Exception as exc:
+        # Never print a traceback, path or exception text (v2.1:150). The class name
+        # goes to stderr (the supervisor log) so a failed `serve` start-up is diagnosable.
+        print(f"internal_error ({type(exc).__name__})", file=sys.stderr, flush=True)
         payload = error_payload("internal_error", "Unexpected internal error.", pid=os.getpid())
         _print_result(payload, as_json=args.as_json)
         return 1

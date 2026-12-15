@@ -30,14 +30,14 @@ Without persistent memory, a buyer repeatedly picks the cheapest offer and the p
 
 ## Entire Build Decision Story (M4)
 
-- **Code checkpoint:** `01M9XPYBVCY5ZFYDPGT8AR18EP` (commit `e19bd69`, files `market/memory.py`, `tests/test_memory.py`)
-- **Implementer transcript checkpoint:** `01M9XPZNB47866NTK3HW3EGTJF` (Antigravity `gemini-4-neon-xhigh`, session `449c68f2-fb71-4dfb-ae8e-53869b911dd9`, disclosing the shared-worktree commit/report session split recorded in `plans/codex/a2a_market_build_state_20261215_121457.md`)
-- **What happened:** Importing Cognee 1.6.13 logged its `.env` precedence override, so we locked `COGNEE_ENV_FILE` to a verified empty `0600` per-run file; we tested withheld `F1` recall and mid-write failures, ensuring `ready.json` is deleted before mutation and incomplete evidence refuses (`incomplete_evidence`) instead of silently regressing to Mint; our first Phase 2 run missed the 85% coverage gate (84%), prompting targeted negative tests that lifted coverage to 91.17%.
+- **Decision checkpoint:** `01M9XVCCJDESHFF8V6NTQWWMRK` (Trail #12, commit `cc12135`, files `README.md`, `market/__init__.py`, `market/memory.py`, `tests/test_orjson_advisory.py`). Its own session transcript holds the whole story.
+- **What happened:** to keep orjson (four unpatched advisories, PYSEC-2026-4403..4406) out of the runtime, we set `DLT_USE_JSON=simplejson` in `market/__init__.py` before any cognee or dlt import. A `python -X importtime` check of the app path still showed orjson loaded, through dlt's filesystem destination and `fastapi.responses`, and blocking the module outright made `import cognee` fail. We kept the switch, which moves dlt's own JSON parsing and serializing to simplejson. We changed the test to assert that dlt never loads its orjson backend rather than that orjson is absent. We documented the accepted advisories under "Dependency advisories".
+- **The same line is loaded into Cognee:** `data/build_decision.txt` is ingested by `python -m market load-build` and recalled by **Ask about our build** / `python -m market ask-build`.
 - **Inspect remotely:**
   ```bash
-  entire checkpoint explain 01M9XPYBVCY5ZFYDPGT8AR18EP --repo et/a2a-pqc/a2a-pqc
-  entire checkpoint explain 01M9XPZNB47866NTK3HW3EGTJF --repo et/a2a-pqc/a2a-pqc
+  entire checkpoint explain 01M9XVCCJDESHFF8V6NTQWWMRK --full --repo et/a2a-pqc/a2a-pqc
   ```
+- **Earlier citation, replaced:** until the final review round this section cited the P2 checkpoints `01M9XPYBVCY5ZFYDPGT8AR18EP` (commit `e19bd69`) and `01M9XPZNB47866NTK3HW3EGTJF`. Their attached transcripts are other concurrent sessions, so they did not show the decision they were cited for (Trail #1 review I3, Trail #8–#10 review I3).
 
 ## Setup (Local macOS Python 3.14 / Luxor Linux Python 3.13)
 
@@ -152,5 +152,10 @@ python -m pytest -q tests/test_orjson_advisory.py
 ## Deployment (Luxor Sandbox)
 
 Cloud deployment to Luxor (`deploy/` and `plans/deploy/`) is owned by **LUXTR**; see [plans/deploy/luxor_runbook.md](plans/deploy/luxor_runbook.md) for the live sandbox interface and verification steps.
+
+**Start-up and recovery signals:**
+- **Exception class on stderr:** a failed `python -m market serve` (or any CLI command) prints only `internal_error` on stdout. It writes `internal_error (<ExceptionClass>)` to stderr, which is the supervisor log, with no message text or paths.
+- **Peers follow `serve`:** peers started by `serve` exit within about 0.5 s if `serve` dies (SIGKILL or OOM), so a supervisor restart can bind the same ports. If the log still shows `port_busy` or `peer_exited` in a loop, read the log first (`cmd_start` truncates it), then run `deploy/luxor_deploy.sh restart`.
+- **Worker time limits:** a `feedback` request may take up to 240 s before the buyer worker is recycled. That covers its recall, write, verified recall and per-dataset graph recalls. Read requests keep the 125 s limit.
 
 **Expiry deadline on Luxor:** the hosted demo stops passing TLS verification 48 h after `deploy/luxor_deploy.sh run python -m market init`. Before that deadline (and before judging), rotate in place: `deploy/luxor_deploy.sh stop`, `deploy/luxor_deploy.sh run python -m market init --rotate-tls`, `deploy/luxor_deploy.sh restart`. Do not delete `crypto/` or switch to a new run name: the run name also scopes the Cognee memory.

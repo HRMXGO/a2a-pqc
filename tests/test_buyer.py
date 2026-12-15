@@ -651,18 +651,16 @@ def test_cli_end_to_end_offline_and_refusal_exit_codes(
 
     raw_excerpt = (REPO_ROOT / "data" / "build_decision.txt").read_text(encoding="utf-8")
     cid, text = parse_build_excerpt(raw_excerpt)
-    # Checkpoint of commit e19bd69, whose diff holds the withheld-F1 recall test and
-    # the guards (entire checkpoint explain --commit e19bd69). 01M9XPZNB47866NTK3HW3EGTJF
-    # is the docs-only P2 report commit aaa3e37 and must not be cited.
-    assert cid == "01M9XPYBVCY5ZFYDPGT8AR18EP"
-    assert "e19bd69" in text
-    assert "COGNEE_ENV_FILE" in text
-    assert "incomplete_evidence" in text
-    assert "ready.json" in text
-    # Only what was actually tried and observed: the .env override was a planned
-    # precaution, and no live Cognee remember/recall had been run in Phase 2.
-    assert "As the plan expected" in text
-    assert "No live" in text
+    # Checkpoint of commit cc12135 (Trail #12): its own transcript holds the attempt
+    # (DLT_USE_JSON=simplejson), the observation (orjson still imported by dlt's
+    # filesystem destination and fastapi.responses) and the choice (accept, document).
+    # The P2 IDs 01M9XPYB.../01M9XPZNB... hold unrelated sessions and must not be cited.
+    assert cid == "01M9XVCCJDESHFF8V6NTQWWMRK"
+    assert "cc12135" in text
+    assert "DLT_USE_JSON=simplejson" in text
+    assert "importtime" in text
+    assert "import cognee fail" in text
+    assert "01M9XPYBVCY5ZFYDPGT8AR18EP" not in raw_excerpt
     assert "01M9XPZNB47866NTK3HW3EGTJF" not in raw_excerpt
 
 

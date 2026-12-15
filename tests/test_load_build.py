@@ -34,7 +34,8 @@ def test_parse_build_excerpt_requires_one_line_and_a_26_char_ulid() -> None:
     assert cid == ULID and text == GOOD_EXCERPT.strip()
 
     committed = (REPO_ROOT / "data" / "build_decision.txt").read_text(encoding="utf-8")
-    assert parse_build_excerpt(committed)[0] == ULID
+    # The committed line cites the Trail #12 orjson decision checkpoint (cc12135).
+    assert parse_build_excerpt(committed)[0] == "01M9XVCCJDESHFF8V6NTQWWMRK"
 
     bad = [
         # A pasted multi-line transcript fragment.
