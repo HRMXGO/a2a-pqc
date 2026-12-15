@@ -123,6 +123,19 @@ def _print_result(payload: dict[str, Any], *, as_json: bool) -> None:
             f"graph={evidence.get('graph_status')} ({len(evidence.get('graph_links', []))} links), "
             f"elapsed={elapsed} ms"
         )
+        # M2: every returned source ID, its dataset and Cognee data/chunk IDs.
+        for excerpt in evidence.get("excerpts", []):
+            parts = [
+                "  source",
+                str(excerpt.get("record_id") or "?"),
+                str(excerpt.get("dataset_name") or "?"),
+                f"dataset={str(excerpt.get('dataset_id') or '?')[:8]}",
+            ]
+            if excerpt.get("data_id"):
+                parts.append(f"data={excerpt['data_id']}")
+            if excerpt.get("chunk_id"):
+                parts.append(f"chunk={excerpt['chunk_id']}")
+            print(" ".join(parts))
         order = payload.get("order")
         if isinstance(order, dict) and order.get("vtt"):
             print(

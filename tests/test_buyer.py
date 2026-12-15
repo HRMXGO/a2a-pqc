@@ -525,3 +525,49 @@ def test_cli_end_to_end_offline_and_refusal_exit_codes(
     assert "As the plan expected" in text
     assert "No live" in text
     assert "01M9XPZNB47866NTK3HW3EGTJF" not in raw_excerpt
+
+
+def test_cli_human_ask_and_feedback_show_returned_source_ids(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    from market.__main__ import run_cli
+    from market.memory import MemoryAdapter, resolve_run_paths
+    from tests.test_memory import FakeCogneeSDK, _write_seed_files
+
+    offers_file, brief_file = _write_seed_files(tmp_path)
+    paths = resolve_run_paths(run="clisrc", env={"APP_STATE_DIR": str(tmp_path / "st")})
+    adapter = MemoryAdapter(paths, sdk=FakeCogneeSDK())
+
+    def _factory(_run: str | None) -> MemoryAdapter:
+        return adapter
+
+    assert run_cli(["load", "--offers", str(offers_file), "--brief", str(brief_file)], adapter_factory=_factory) == 0
+    capsys.readouterr()
+    ready = json.loads(paths.ready_file.read_text(encoding="utf-8"))
+    offers_short = ready["offers_dataset_id"][:8]
+    rules_short = ready["rules_dataset_id"][:8]
+
+    def _source_lines(out: str) -> dict[str, str]:
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("source ")]
+        return {ln.split()[1]: ln for ln in lines}
+
+    # M2: plain `python -m market ask` shows every returned source ID and recall time.
+    assert run_cli(["ask"], adapter_factory=_factory) == 0
+    ask_out = capsys.readouterr().out
+    sources = _source_lines(ask_out)
+    assert set(sources) == {"M1", "P1", "B1"}
+    assert sources["M1"] == (
+        f"source M1 caption_offers_v1 dataset={offers_short} "
+        "data=data-caption_offers_v1-0 chunk=chunk-caption_offers_v1-0"
+    )
+    assert f"caption_offers_v1 dataset={offers_short}" in sources["P1"]
+    assert f"harbor_rules_v1 dataset={rules_short}" in sources["B1"]
+    assert "elapsed=" in ask_out and " ms" in ask_out
+
+    # The correction is a returned source too.
+    assert run_cli(["feedback", "speakers", "--cap", "5"], adapter_factory=_factory) == 0
+    fb_sources = _source_lines(capsys.readouterr().out)
+    assert set(fb_sources) == {"M1", "P1", "B1", "F1"}
+    assert f"harbor_rules_v1 dataset={rules_short}" in fb_sources["F1"]
