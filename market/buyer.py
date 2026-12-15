@@ -660,8 +660,8 @@ class BuyerService:
         response["feedback_text"] = updated.get("feedback_text")
         return response
 
-    async def load_build(self, excerpt_path: Any) -> dict[str, Any]:
-        return await self.adapter.load_build_decision(excerpt_path)
+    async def load_build(self) -> dict[str, Any]:
+        return await self.adapter.load_build_decision()
 
     async def ask_build(self) -> dict[str, Any]:
         return await self.adapter.ask_build_decision()

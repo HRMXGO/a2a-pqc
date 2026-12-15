@@ -25,7 +25,10 @@ from market.buyer import (
 )
 
 RUN_NAME_RE = re.compile(r"^[a-z0-9]{1,24}$")
-CHECKPOINT_LINE_RE = re.compile(r"^CHECKPOINT\s+([A-Z0-9]{10,40}):\s+(.+)$", re.DOTALL)
+# One line: "CHECKPOINT <26-char Crockford ULID>: <summary>".
+CHECKPOINT_LINE_RE = re.compile(r"^CHECKPOINT ([0-7][0-9A-HJKMNP-TV-Z]{25}): (\S.*)$")
+# The only excerpt load-build reads: the reviewed sample committed in the repo.
+DEFAULT_BUILD_EXCERPT_PATH = Path(__file__).resolve().parent.parent / "data" / "build_decision.txt"
 _SECRET_LEAK_RE = re.compile(r"(sk-ant-|sk-proj-|LLM_API_KEY=|ANTHROPIC_API_KEY=)")
 
 RECALL_QUERY = "Harbor WebVTT offers, requirements and producer corrections"
@@ -234,11 +237,13 @@ def parse_build_excerpt(raw: str) -> tuple[str, str]:
             "invalid_build_excerpt",
             "Build excerpt contains disallowed credential markers.",
         )
+    if len(text.splitlines()) != 1:
+        raise MemoryError("invalid_build_excerpt", "Build excerpt must be a single line.")
     match = CHECKPOINT_LINE_RE.fullmatch(text)
     if not match:
         raise MemoryError(
             "invalid_build_excerpt",
-            "Build excerpt must start with 'CHECKPOINT <ID>: <summary>'.",
+            "Build excerpt must be 'CHECKPOINT <26-character ULID>: <summary>'.",
         )
     checkpoint_id, body = match.groups()
     cleaned_body = " ".join(body.split())
@@ -407,8 +412,14 @@ class MemoryAdapter:
         read_timeout_s: float = READ_TIMEOUT_S,
         write_timeout_s: float = WRITE_TIMEOUT_S,
         graph_engine_loader: Any | None = None,
+        build_excerpt_path: Path | None = None,
     ) -> None:
         self.paths = paths
+        self._build_excerpt_path = (
+            Path(build_excerpt_path).resolve()
+            if build_excerpt_path is not None
+            else DEFAULT_BUILD_EXCERPT_PATH
+        )
         self._sdk = sdk
         self._dotenv_path = dotenv_path
         self._read_timeout_s = read_timeout_s
@@ -420,6 +431,10 @@ class MemoryAdapter:
     @property
     def cutoff(self) -> bool:
         return self._cutoff
+
+    @property
+    def build_excerpt_path(self) -> Path:
+        return self._build_excerpt_path
 
     def set_cutoff(self, enabled: bool) -> dict[str, Any]:
         self._cutoff = bool(enabled)
@@ -912,12 +927,20 @@ class MemoryAdapter:
             verified["feedback_text"] = f1_text
             return verified
 
-    async def load_build_decision(self, excerpt_path: Path) -> dict[str, Any]:
+    async def load_build_decision(self) -> dict[str, Any]:
+        """Remember the reviewed excerpt from the adapter's fixed path, once per run."""
         self._require_connected()
         if self._lock.locked():
             raise MemoryError("memory_busy", "Another memory operation is already in progress.")
         async with self._lock:
             ready = self.read_readiness()
+            if ready.get("build_dataset_id"):
+                raise MemoryError(
+                    "already_loaded",
+                    f"Run '{self.paths.run}' already has a reviewed build decision. "
+                    "Choose a fresh run name to reload.",
+                )
+            excerpt_path = self._build_excerpt_path
             if not excerpt_path.is_file():
                 raise MemoryError(
                     "missing_build_excerpt",

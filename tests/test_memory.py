@@ -492,7 +492,7 @@ def test_separate_build_decision_dataset_and_isolation(tmp_path: Path) -> None:
 
     paths = resolve_run_paths(run="buildds", env={"APP_STATE_DIR": str(tmp_path / "st")})
     sdk = FakeCogneeSDK()
-    adapter = MemoryAdapter(paths, sdk=sdk)
+    adapter = MemoryAdapter(paths, sdk=sdk, build_excerpt_path=build_file)
     asyncio.run(adapter.load_seeds(offers_file, brief_file))
 
     # Before loading build excerpt, ask_build_decision fails cleanly
@@ -501,7 +501,7 @@ def test_separate_build_decision_dataset_and_isolation(tmp_path: Path) -> None:
     assert exc_nobuild.value.code == "build_memory_unavailable"
 
     # Load reviewed build excerpt
-    bl = asyncio.run(adapter.load_build_decision(build_file))
+    bl = asyncio.run(adapter.load_build_decision())
     assert bl["dataset_name"] == BUILD_DATASET
     assert bl["checkpoint_id"] == "01M9XPKVBZFQ3X44MTYQ3BN7W9"
     assert bl["build_dataset_id"] not in {
@@ -586,7 +586,11 @@ def test_graph_store_fallback_sanitization_and_error_branches(tmp_path: Path) ->
 
     # Missing build file fails cleanly
     with pytest.raises(MemoryError) as exc_miss:
-        asyncio.run(adapter_no_graph.load_build_decision(tmp_path / "does_not_exist.txt"))
+        asyncio.run(
+            MemoryAdapter(
+                paths, sdk=sdk, build_excerpt_path=tmp_path / "does_not_exist.txt"
+            ).load_build_decision()
+        )
     assert exc_miss.value.code == "missing_build_excerpt"
 
     # Bad seed files fail closed before any remember call

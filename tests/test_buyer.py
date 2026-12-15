@@ -439,7 +439,7 @@ def test_cli_end_to_end_offline_and_refusal_exit_codes(
 
     sdk = FakeCogneeSDK()
     paths = resolve_run_paths(run="clitest", env={"APP_STATE_DIR": str(tmp_path / "st")})
-    adapter = MemoryAdapter(paths, sdk=sdk)
+    adapter = MemoryAdapter(paths, sdk=sdk, build_excerpt_path=build_file)
 
     def _factory(_run: str | None) -> MemoryAdapter:
         return adapter
@@ -476,7 +476,7 @@ def test_cli_end_to_end_offline_and_refusal_exit_codes(
 
     # load-build + ask-build
     assert (
-        run_cli(["--json", "load-build", "--file", str(build_file)], adapter_factory=_factory)
+        run_cli(["--json", "load-build"], adapter_factory=_factory)
         == 0
     )
     capsys.readouterr()

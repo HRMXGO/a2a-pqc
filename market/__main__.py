@@ -54,8 +54,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fb.add_argument("mode", choices=("speakers",))
     p_fb.add_argument("--cap", type=int, required=True)
 
-    p_lb = sub.add_parser("load-build", help="Load reviewed build checkpoint excerpt.")
-    p_lb.add_argument("--file", default=str(REPO_ROOT / "data" / "build_decision.txt"))
+    sub.add_parser(
+        "load-build",
+        help="Operator only: load the reviewed excerpt from data/build_decision.txt once per run.",
+    )
 
     sub.add_parser("ask-build", help="Ask Cognee about the recorded build decision.")
     sub.add_parser("check-config", help="Report boolean provider configuration readiness.")
@@ -212,7 +214,7 @@ async def _dispatch_async(
         return 0, {"status": "stopped"}
 
     if args.command == "load-build":
-        res = await service.load_build(Path(args.file))
+        res = await service.load_build()
         return 0, res
     if args.command == "ask-build":
         res = await service.ask_build()

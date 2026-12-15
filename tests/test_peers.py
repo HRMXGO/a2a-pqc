@@ -268,9 +268,9 @@ def test_worker_loop_inprocess_over_private_pipes(tmp_path: Path) -> None:
     async def _run() -> None:
         cluster = await _start_inprocess_cluster(paths, base_port)
         sdk = FakeCogneeSDK()
-        adapter = MemoryAdapter(paths, sdk=sdk)
+        adapter = MemoryAdapter(paths, sdk=sdk, build_excerpt_path=build_file)
         await adapter.load_seeds(offers, brief)
-        await adapter.load_build_decision(build_file)
+        await adapter.load_build_decision()
         client = MarketplaceClient(paths, broker_port=cluster["broker_port"])
         service = BuyerService(adapter, client=client)
 
