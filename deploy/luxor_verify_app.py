@@ -1,0 +1,177 @@
+"""Public-URL checks for Caption Desk on Luxor (stdlib only; run locally with python3 -I).
+
+Usage: python3 -I deploy/luxor_verify_app.py URL STEP [STEP ...]
+  anon            GET /health is open and says app=caption-market; GET / and POST /api/buy without auth -> 401
+  page            authenticated GET / (HTML + CSP) and its static assets -> 200
+  health          print run, buyer_pid, memory_connected
+  ask             POST /api/ask -> show which seller qualifies
+  buy[:SELLER]    POST /api/buy -> status selected (and seller name == SELLER if given)
+  feedback        POST /api/feedback {"mode":"speakers","cap":5} (producer correction F1 into Cognee)
+  restart-buyer   POST /api/restart-buyer -> new buyer PID != old PID
+  cut             POST /api/cognee-access {"connected": false}, then POST /api/buy must fail closed:
+                  HTTP 503, status=error, reason_code=memory_disconnected
+  restore         POST /api/cognee-access {"connected": true}
+  build[:ID]      POST /api/build-answer -> an Entire checkpoint id (== ID if given)
+Credentials: MARKET_DEMO_USER / MARKET_DEMO_PASSWORD from --env-file (default deploy/.env.luxor). Never printed.
+Exit 0 only if every step passes.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+TIMEOUT_S = 300
+
+
+def load_creds(path: Path) -> tuple[str, str]:
+    vals: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", line)
+        if m:
+            vals[m.group(1)] = m.group(2).strip().strip("'\"")
+    return vals.get("MARKET_DEMO_USER", "producer") or "producer", vals["MARKET_DEMO_PASSWORD"]
+
+
+class Client:
+    def __init__(self, url: str, user: str, secret: str) -> None:
+        self.url = url.rstrip("/")
+        self.auth = "Basic " + base64.b64encode(f"{user}:{secret}".encode()).decode()
+
+    def req(self, method: str, path: str, body: dict | None = None, auth: bool = True):
+        headers = {"Accept": "application/json, text/html"}
+        data = None
+        if auth:
+            headers["Authorization"] = self.auth
+        if method == "POST":
+            headers.update({"Content-Type": "application/json", "Origin": self.url, "X-Caption-Desk": "1"})
+            data = json.dumps(body or {}).encode()
+        r = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(r, timeout=TIMEOUT_S) as resp:
+                status, hdrs, raw = resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as e:
+            status, hdrs, raw = e.code, dict(e.headers), e.read()
+        ms = (time.perf_counter() - t0) * 1000
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            payload = raw.decode("utf-8", "replace")
+        return status, hdrs, payload, ms
+
+
+def hget(headers: dict, name: str) -> str:
+    return next((v for k, v in headers.items() if k.lower() == name.lower()), "")
+
+
+def seller_of(p) -> str | None:
+    sel = (p.get("decision") or {}).get("selected") if isinstance(p, dict) else None
+    return (sel or {}).get("seller_name") or (sel or {}).get("seller_id")
+
+
+def badges_of(p) -> str:
+    """Short proof strings from an order result (TLS group / sealed preview), whatever the nesting."""
+    found: list[str] = []
+
+    def walk(o, key=""):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                walk(v, k)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, key)
+        elif isinstance(o, str) and re.search(r"group|tls_version|cipher|preview", key, re.I):
+            found.append(f"{key}={o[:40]}")
+
+    walk(p)
+    return ", ".join(dict.fromkeys(found))[:300]
+
+
+def main(argv: list[str]) -> int:
+    args = [a for a in argv if not a.startswith("--env-file=")]
+    env_file = next((a.split("=", 1)[1] for a in argv if a.startswith("--env-file=")), "deploy/.env.luxor")
+    if len(args) < 2:
+        print(__doc__)
+        return 2
+    url, steps = args[0], args[1:]
+    c = Client(url, *load_creds(Path(env_file)))
+    ok_all = True
+
+    def report(step: str, ok: bool, msg: str) -> None:
+        nonlocal ok_all
+        ok_all &= ok
+        print(f"{'PASS' if ok else 'FAIL'}  {step:<14} {msg}", flush=True)
+
+    for step in steps:
+        name, _, want = step.partition(":")
+        if name == "anon":
+            s1, _, h, _ = c.req("GET", "/health", auth=False)
+            s2, hd2, _, _ = c.req("GET", "/", auth=False)
+            s3, _, _, _ = c.req("POST", "/api/buy", auth=False)
+            ok = s1 == 200 and isinstance(h, dict) and h.get("app") == "caption-market" and s2 == 401 and s3 == 401
+            report(step, ok, f"/health {s1} app={h.get('app') if isinstance(h, dict) else '?'}; anon GET / {s2} "
+                             f"(WWW-Authenticate: {'yes' if hget(hd2, 'WWW-Authenticate') else 'no'}); anon POST /api/buy {s3}")
+        elif name == "page":
+            s, hd, body, ms = c.req("GET", "/")
+            html = body if isinstance(body, str) else ""
+            assets = re.findall(r'(?:src|href)="(/[^"]+\.(?:js|css))"', html)
+            st = {a: c.req("GET", a)[0] for a in assets}
+            ok = s == 200 and "Caption Desk" in html and all(v == 200 for v in st.values()) and bool(assets)
+            csp = hget(hd, "Content-Security-Policy")
+            report(step, ok, f"GET / {s} in {ms:.0f} ms, title={'Caption Desk' in html}, CSP={'yes' if csp else 'no'}, "
+                             f"assets {st}")
+        elif name == "health":
+            s, _, h, _ = c.req("GET", "/health", auth=False)
+            report(step, s == 200, json.dumps(h)[:200])
+        elif name in ("ask", "buy"):
+            s, _, p, ms = c.req("POST", f"/api/{name}")
+            seller = seller_of(p)
+            ok = s == 200 and isinstance(p, dict) and p.get("status") == "selected" and (not want or seller == want)
+            extra = f" badges: {badges_of(p)}" if name == "buy" and ok else ""
+            report(step, ok, f"HTTP {s} in {ms:.0f} ms status={p.get('status') if isinstance(p, dict) else p!r:.80} "
+                             f"reason={p.get('reason_code') if isinstance(p, dict) else ''} seller={seller} "
+                             f"buyer_pid={p.get('pid') if isinstance(p, dict) else ''}{extra}")
+        elif name == "feedback":
+            s, _, p, ms = c.req("POST", "/api/feedback", {"mode": "speakers", "cap": 5})
+            ok = s == 200 and isinstance(p, dict) and p.get("status") not in ("error", "refused")
+            report(step, ok, f"HTTP {s} in {ms:.0f} ms status={p.get('status') if isinstance(p, dict) else p!r:.80} "
+                             f"reason={p.get('reason_code') if isinstance(p, dict) else ''}")
+        elif name == "restart-buyer":
+            s, _, p, ms = c.req("POST", "/api/restart-buyer")
+            o, n = (p.get("old_pid"), p.get("new_pid")) if isinstance(p, dict) else (None, None)
+            rec = p.get("recalled") if isinstance(p, dict) else None
+            ok = s == 200 and o and n and o != n
+            report(step, bool(ok), f"HTTP {s} in {ms:.0f} ms buyer PID {o} -> {n}; fresh recall seller={seller_of(rec)}")
+        elif name == "cut":
+            s1, _, p1, _ = c.req("POST", "/api/cognee-access", {"connected": False})
+            s2, _, p2, ms = c.req("POST", "/api/buy")
+            # Disconnected memory fails closed: HTTP 503, status=error, reason_code=memory_disconnected
+            # (409/refused is reserved for no_eligible_seller, v2.1:150).
+            ok = (s1 == 200 and s2 == 503 and isinstance(p2, dict) and p2.get("status") == "error"
+                  and p2.get("reason_code") == "memory_disconnected")
+            report(step, ok, f"cut HTTP {s1} ({p1.get('status') if isinstance(p1, dict) else p1!r:.60}); buy HTTP {s2} in "
+                             f"{ms:.0f} ms status={p2.get('status') if isinstance(p2, dict) else ''} "
+                             f"reason={p2.get('reason_code') if isinstance(p2, dict) else ''}")
+        elif name == "build":
+            s, _, p, ms = c.req("POST", "/api/build-answer")
+            cp = re.search(r"01[0-9A-HJKMNP-TV-Z]{24}", json.dumps(p))
+            got = cp.group(0) if cp else None
+            ok = s == 200 and (got == want if want else bool(got))
+            report(step, ok, f"HTTP {s} in {ms:.0f} ms checkpoint_id={got}")
+        elif name == "restore":
+            s, _, p, _ = c.req("POST", "/api/cognee-access", {"connected": True})
+            report(step, s == 200, f"HTTP {s} status={p.get('status') if isinstance(p, dict) else p!r:.60}")
+        else:
+            report(step, False, "unknown step")
+    return 0 if ok_all else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

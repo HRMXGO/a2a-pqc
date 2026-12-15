@@ -31,13 +31,15 @@
 
 Command: `.venv/bin/python -m pytest -q tests/test_restart.py --basetemp=.market-state/pytest-live` -> **1 passed in 120.11s**
 
+Since Trail #11 fixes, the suite is skipped unless `MARKET_LIVE_E2E=1` is set, so rerun it as `MARKET_LIVE_E2E=1 .venv/bin/python -m pytest -q -rs tests/test_restart.py`; a skip is not a proof.
+
 | Requirement | Live Proof Observed |
 |---|---|
 | **M1** Two sources + distinct datasets + real graph | `caption_offers_v1` (`ee4120de-1092-5556-88f3-8895b43cf28f`), `harbor_rules_v1` (`1c0337e0-5dc1-53a6-a837-73ecbabb9c8e`), `graph_status: "verified_evidence_edges"`, **12 real `graph_edge` links** |
 | **M2** Runtime recall with source IDs & timing | Every `ask`/`buy` invoked live Cognee `CHUNKS` recall with dataset UUIDs, `chunk_id`/`data_id`, and measured `recall_ms` |
 | **M3** Fresh-start persistence & changed action | Seed copies physically deleted after `load` (PID `54984`). Fresh `ask` (PID `55183`) & `buy` (PID `55218`) hired **Mint** at 2 (`Doors open.`). After `feedback speakers --cap 5`, identical `buy` (PID `55299`) hired **Pine** at 4 (`Ana: Doors open.`, `Bo: Welcome.`) |
 | **M4** Entire decision checkpoint & remote open | `caption_build_v1` (`37625138-3d61-5272-b6e2-5f1717524062`), fresh `ask-build` (PID `55494`) cited `01M9XPYBVCY5ZFYDPGT8AR18EP`. Verified remote `entire checkpoint explain 01M9XPYBVCY5ZFYDPGT8AR18EP --repo et/a2a-pqc/a2a-pqc --json` succeeds |
-| **M5** Load-bearing ablation (missing store) | Removed `system_root` & `data_root` while keeping `ready.json` intact -> `buy` refused (nonzero exit) with **0 broker/relay requests** |
+| **M5** Load-bearing ablation (missing store) | Live: removed `system_root` & `data_root` while keeping `ready.json` intact -> `buy` refused (nonzero exit) with **0 broker/relay requests**. The live test now also requires `reason_code` in `{incomplete_evidence, memory_unavailable}`; that assertion has not been rerun live yet. Offline (Trail #11 fixes, `tests/test_t11_fixes.py`): `test_m5_each_omitted_record_refuses_buy_before_relay` omits M1, P1, B1 and F1 (with two rules expected) one at a time through `BuyerService.buy` against an in-process TLS relay and asserts `incomplete_evidence` with an unchanged relay `request_count`; `test_m5_missing_store_refuses_buy_with_memory_reason_before_relay` covers an empty store (`incomplete_evidence`) and an unreachable store (`memory_unavailable`), also with zero relay requests. |
 
 ## Live Browser Walkthrough (`python -m market --run p2lprobe serve --port 8010 --base-port 9453`)
 

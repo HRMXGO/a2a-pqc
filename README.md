@@ -25,7 +25,7 @@ Without persistent memory, a buyer repeatedly picks the cheapest offer and the p
    - **Scope & Trust Limit:** Single-operator demo on loopback peers with pre-provisioned per-seller symmetric keys; no post-quantum application KEM, third-party JWS signatures, or isolation against a compromised OS account.
 3. **App-served one-page UI (`market/web.py`, `market/static/`)**:
    - Vanilla HTML, CSS, and JS served directly by aiohttp (no frontend toolchain, no external CDN, restrictive CSP, no `innerHTML` or `localStorage`).
-   - Three columns: **Marketplace** (job + seller cards + Buy captions + Update workshop rule), **Decision timeline** (measured timings, **Connection** & **Sealed message** badges, cue preview + WebVTT download), and **Memory** (sources, returned excerpts, clickable graph links).
+   - Three columns: **Marketplace** (job + seller cards + Buy captions + Update workshop rule), **Decision timeline** (measured timings, **Connection** & **Sealed message** badges, cue preview + WebVTT download; the Connection badge's TLS versions come from the order's own connections, while each hop's key-exchange group comes from a separate verified handshake probe with the same `SSLContext` and is labelled as such), and **Memory** (sources, returned excerpts, clickable graph links).
    - Three large demo controls: **Restart buyer** (replaces the isolated Cognee-owning child process with a verified new PID), **Cut Cognee** / **Restore Cognee** (reversible persisted disconnect proving refusal with zero seller traffic), and **Ask about our build** (fresh Cognee recall on `caption_build_v1`).
 
 ## Entire Build Decision Story (M4)
@@ -76,7 +76,7 @@ python -m market ask
 python -m market serve
 ```
 
-Open `http://127.0.0.1:8000` (exposed mode `HOST=0.0.0.0` requires `MARKET_DEMO_PASSWORD` for HTTP Basic Auth; only `GET /health` is unauthenticated and returns `{"status": "ok", "app": "caption-market", ...}`).
+Open `http://127.0.0.1:8000` (exposed mode `HOST=0.0.0.0` requires `MARKET_DEMO_PASSWORD` for HTTP Basic Auth; only `GET /health` is unauthenticated and returns `{"status": "ok", "app": "caption-market", ...}`; the page reads the persisted Cognee cutoff from the authenticated `GET /api/state` on load, so a reload never inverts the memory toggle).
 
 CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = refused `no_eligible_seller` or argparse usage):
 - `python -m market ask` — live Cognee recall, returned source IDs & ranking
@@ -87,28 +87,38 @@ CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = r
 ## Verified Test, Security & Performance Evidence
 
 ```bash
-python -m pytest -q --ignore=tests/test_restart.py --cov=market --cov-report=term-missing --cov-fail-under=85
+python -m pytest -q --cov=market --cov-report=term-missing --cov-fail-under=85
 python -m coverage json -o .market-state/coverage.json
-python -m pytest -q tests/test_restart.py
+MARKET_LIVE_E2E=1 python -m pytest -q -rs tests/test_restart.py
 python -m bandit -r market -ll
-python -m pip_audit
+python -m pip_audit --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406  # documented SCA exception: see Dependency advisories
 python -m pip check
 git diff --check
 ```
 
-- **Offline + multi-process loopback suite:** **97 passed**, **90.96% total statement coverage** (every module `>= 87%`), **0 Bandit findings**.
+`tests/test_restart.py` makes paid live Cognee and Anthropic calls, so it is skipped unless `MARKET_LIVE_E2E=1` is set: a bare `pytest -q` stays offline. The live proof counts only when that command prints `1 passed`; `1 skipped` means the variable was not set and nothing was proved.
+
+- **Offline + multi-process loopback suite:** **127 passed**, **90.99% total statement coverage** (every module `>= 87%`), **0 Bandit findings**, **`pip check` clean**, **`DLT_USE_JSON=simplejson` verified** (`0` `dlt.common.json._orjson` imports on app memory path), and **Luxor deployment contract verified** (`tests/test_luxor_contract.py`).
 - **Live M1–M5 integration (`tests/test_restart.py`):** **1 passed** against live Anthropic Opus 5.5 + FastEmbed MiniLM 384d + Cognee 1.6.13 across 5 separate OS PIDs (`load` `54984` → `ask1` `55183` → `buy1` `55218` → `buy2` `55299` → `ask_build` `55494`), seeds deleted after load, 3 distinct dataset UUIDs, **12 real `graph_edge` links**, verified Mint → feedback → Pine switch, verified `01M9XPYBVCY5ZFYDPGT8AR18EP` recall, and M5 missing-store ablation refusing with **0 relay requests**.
 - **Live browser walkthrough (`p2lprobe`, `http://127.0.0.1:8010`):** Verified Mint buy, real graph-link click, live F1 write, **Restart buyer** changing OS PID (`56453 → 56930`), Pine buy (`Ana: Doors open.`) with both encryption badges, **Cut Cognee** refusal with zero seller contact, **Restore Cognee**, **Ask about our build** (`01M9XPYBVCY5ZFYDPGT8AR18EP`), desktop & `390×844` mobile layouts, **0 console/CSP errors**.
-- **SCA disclosure (`pip-audit`):** 4 open advisories on transitive `orjson==3.13.0` (`PYSEC-2026-4403..4406`, latest on PyPI, pulled by `dlt` under `cognee==1.6.13`; unused by `market/`). See [Dependency advisories](#dependency-advisories).
+- **SCA disclosure (`pip-audit`):** 4 open advisories on transitive `orjson==3.13.0` (`PYSEC-2026-4403..4406`, latest on PyPI, pulled by `dlt` under `cognee==1.6.13`; unused by `market/`). They are a documented SCA exception accepted for the 2026-12-15 demo, and the scan above ignores only these four IDs. See [Dependency advisories](#dependency-advisories).
 - **Measured same-operation latencies:**
   - Encrypted 2-hop TLS 1.3 + AES-256-GCM + A2A + VTT order (`n = 20`): fresh server `5.626 ms` (p95 `6.723 ms`) → persistent reused `0.844 ms` (p95 `0.966 ms`, **`6.67×`**; one-time startup `3.196 ms`); reconnect `2.179 ms` → reuse `0.844 ms` (**`2.58×`**).
   - Live Cognee CHUNKS recall on ready store (`n = 3`): 2 serial per-UUID calls `85.38 ms` median → 1 scoped multi-UUID call `53.71 ms` median (**`1.59×`**).
 
 ## Dependency advisories
 
-**Advisories:** `orjson==3.13.0` has four open advisories: `PYSEC-2026-4403`, `PYSEC-2026-4404`, `PYSEC-2026-4405` and `PYSEC-2026-4406`. It is not a direct dependency. `cognee==1.6.13` requires `dlt==1.30.0`, and dlt requires `orjson<4` (`>=3.11` on Python 3.14). See the [Trail of Bits write-up](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/). It describes code execution when orjson serializes untrusted data, and key-cache collisions in `orjson.loads` that can rewrite parsed objects.
+**Advisories:** `orjson==3.13.0` has four open advisories: `PYSEC-2026-4403`, `PYSEC-2026-4404`, `PYSEC-2026-4405` and `PYSEC-2026-4406`. It is not a direct dependency. `cognee==1.6.13` resolves `dlt==1.30.0` (cognee allows `dlt>=1.9.0,<1.31`), and dlt requires `orjson<4` (`>=3.11` on Python 3.14). See the [Trail of Bits write-up](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/). It describes code execution when orjson serializes untrusted data, and key-cache collisions in `orjson.loads` that can rewrite parsed objects.
 
 **No upstream fix:** No patched orjson release exists. 3.13.0 is the latest on PyPI, and releases back to at least 3.10.6 are affected, so downgrading does not help. `pip-audit` will keep listing these advisories, because dlt needs orjson installed.
+
+**SCA exception (accepted 2026-12-15 for the demo):** The owner's ruling on the Trail #12 review, relayed by the coordinator, verbatim: "Fix all 14 now (Recommended)". That ruling includes recording the risk acceptance. The four advisories are therefore a documented SCA exception for the 2026-12-15 demo, on three grounds: there is no upstream fix (above), the mitigation is `DLT_USE_JSON=simplejson` (below), and the app is not exposed (below). The exception is explicit, not silent. The scan names exactly these four IDs, so any other finding still fails it:
+
+```bash
+python -m pip_audit --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
+```
+
+A plain `python -m pip_audit` still lists the four advisories and exits non-zero. That is expected. The exception covers the demo only; decide again before any later use. Still open for P8: run this scan on Luxor's Python 3.13.
 
 **Why the app is not exposed:** These bugs need orjson to parse or serialize attacker-controlled data. No path in this app does that.
 - `market/` never imports orjson. All untrusted JSON uses the standard library `json`: the A2A wire (`wire.py`, which also rejects duplicate keys), peer responses (`peers.py`), web request bodies and `ready.json`.
@@ -125,12 +135,17 @@ git diff --check
 APP_STATE_DIR="$(mktemp -d)" LLM_API_KEY=unused python -X importtime -c \
   "from market.memory import MemoryAdapter, resolve_run_paths; MemoryAdapter(resolve_run_paths('verify'))._get_sdk()" \
   2>&1 | grep -c 'dlt.common.json._orjson'
+# Expect 1: the same probe loads dlt's simplejson backend. A probe that crashes before
+# "import cognee" (missing key, unsafe env) prints 0 here, so both checks must pass.
+APP_STATE_DIR="$(mktemp -d)" LLM_API_KEY=unused python -X importtime -c \
+  "from market.memory import MemoryAdapter, resolve_run_paths; MemoryAdapter(resolve_run_paths('verify'))._get_sdk()" \
+  2>&1 | grep -c 'dlt.common.json._simplejson'
 # Control without the app (dlt defaults to orjson): expect 1.
 env -u DLT_USE_JSON python -X importtime -c 'import cognee' 2>&1 | grep -c 'dlt.common.json._orjson'
 python -m pytest -q tests/test_orjson_advisory.py
 ```
 
-**Rescan trigger:** When an orjson release that dlt accepts fixes these advisories, upgrade it, rerun `pip-audit`, and keep the switch.
+**Rescan trigger:** When an orjson release that dlt accepts fixes these advisories, upgrade it, rerun `pip-audit` without the four `--ignore-vuln` flags, and keep the switch. `requirements.txt` does not pin dlt, and the switch relies on dlt internals (the `DLT_USE_JSON` key and the `dlt.common.json._simplejson` module). Whenever the resolved dlt version changes, rerun `tests/test_orjson_advisory.py` and the checks above.
 
 ## Deployment (Luxor Sandbox)
 
