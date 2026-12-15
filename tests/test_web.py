@@ -253,7 +253,7 @@ def test_exposed_mode_requires_basic_auth_and_allows_unauthenticated_health(tmp_
 
     # With MARKET_DEMO_PASSWORD + MARKET_ORIGIN, anonymous / and /api/ask return 401; /health returns 200
     web_port = _free_port_block(1)
-    origin = f"https://demo.example.sb.luxor.sh"
+    origin = "https://caption-desk.example"
     env = {
         "MARKET_DEMO_USER": "producer",
         "MARKET_DEMO_PASSWORD": "synthetic-demo-passphrase",
