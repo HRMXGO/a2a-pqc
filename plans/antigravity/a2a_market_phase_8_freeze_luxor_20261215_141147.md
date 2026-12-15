@@ -2,7 +2,7 @@
 
 - **Timestamp:** 2026-12-15 14:11:47 PST (1 hour 18 minutes ahead of 15:30 PST feature freeze)
 - **Implementer:** Antigravity (`AGYBLD`, Gemini 4 Neon XHigh, session `449c68f2-fb71-4dfb-ae8e-53869b911dd9`)
-- **Branch / Trail:** `cd/p8-freeze-luxor` → Entire Trail *(pending creation)*
+- **Branch / Trail:** `cd/p8-freeze-luxor` → [Trail #13](https://entire.com/et/a2a-pqc/-/trails/13) (`01M9XW93KFAB8J5S1BAMF5581G`, code commit `a983f88`)
 - **Base merged before P8:** `cc1213511f803b0f02067aa8f11255f17bc2ca23` (Trail #12 `DLT_USE_JSON=simplejson` switch + `tests/test_orjson_advisory.py`)
 - **LUXTR deploy commits integrated in branch:** `0be1acc` (`deploy/luxor_deploy.sh` `EXTRA_ENV_FILE`/`NO_START`, `deploy/luxor_verify_app.py`), `2cd5a16` (`plans/deploy/luxor_runbook.md` P8 procedure & rehearsal evidence), and `0ffa24c` (verifier `cut` aligned to HTTP `503`/`memory_disconnected` + `build:01M9XPYBVCY5ZFYDPGT8AR18EP` checkpoint step)
 
