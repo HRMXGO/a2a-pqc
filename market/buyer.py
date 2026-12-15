@@ -379,6 +379,7 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "already_loaded": 409,
     "conflicting_correction": 409,
     "already_initialized": 409,
+    "store_not_clean": 409,
     # Invalid peer: seller, relay, A2A, envelope or receipt content.
     "peer_error": 502,
     "peer_exited": 502,
@@ -415,6 +416,7 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "missing_api_key": 503,
     "unsafe_env": 503,
     "build_memory_unavailable": 503,
+    "graph_unverified": 503,
     "unexpected_dataset": 503,
     "invalid_chunk_entry": 503,
     "malformed_evidence": 503,
@@ -642,6 +644,9 @@ class BuyerService:
                 "peer_error",
                 "Marketplace client is not configured for order dispatch.",
             )
+        # Recheck the persisted cutoff immediately before any seller contact.
+        if self.cutoff:
+            raise EvidenceError("memory_disconnected", "Memory disconnected")
         order = await active_client.execute_order(
             decision["selected"],
             required_mode=decision["effective_rule"]["mode"],
@@ -666,6 +671,10 @@ class BuyerService:
 
     async def ask_build(self) -> dict[str, Any]:
         return await self.adapter.ask_build_decision()
+
+    @property
+    def cutoff(self) -> bool:
+        return bool(getattr(self.adapter, "cutoff", False))
 
     def set_cutoff(self, enabled: bool) -> dict[str, Any]:
         return self.adapter.set_cutoff(enabled)

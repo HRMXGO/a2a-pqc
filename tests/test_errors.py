@@ -48,6 +48,7 @@ INTENDED_STATUS: dict[str, int] = {
     "already_loaded": 409,
     "conflicting_correction": 409,
     "already_initialized": 409,
+    "store_not_clean": 409,
     # Invalid peer: seller, relay, A2A, envelope or receipt content.
     "peer_error": 502,
     "peer_exited": 502,
@@ -84,6 +85,7 @@ INTENDED_STATUS: dict[str, int] = {
     "missing_api_key": 503,
     "unsafe_env": 503,
     "build_memory_unavailable": 503,
+    "graph_unverified": 503,
     "unexpected_dataset": 503,
     "invalid_chunk_entry": 503,
     "malformed_evidence": 503,

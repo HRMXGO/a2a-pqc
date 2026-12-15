@@ -70,7 +70,8 @@ class InProcessBuyerBackend:
 
     @property
     def cutoff(self) -> bool:
-        return self._cutoff
+        # The service's adapter persists the flag; fall back to the local copy for fakes.
+        return self._cutoff or bool(getattr(self._service, "cutoff", False))
 
     @property
     def pid(self) -> int | None:
@@ -79,6 +80,7 @@ class InProcessBuyerBackend:
     def set_cutoff(self, enabled: bool) -> dict[str, Any]:
         self._cutoff = bool(enabled)
         self._service.set_cutoff(self._cutoff)
+        self._cutoff = self.cutoff if enabled else False
         return {
             "cutoff": self._cutoff,
             "status": "disconnected" if self._cutoff else "connected",
@@ -93,7 +95,7 @@ class InProcessBuyerBackend:
         return None
 
     async def call(self, op: str, **kwargs: Any) -> dict[str, Any]:
-        if self._cutoff:
+        if self.cutoff:
             raise MemoryError("memory_disconnected", "Memory disconnected")
         if self._lock.locked():
             raise MemoryError("memory_busy", "Another operation is already in progress.")
@@ -121,7 +123,7 @@ class InProcessBuyerBackend:
                 "status": "restarted",
                 "old_pid": old_pid,
                 "new_pid": self._pid,
-                "cutoff": self._cutoff,
+                "cutoff": self.cutoff,
             }
 
 

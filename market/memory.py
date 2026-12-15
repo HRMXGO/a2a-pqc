@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import stat
 import tempfile
 import time
 from dataclasses import dataclass
@@ -47,6 +48,20 @@ SCHEMA_VERSION = 1
 READ_TIMEOUT_S = 30.0
 WRITE_TIMEOUT_S = 90.0
 _UNSAFE_ENV_KEYS = ("SSLKEYLOGFILE", "COGNEE_API_URL", "COGNEE_REMOTE_URL")
+# Keys Cognee reads that can redirect memory to a remote store, change endpoints or
+# disable per-dataset isolation. Any inherited key with one of these prefixes fails closed.
+_UNSAFE_ENV_PREFIXES = (
+    "GRAPH_DATABASE_",
+    "VECTOR_DB_",
+    "DB_",
+    "MIGRATION_DB_",
+    "ENABLE_BACKEND_ACCESS_CONTROL",
+    "LLM_ENDPOINT",
+    "EMBEDDING_ENDPOINT",
+    "HUGGINGFACE_TOKENIZER",
+)
+CUTOFF_FILE_NAME = "memory_cutoff.json"
+LOADING_MARKER_NAME = "loading.json"
 
 
 class MemoryError(RuntimeError):
@@ -131,10 +146,16 @@ def resolve_run_paths(
     _ensure_private_dir(cognee_logs_dir)
 
     cognee_env_file = run_dir / "cognee.env"
-    if not cognee_env_file.exists():
-        fd = os.open(cognee_env_file, os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(fd)
-    os.chmod(cognee_env_file, 0o600)
+    if not os.path.lexists(cognee_env_file):
+        fd = os.open(
+            cognee_env_file,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        try:
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
 
     return RunPaths(
         run=validated_run,
@@ -178,6 +199,24 @@ def check_provider_config(
     }
 
 
+def _validate_cognee_env_file(path: Path) -> None:
+    """Cognee loads COGNEE_ENV_FILE with override, so it must be empty, private and ours."""
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise MemoryError("unsafe_env", "Per-run cognee.env is missing.") from exc
+    if (
+        not stat.S_ISREG(st.st_mode)
+        or st.st_uid != os.getuid()
+        or stat.S_IMODE(st.st_mode) != 0o600
+        or st.st_size != 0
+    ):
+        raise MemoryError(
+            "unsafe_env",
+            "Per-run cognee.env must be an empty regular 0600 file owned by this user.",
+        )
+
+
 def configure_cognee_env(
     paths: RunPaths,
     *,
@@ -191,6 +230,13 @@ def configure_cognee_env(
                 "unsafe_env",
                 f"Disallowed runtime environment override detected ({forbidden}).",
             )
+    for key in list(target.keys()):
+        if any(key.startswith(prefix) for prefix in _UNSAFE_ENV_PREFIXES):
+            raise MemoryError(
+                "unsafe_env",
+                f"Disallowed runtime environment override detected ({key}).",
+            )
+    _validate_cognee_env_file(paths.cognee_env_file)
 
     api_key = _private_key_lookup(target, dotenv_path)
     if not api_key:
@@ -221,6 +267,83 @@ def configure_cognee_env(
         "provider_valid": True,
         "run": paths.run,
     }
+
+
+def _read_effective_cognee_config() -> dict[str, Any]:
+    """Read the configuration Cognee actually resolved (values are never logged)."""
+    from cognee.base_config import get_base_config
+    from cognee.infrastructure.databases.vector.embeddings.config import get_embedding_config
+    from cognee.infrastructure.llm.config import get_llm_config
+
+    llm = get_llm_config()
+    emb = get_embedding_config()
+    base = get_base_config()
+    return {
+        "llm_provider": llm.llm_provider,
+        "llm_model": llm.llm_model,
+        "embedding_provider": emb.embedding_provider,
+        "embedding_model": emb.embedding_model,
+        "embedding_dimensions": emb.embedding_dimensions,
+        "system_root": base.system_root_directory,
+        "data_root": base.data_root_directory,
+        "cache_root": base.cache_root_directory,
+        "logs_root": base.logs_root_directory,
+    }
+
+
+def verify_effective_cognee_config(paths: RunPaths, *, reader: Any = None) -> None:
+    """Fail closed if Cognee's resolved provider, embedding or roots drift from this run."""
+    try:
+        effective = (reader or _read_effective_cognee_config)()
+    except Exception as exc:
+        raise MemoryError(
+            "provider_drift", "Memory runtime configuration could not be verified."
+        ) from exc
+    for key, expected in EXPECTED_PROVIDER.items():
+        actual = effective.get(key)
+        if key == "embedding_dimensions":
+            try:
+                matches = int(actual) == int(expected)
+            except (TypeError, ValueError):
+                matches = False
+        else:
+            matches = str(actual or "").strip().lower() == str(expected).lower()
+        if not matches:
+            raise MemoryError(
+                "provider_drift",
+                f"Memory runtime {key} does not match the configured provider ruling.",
+            )
+    for key, expected_path in (
+        ("system_root", paths.system_root),
+        ("data_root", paths.data_root),
+        ("cache_root", paths.cache_root),
+        ("logs_root", paths.cognee_logs_dir),
+    ):
+        raw = str(effective.get(key) or "")
+        if not raw or Path(raw).expanduser().resolve() != expected_path.resolve():
+            raise MemoryError(
+                "provider_drift",
+                f"Memory runtime {key} is not this run's private directory.",
+            )
+    return None
+
+
+def _cutoff_path(paths: RunPaths) -> Path:
+    return paths.run_dir / CUTOFF_FILE_NAME
+
+
+def read_cutoff_flag(paths: RunPaths) -> bool:
+    """The persisted cutoff flag is authoritative; any file present (even unreadable) means cut."""
+    return os.path.lexists(_cutoff_path(paths))
+
+
+def write_cutoff_flag(paths: RunPaths, enabled: bool) -> bool:
+    flag = _cutoff_path(paths)
+    if enabled:
+        _atomic_write_json(flag, {"cutoff": True, "run": paths.run})
+    else:
+        flag.unlink(missing_ok=True)
+    return read_cutoff_flag(paths)
 
 
 def parse_build_excerpt(raw: str) -> tuple[str, str]:
@@ -355,49 +478,28 @@ def _extract_graph_links_from_entries(
     return links
 
 
-def _links_from_graph_data(
-    nodes: list[Any],
-    edges: list[Any],
-    dataset_labels: Mapping[str, str],
-) -> list[dict[str, Any]]:
-    node_names: dict[str, str] = {}
-    for node in nodes:
-        if isinstance(node, (tuple, list)) and len(node) >= 2:
-            nid = str(node[0])
-            props = node[1] if isinstance(node[1], Mapping) else {}
-            label = props.get("name") or props.get("type") or nid
-            node_names[nid] = _sanitize_label(label, nid)
-    links: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
-    default_ds_id = next(iter(dataset_labels.keys()), "")
-    default_ds_name = dataset_labels.get(default_ds_id, "")
-    for idx, edge in enumerate(edges):
-        if not isinstance(edge, (tuple, list)) or len(edge) < 3:
+def _has_strict_graph_edge(entries: list[Any], ds_id: str) -> bool:
+    """True only for a real graph_edge with both node IDs and a relationship, read from ds_id."""
+    for entry in entries:
+        entry_ds = str(_attr_or_key(entry, "dataset_id") or ds_id)
+        metadata = _attr_or_key(entry, "metadata") or {}
+        if not isinstance(metadata, Mapping):
             continue
-        src_id, dst_id = str(edge[0]), str(edge[1])
-        rel_name = _sanitize_label(edge[2], "related_to")
-        src_label = node_names.get(src_id, _sanitize_label(src_id, "node"))
-        dst_label = node_names.get(dst_id, _sanitize_label(dst_id, "node"))
-        key = (src_label, rel_name, dst_label)
-        if key in seen:
+        evidence_list = metadata.get("evidence") or []
+        if not isinstance(evidence_list, list):
             continue
-        seen.add(key)
-        links.append(
-            {
-                "id": f"graph-edge-{idx + 1}",
-                "kind": "graph_edge",
-                "dataset_id": default_ds_id,
-                "dataset_name": default_ds_name,
-                "source": src_label,
-                "relationship": rel_name,
-                "target": dst_label,
-                "label": f"{src_label} — {rel_name} → {dst_label}",
-                "data_id": None,
-            }
-        )
-        if len(links) >= 24:
-            break
-    return links
+        for ref in evidence_list:
+            if not isinstance(ref, Mapping) or ref.get("kind") != "graph_edge":
+                continue
+            ref_ds = str(ref.get("dataset_id") or ref.get("datasetId") or entry_ds)
+            if ref_ds != ds_id:
+                continue
+            src = ref.get("source_node_id") or ref.get("sourceNodeId")
+            dst = ref.get("target_node_id") or ref.get("targetNodeId")
+            rel = ref.get("relationship_name") or ref.get("relationshipName")
+            if all(isinstance(v, str) and v.strip() for v in (src, dst, rel)):
+                return True
+    return False
 
 
 class MemoryAdapter:
@@ -411,7 +513,6 @@ class MemoryAdapter:
         dotenv_path: Path | None = None,
         read_timeout_s: float = READ_TIMEOUT_S,
         write_timeout_s: float = WRITE_TIMEOUT_S,
-        graph_engine_loader: Any | None = None,
         build_excerpt_path: Path | None = None,
     ) -> None:
         self.paths = paths
@@ -424,36 +525,38 @@ class MemoryAdapter:
         self._dotenv_path = dotenv_path
         self._read_timeout_s = read_timeout_s
         self._write_timeout_s = write_timeout_s
-        self._graph_engine_loader = graph_engine_loader
         self._lock = asyncio.Lock()
-        self._cutoff = False
 
     @property
     def cutoff(self) -> bool:
-        return self._cutoff
+        # Persisted under run_dir so restarts and other processes see the same flag.
+        return read_cutoff_flag(self.paths)
 
     @property
     def build_excerpt_path(self) -> Path:
         return self._build_excerpt_path
 
     def set_cutoff(self, enabled: bool) -> dict[str, Any]:
-        self._cutoff = bool(enabled)
+        cut = write_cutoff_flag(self.paths, bool(enabled))
         return {
-            "cutoff": self._cutoff,
-            "status": "disconnected" if self._cutoff else "connected",
-            "message": "Memory disconnected" if self._cutoff else "Memory connected",
+            "cutoff": cut,
+            "status": "disconnected" if cut else "connected",
+            "message": "Memory disconnected" if cut else "Memory connected",
         }
 
     def _require_connected(self) -> None:
-        if self._cutoff:
+        if read_cutoff_flag(self.paths):
             raise MemoryError("memory_disconnected", "Memory disconnected")
 
     def _get_sdk(self) -> Any:
         if self._sdk is not None:
             return self._sdk
         configure_cognee_env(self.paths, dotenv_path=self._dotenv_path)
-        import cognee  # lazy import ONLY after env & roots are configured
-
+        try:
+            import cognee  # lazy import ONLY after env & roots are configured
+        except Exception as exc:
+            raise MemoryError("memory_unavailable", "Memory runtime could not be loaded.") from exc
+        verify_effective_cognee_config(self.paths)
         self._sdk = cognee
         return self._sdk
 
@@ -583,34 +686,15 @@ class MemoryAdapter:
             return entries
         raise MemoryError("memory_unavailable", "Memory recall did not succeed.")  # pragma: no cover
 
-    async def _inspect_graph_store_edges(
-        self,
-        dataset_labels: Mapping[str, str],
-    ) -> list[dict[str, Any]]:
-        """Inspect genuine graph engine edges when completion references omit edges."""
-        loader = self._graph_engine_loader
-        if loader is None:
-            try:
-                from cognee.infrastructure.databases.graph import get_graph_engine
-
-                loader = get_graph_engine
-            except Exception:
-                return []
-        try:
-            engine = await asyncio.wait_for(loader(), timeout=10.0)
-            nodes, edges = await asyncio.wait_for(engine.get_graph_data(), timeout=10.0)
-        except Exception:
-            return []
-        return _links_from_graph_data(nodes or [], edges or [], dataset_labels)
-
     async def _recall_graph_evidence(
         self,
         sdk: Any,
         dataset_labels: Mapping[str, str],
         *,
-        allow_store_inspect: bool = False,
+        require_each: bool = False,
     ) -> tuple[str, list[dict[str, Any]]]:
         all_links: list[dict[str, Any]] = []
+        unverified: list[str] = []
         for ds_id_str in dataset_labels:
             entries: list[Any] = []
             try:
@@ -632,13 +716,18 @@ class MemoryAdapter:
                 entries = []
             if entries:
                 all_links.extend(_extract_graph_links_from_entries(entries, dataset_labels))
+            if not _has_strict_graph_edge(entries, ds_id_str):
+                unverified.append(dataset_labels[ds_id_str])
 
+        if require_each and unverified:
+            raise MemoryError(
+                "graph_unverified",
+                "Memory graph returned no verified relationship for: "
+                + ", ".join(sorted(unverified))
+                + ".",
+            )
         if all_links:
             return "verified_evidence_edges", all_links
-        if allow_store_inspect:
-            store_links = await self._inspect_graph_store_edges(dataset_labels)
-            if store_links:
-                return "verified_graph_store", store_links
         return "no_graph_edges", []
 
     def _parse_market_chunks(
@@ -744,8 +833,14 @@ class MemoryAdapter:
                     "Seed files must contain M1 and P1 offers plus B1 brief.",
                 )
 
+            self._require_clean_store()
             sdk = self._get_sdk()
             t0 = time.perf_counter()
+            # Never cleared: any later load attempt on this run sees a dirty store.
+            _atomic_write_json(
+                self.paths.run_dir / LOADING_MARKER_NAME,
+                {"run": self.paths.run, "started": True},
+            )
 
             offer_uuids: set[UUID] = set()
             for rec in parsed_offers:
@@ -792,9 +887,7 @@ class MemoryAdapter:
                 str(rules_uuid): RULES_DATASET,
             }
             graph_status, graph_links = await self._recall_graph_evidence(
-                sdk,
-                dataset_labels,
-                allow_store_inspect=(self._graph_engine_loader is not None or self._sdk is None),
+                sdk, dataset_labels, require_each=True
             )
 
             ready_manifest = {
@@ -823,7 +916,30 @@ class MemoryAdapter:
                 "timing_ms": elapsed_ms,
             }
 
-    async def _recall_unlocked(self, ready: Mapping[str, Any], *, include_graph: bool = True) -> dict[str, Any]:
+    def _require_clean_store(self) -> None:
+        if os.path.lexists(self.paths.run_dir / LOADING_MARKER_NAME):
+            raise MemoryError(
+                "store_not_clean",
+                f"Run '{self.paths.run}' already had a load attempt. Choose a fresh run name.",
+            )
+        for root in (self.paths.system_root, self.paths.data_root):
+            try:
+                dirty = any(root.iterdir())
+            except OSError as exc:
+                raise MemoryError("store_not_clean", "Memory store could not be inspected.") from exc
+            if dirty:
+                raise MemoryError(
+                    "store_not_clean",
+                    f"Run '{self.paths.run}' memory store already holds data. Choose a fresh run name.",
+                )
+
+    async def _recall_unlocked(
+        self,
+        ready: Mapping[str, Any],
+        *,
+        include_graph: bool = True,
+        require_graph: bool = False,
+    ) -> dict[str, Any]:
         sdk = self._get_sdk()
         offers_id = str(ready["offers_dataset_id"])
         rules_id = str(ready["rules_dataset_id"])
@@ -850,9 +966,7 @@ class MemoryAdapter:
         graph_links: list[dict[str, Any]] = []
         if include_graph:
             graph_status, graph_links = await self._recall_graph_evidence(
-                sdk,
-                dataset_labels,
-                allow_store_inspect=(self._graph_engine_loader is not None or self._sdk is None),
+                sdk, dataset_labels, require_each=require_graph
             )
 
         return {
@@ -887,7 +1001,10 @@ class MemoryAdapter:
             raise MemoryError("memory_busy", "Another memory operation is already in progress.")
         async with self._lock:
             ready = self.read_readiness()
-            return await self._recall_unlocked(ready, include_graph=include_graph)
+            recalled = await self._recall_unlocked(ready, include_graph=include_graph)
+            # A cut applied while recall was in flight must still stop the caller.
+            self._require_connected()
+            return recalled
 
     async def record_feedback(self, mode: str, cap: int) -> dict[str, Any]:
         self._require_connected()
@@ -916,6 +1033,7 @@ class MemoryAdapter:
 
             sdk = self._get_sdk()
             rules_uuid = UUID(str(ready["rules_dataset_id"]))
+            self._require_connected()
             # Remove readiness before mutating so a crash or failure fails closed.
             self.paths.ready_file.unlink(missing_ok=True)
             await self._remember_one(
@@ -927,7 +1045,9 @@ class MemoryAdapter:
 
             updated_ready = dict(ready)
             updated_ready["expected_rule_count"] = 2
-            verified = await self._recall_unlocked(updated_ready, include_graph=True)
+            verified = await self._recall_unlocked(
+                updated_ready, include_graph=True, require_graph=True
+            )
             _atomic_write_json(self.paths.ready_file, updated_ready)
             verified["mutated"] = True
             verified["feedback_text"] = f1_text
@@ -1062,7 +1182,7 @@ class MemoryAdapter:
                 )
 
             graph_status, graph_links = await self._recall_graph_evidence(
-                sdk, {str(build_uuid): BUILD_DATASET}, allow_store_inspect=False
+                sdk, {str(build_uuid): BUILD_DATASET}
             )
             return {
                 "status": "ok",
