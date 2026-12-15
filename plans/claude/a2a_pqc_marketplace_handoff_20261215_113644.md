@@ -31,7 +31,7 @@ Everything else in these artifacts is the planner's **proposal**, marked as such
 | Audit pass 2: two encryption layers | `plans/claude/a2a_pqc_marketplace_crypto_audit_20261215_113951.md` | done |
 | Audit pass 3: Cognee memory | `plans/claude/a2a_pqc_marketplace_memory_audit_20261215_114223.md` | done |
 | v1 plan | `plans/claude/a2a_pqc_marketplace_20261215_114359_v1.md` | done |
-| Second audit | `plans/claude/a2a_pqc_marketplace_second_audit_*.md` | pending |
+| Second audit | `plans/claude/a2a_pqc_marketplace_second_audit_20261215_114733.md` | done |
 | v2 plan | `plans/claude/a2a_pqc_marketplace_*_v2.md` | pending |
 
 ## Shared-index note
@@ -44,3 +44,7 @@ folder is committed.
 ## Approval status
 None. Planning only. In Orca the cross-scoring protocol (`orca-dual-agent.md`) selects the plan; the brief says
 cross-scoring instructions follow when all three v2 plans exist.
+
+## Standing rule from the coordinator (2026-12-15, mid-session)
+If this session reaches 75% of its context window, or is compacted once: finish the current step, update this
+handoff index, and tell the coordinator; a fresh session continues from these files.
