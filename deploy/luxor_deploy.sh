@@ -22,6 +22,9 @@
 #   APP_EXTRA_ENV  non-secret env for the app, space-separated KEY=VALUE, e.g. 'MARKET_RUN=stage'
 #   ENV_FILE       local dotenv with secrets (default <repo>/.env); uploaded to ~/.deploy/app.env (600), never
 #                  bundled or committed; local path keys (Cognee roots, model caches) are stripped
+#   EXTRA_ENV_FILE second private dotenv appended after ENV_FILE (default deploy/.env.luxor if it exists;
+#                  gitignored by .env.*), e.g. MARKET_DEMO_USER / MARKET_DEMO_PASSWORD for the exposed app
+#   NO_START=1     deploy without starting: the app is left stopped for one-time bootstrap (init/load) via `run`
 #   DEPLOY_REF     git commit to release (default HEAD); only committed files ship, minus plans/ and agent dirs
 #   PYTHON_VERSION 3.12-3.14 (default 3.13; Cognee 1.6.x needs <3.15)
 #   SANDBOX_NAME   (a2a-pqc)  MAX_DURATION (24h)  CPU (2)  MEMORY_MB (4096)  DISK_GB (10)
@@ -45,6 +48,7 @@ START_CMD=${START_CMD:-}
 EXPECT_APP=${EXPECT_APP:-}
 APP_EXTRA_ENV=${APP_EXTRA_ENV:-}
 ENV_FILE=${ENV_FILE:-$REPO_ROOT/.env}
+EXTRA_ENV_FILE=${EXTRA_ENV_FILE:-$REPO_ROOT/deploy/.env.luxor}
 DEPLOY_REF=${DEPLOY_REF:-HEAD}
 VOLUME_ID=${VOLUME_ID:-}
 RHOME=/home/tenki
@@ -141,6 +145,10 @@ print(f"release: {n} files", file=sys.stderr)' "$tmp/bundle.tgz"
       grep -vE '^[[:space:]]*(export[[:space:]]+)?(SYSTEM_ROOT_DIRECTORY|DATA_ROOT_DIRECTORY|COGNEE_LOGS_DIR|COGNEE_ENV_FILE|FASTEMBED_CACHE_PATH|HF_HOME|APP_STATE_DIR)[[:space:]]*=' "$ENV_FILE" || true
     else
       say "no $ENV_FILE found; app starts without secrets (create it locally; it is gitignored)"
+    fi
+    if [ -f "$EXTRA_ENV_FILE" ]; then
+      say "appending $(basename "$EXTRA_ENV_FILE") (private extras; values never printed)"
+      printf '\n'; cat "$EXTRA_ENV_FILE"
     fi ) >"$tmp/app.env"
   lx sandbox write --session "$SANDBOX" --path "$RDEPLOY/app.env" --data-file "$tmp/app.env" >/dev/null
   rm -rf "$tmp"
@@ -167,6 +175,11 @@ cmd_deploy() {
   say "syncing release ($DEPLOY_REF)"; sync_release
   say "installing deps (Python $PYTHON_VERSION)"; remote install
   say "warming embedding model"; remote warm
+  if [ -n "${NO_START:-}" ]; then
+    remote stop
+    say "NO_START set: app stopped for bootstrap. Next: $0 run <init/load...>, then $0 restart"
+    echo "PUBLIC_URL=$url"; return 0
+  fi
   say "starting app on :$APP_PORT"; remote start
   check_public "$url"
   echo "PUBLIC_URL=$url"
@@ -192,5 +205,5 @@ case "${1:-deploy}" in
   down)
     [ "${2:-}" = "--yes" ] || die "this terminates $SANDBOX and deletes its disk + preview URLs; rerun: $0 down --yes"
     lx sandbox terminate "$SANDBOX" ;;
-  *) sed -n '2,33p' "$0"; exit 2 ;;
+  *) sed -n '2,36p' "$0"; exit 2 ;;
 esac
