@@ -3,7 +3,7 @@
 - Scope: Cognee version and Python fit, API used at runtime, storage across restarts, isolation, MCP, ontology,
   latency/cost, and the memory design that makes Cognee load-bearing for the marketplace.
 - Repo/worktree: `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC`, branch `A2A_PQC`, base `7fb75b8`.
-- Timestamp: 2026-12-15 11:58 PST.
+- Timestamp: 2026-12-15 11:42 PST.
 - Evidence: own installs in scratch venvs (commands in §9) + research report
   (scratchpad `cognee_facts.md`, citing PyPI JSON, `topoteretes/cognee` main @ `7b4d034`, docs.cognee.ai).
 - Not verified: a live `remember`/`recall` (no provider key on this machine; paid call needs the user's go),

@@ -3,7 +3,7 @@
 - Scope: what "double layer of encryption" means concretely, whether PQC is in scope, which libraries, measured costs,
   crypto invariants. A2A message shapes are summarised here because the envelope rides inside them.
 - Repo/worktree: `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC`, branch `A2A_PQC`, base `7fb75b8`.
-- Timestamp: 2026-12-15 11:50 PST. All measurements on this machine (macOS arm64).
+- Timestamp: 2026-12-15 11:39 PST. All measurements on this machine (macOS arm64).
 - Not verified: Python 3.12/3.13 OpenSSL builds (only needed if Cognee forces an older Python, see pass 3);
   third-party A2A SDK behaviour (not proposed for use).
 
