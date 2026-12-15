@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
+import re
+import secrets
 import signal
 import ssl
 import subprocess  # nosec B404
 import sys
 import time
+from collections.abc import AsyncIterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
@@ -15,7 +20,7 @@ from uuid import uuid4
 import aiohttp
 from aiohttp import web
 
-from market.buyer import SAMPLE_CUES, EvidenceError, render_webvtt, validate_webvtt
+from market.buyer import SELLER_REGISTRY, SAMPLE_CUES, EvidenceError, render_webvtt, validate_webvtt
 from market.memory import (
     READ_TIMEOUT_S,
     WRITE_TIMEOUT_S,
@@ -29,11 +34,13 @@ from market.wire import (
     MAX_EPOCH_ORDERS,
     MAX_WIRE_BYTES,
     SUITE_ID,
+    TLS_LEAF_ROLES,
     WIRE_VERSION,
     WireError,
     build_client_ssl_context,
     build_server_ssl_context,
     ciphertext_preview,
+    crypto_dir,
     load_role_keys,
     make_epoch,
     make_order_body,
@@ -49,26 +56,13 @@ from market.wire import (
 )
 
 DEFAULT_BASE_PORT = 9443
-SELLER_POLICIES: dict[str, dict[str, Any]] = {
-    "mint": {
-        "name": "Mint Captions",
-        "offer_id": "M1",
-        "credits": 2,
-        "supported_modes": ("basic",),
-        "description": "Fast basic WebVTT captions without speaker names.",
-    },
-    "pine": {
-        "name": "Pine Captions",
-        "offer_id": "P1",
-        "credits": 4,
-        "supported_modes": ("basic", "speakers"),
-        "description": "Workshop WebVTT captions with speaker labels.",
-    },
-}
+SELLER_OFFSETS = {seller: offset for offset, seller in enumerate(SELLER_REGISTRY, start=1)}
+CARD_PATH = "/.well-known/agent-card.json"
 
 
 SELLER_ID_KEY: web.AppKey[str] = web.AppKey("seller_id", str)
 EPOCH_KEY: web.AppKey[str] = web.AppKey("epoch", str)
+PUBLISHED_KEY: web.AppKey[asyncio.Event] = web.AppKey("published", asyncio.Event)
 STATS_KEY: web.AppKey[dict[str, int]] = web.AppKey("stats", dict)
 TELEMETRY_KEY: web.AppKey[dict[str, Any]] = web.AppKey("telemetry", dict)
 
@@ -88,7 +82,9 @@ def _check_a2a_headers(request: web.Request) -> None:
         raise WireError("invalid_headers", "Missing required A2A-Extensions URI.")
 
 
-async def _read_bounded_body(request: web.Request, max_bytes: int = MAX_WIRE_BYTES) -> bytes:
+async def _read_bounded_body(
+    request: web.Request | aiohttp.ClientResponse, max_bytes: int = MAX_WIRE_BYTES
+) -> bytes:
     if request.content_length is not None and request.content_length > max_bytes:
         raise WireError("payload_too_large", "Request body exceeds maximum size.")
     chunks: list[bytes] = []
@@ -99,6 +95,15 @@ async def _read_bounded_body(request: web.Request, max_bytes: int = MAX_WIRE_BYT
             raise WireError("payload_too_large", "Request body exceeds maximum size.")
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+async def _read_card_json(message: web.Request | aiohttp.ClientResponse) -> dict[str, Any]:
+    if message.content_type != "application/json":
+        raise WireError("invalid_card", "Agent Cards require JSON.")
+    try:
+        return strict_loads_json(await _read_bounded_body(message))
+    except (ValueError, RecursionError) as exc:
+        raise WireError("invalid_card", "Invalid Agent Card message.") from exc
 
 
 def _server_tls_version(request: web.Request) -> str:
@@ -131,6 +136,60 @@ def _extract_live_tls_version(
     return "unknown"
 
 
+def _agent_card(sid: str, broker_port: int, epoch: str) -> dict[str, Any]:
+    seller = SELLER_REGISTRY[sid]
+    skills, tiers = [], []
+    for offer_id, tier in seller.tiers.items():
+        skills.append({
+            "id": offer_id, "name": tier.label, "description": tier.description, "tags": list(tier.tags),
+        })
+        tiers.append({"offer_id": offer_id, "mode": tier.mode, "credits": tier.credits})
+    return {
+        "name": seller.company,
+        "description": seller.service,
+        "version": "1.0.0",
+        "supportedInterfaces": [{
+            "url": f"https://127.0.0.1:{broker_port}/agents/{sid}/a2a",
+            "protocolBinding": "JSONRPC",
+            "protocolVersion": A2A_VERSION,
+        }],
+        "defaultInputModes": ["application/json"],
+        "defaultOutputModes": ["application/json"],
+        "skills": skills,
+        "capabilities": {
+            "extensions": [{
+                "uri": EXTENSION_URI,
+                "required": True,
+                "params": {
+                    "epoch": epoch, "seller": sid, "company": seller.company,
+                    "service": seller.service, "deliverable_kind": seller.deliverable_kind, "tiers": tiers,
+                },
+            }]
+        },
+    }
+
+
+def _card_params(card: Mapping[str, Any], sid: str, broker_port: int) -> dict[str, Any]:
+    """Only accept this run's exact A2A profile, including the broker's pinned route."""
+    try:
+        ext = card["capabilities"]["extensions"][0]
+        params = ext["params"]
+        epoch = params["epoch"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise WireError("invalid_card", "Agent Card missing caption extension.") from exc
+    if (
+        sid not in SELLER_REGISTRY
+        or not isinstance(epoch, str)
+        or not re.fullmatch("[0-9a-f]{32}", epoch)
+        or card != _agent_card(sid, broker_port, epoch)
+        # Python's equality otherwise admits 1 for true and 2.0 for 2.
+        or ext["required"] is not True
+        or any(type(tier["credits"]) is not int for tier in params["tiers"])
+    ):
+        raise WireError("invalid_card", "Unexpected seller, terms or Agent Card interface.")
+    return params
+
+
 def create_seller_app(
     paths: RunPaths,
     seller_id: str,
@@ -138,11 +197,20 @@ def create_seller_app(
     broker_port: int,
     epoch: str | None = None,
 ) -> web.Application:
-    if seller_id not in SELLER_POLICIES:
+    if seller_id not in SELLER_REGISTRY:
         raise WireError("invalid_role", f"Unknown seller role '{seller_id}'.")
-    policy = SELLER_POLICIES[seller_id]
+    if type(broker_port) is not int or not 1 <= broker_port <= 65535:
+        raise WireError("bad_request", "Invalid broker port.")
+    policy = SELLER_REGISTRY[seller_id].tiers
     role_keys = load_role_keys(paths, seller_id)[seller_id]
-    active_epoch = epoch or make_epoch()
+    broker_ctx = build_client_ssl_context(paths, "broker")
+    active_epoch = make_epoch() if epoch is None else epoch
+    card = _agent_card(seller_id, broker_port, active_epoch)
+    _card_params(card, seller_id, broker_port)
+    # A copy of the public card cannot publish it. Only its pinned HTTPS endpoint
+    # can confirm this process's one-time publication proof.
+    proof = secrets.token_hex(32)
+    commitment = hashlib.sha256(proof.encode()).hexdigest()
     seen_orders: set[str] = set()
     seen_nonces: set[bytes] = set()
     stats = {"orders_ok": 0, "orders_declined": 0, "orders_rejected": 0}
@@ -151,6 +219,37 @@ def create_seller_app(
     app[SELLER_ID_KEY] = seller_id
     app[EPOCH_KEY] = active_epoch
     app[STATS_KEY] = stats
+    app[PUBLISHED_KEY] = asyncio.Event()
+
+    async def publish() -> None:
+        url = f"https://127.0.0.1:{broker_port}/directory/{seller_id}"
+        async with aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(ssl=broker_ctx),
+            timeout=aiohttp.ClientTimeout(total=3), trust_env=False,
+        ) as session:
+            # Hand-started sellers may come up before the broker.
+            delay = 0.01
+            while True:
+                try:
+                    async with session.post(
+                        url, json=card, headers={"X-Publication-Proof": proof}, allow_redirects=False
+                    ) as response:
+                        if response.status == 204:
+                            app[PUBLISHED_KEY].set()
+                            return
+                except (aiohttp.ClientError, TimeoutError):
+                    pass
+                await asyncio.sleep(delay)
+                delay = min(1.0, 2 * delay)
+
+    async def publication(_app: web.Application) -> AsyncIterator[None]:
+        task = asyncio.create_task(publish())
+        yield
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    app.cleanup_ctx.append(publication)
 
     async def handle_health(_request: web.Request) -> web.Response:
         return web.json_response(
@@ -158,44 +257,17 @@ def create_seller_app(
                 "status": "ok",
                 "role": seller_id,
                 "epoch": active_epoch,
+                "published": app[PUBLISHED_KEY].is_set(),
                 "pid": os.getpid(),
                 "stats": dict(stats),
             }
         )
 
     async def handle_agent_card(request: web.Request) -> web.Response:
-        card = {
-            "name": policy["name"],
-            "description": policy["description"],
-            "version": "1.0.0",
-            "supportedInterfaces": [
-                {
-                    "url": f"https://127.0.0.1:{broker_port}/agents/{seller_id}/a2a",
-                    "protocolBinding": "JSONRPC",
-                    "protocolVersion": A2A_VERSION,
-                }
-            ],
-            "defaultInputModes": ["application/json"],
-            "defaultOutputModes": ["application/json"],
-            "skills": [
-                {
-                    "id": f"captions-{seller_id}",
-                    "name": policy["name"],
-                    "description": policy["description"],
-                    "tags": ["webvtt", *policy["supported_modes"]],
-                }
-            ],
-            "capabilities": {
-                "extensions": [
-                    {
-                        "uri": EXTENSION_URI,
-                        "required": True,
-                        "params": {"epoch": active_epoch, "seller": seller_id},
-                    }
-                ]
-            },
-        }
-        return web.json_response(card, headers={"X-Peer-TLS": _server_tls_version(request)})
+        return web.json_response(card, headers={
+            "X-Peer-TLS": _server_tls_version(request),
+            "X-Publication-Digest": commitment,
+        })
 
     async def handle_a2a(request: web.Request) -> web.Response:
         try:
@@ -224,11 +296,12 @@ def create_seller_app(
             decline_code = "epoch_capacity"
         else:
             seen_orders.add(order_id)
-            if order["offer_id"] != policy["offer_id"] or order["revision"] != 1:
+            tier = policy.get(order["offer_id"])
+            if tier is None or order["revision"] != 1:
                 decline_code = "invalid_terms"
-            elif order["credits"] != policy["credits"]:
+            elif order["credits"] != tier.credits:
                 decline_code = "price_mismatch"
-            elif order["mode"] not in policy["supported_modes"]:
+            elif order["mode"] != tier.mode:
                 decline_code = "capability_unsupported"
             elif tuple(order["cues"]) != SAMPLE_CUES:
                 decline_code = "invalid_terms"
@@ -272,7 +345,7 @@ def create_seller_app(
         )
 
     app.router.add_get("/health", handle_health)
-    app.router.add_get("/.well-known/agent-card.json", handle_agent_card)
+    app.router.add_get(CARD_PATH, handle_agent_card)
     app.router.add_post("/a2a", handle_a2a)
     return app
 
@@ -284,13 +357,20 @@ def create_broker_app(
 ) -> web.Application:
     """Keyless TLS-terminating relay. Holds zero application keys."""
     app = web.Application(client_max_size=MAX_WIRE_BYTES + 1024)
-    ports = {"mint": int(seller_ports["mint"]), "pine": int(seller_ports["pine"])}
+    ports = dict(seller_ports)
+    if any(
+        sid not in SELLER_REGISTRY or type(port) is not int or not 1 <= port <= 65535
+        for sid, port in ports.items()
+    ):
+        raise WireError("invalid_role", "Invalid seller route.")
+    registered: dict[str, dict[str, Any]] = {}
     sessions: dict[str, aiohttp.ClientSession] = {}
-    client_ctxs: dict[str, ssl.SSLContext] = {}
-    hop2_groups: dict[str, str] = {"mint": "Group unavailable", "pine": "Group unavailable"}
+    client_ctxs = {sid: build_client_ssl_context(paths, sid) for sid in ports}
+    hop2_groups: dict[str, str] = {}
     telemetry: dict[str, Any] = {
         "request_count": 0,
-        "seller_hits": {"mint": 0, "pine": 0},
+        "seller_hits": dict.fromkeys(ports, 0),
+        "directory_hits": dict.fromkeys(ports, 0),
         "last_order_preview": None,
         "last_receipt_preview": None,
         "has_application_keys": False,
@@ -299,16 +379,9 @@ def create_broker_app(
 
     async def on_startup(_app: web.Application) -> None:
         timeout = aiohttp.ClientTimeout(total=5.0)
-        for sid in ("mint", "pine"):
-            ctx = build_client_ssl_context(paths, sid)
-            client_ctxs[sid] = ctx
+        for sid, ctx in client_ctxs.items():
             conn = aiohttp.TCPConnector(ssl=ctx, limit=8)
             sessions[sid] = aiohttp.ClientSession(connector=conn, timeout=timeout, trust_env=False)
-            try:
-                probe = await asyncio.to_thread(probe_tls13_group_bio, "127.0.0.1", ports[sid], ctx)
-                hop2_groups[sid] = str(probe.get("group", "Group unavailable"))
-            except Exception:
-                hop2_groups[sid] = "Group unavailable"
 
     async def on_cleanup(_app: web.Application) -> None:
         for sess in sessions.values():
@@ -323,13 +396,73 @@ def create_broker_app(
             {
                 "status": "ok",
                 "role": "broker",
+                "registered": sorted(registered),
                 "pid": os.getpid(),
                 "telemetry": {
                     "request_count": telemetry["request_count"],
                     "seller_hits": dict(telemetry["seller_hits"]),
+                    "directory_hits": dict(telemetry["directory_hits"]),
                     "has_application_keys": False,
                 },
             }
+        )
+
+    def check_card(request: web.Request, sid: str, card: dict[str, Any]) -> None:
+        if request.transport is None:
+            raise WireError("peer_error", "Connection closed.")
+        _card_params(card, sid, request.transport.get_extra_info("sockname")[1])
+
+    async def fetch_card(
+        request: web.Request, sid: str, *, proof: str | None = None
+    ) -> dict[str, Any] | None:
+        # The card, Host header and registration body never select a destination.
+        url = f"https://127.0.0.1:{ports[sid]}{CARD_PATH}"
+        try:
+            async with sessions[sid].get(url, allow_redirects=False, timeout=2.0) as resp:
+                if resp.status != 200 or _extract_live_tls_version(resp, client_ctxs[sid]) != "TLSv1.3":
+                    return None
+                if proof is not None:
+                    digest = hashlib.sha256(proof.encode()).hexdigest()
+                    expected = resp.headers.get("X-Publication-Digest", "")
+                    if not secrets.compare_digest(digest.encode(), expected.encode()):
+                        return None
+                card = await _read_card_json(resp)
+                check_card(request, sid, card)
+                return card
+        except (aiohttp.ClientError, TimeoutError, WireError):
+            return None
+
+    async def handle_publication(request: web.Request) -> web.Response:
+        sid = request.match_info["seller_id"]
+        if sid not in ports:
+            return _safe_error_json("unknown_seller", "Unknown seller route.", status=404)
+        proof = request.headers.get("X-Publication-Proof", "")
+        if _server_tls_version(request) != "TLSv1.3" or not re.fullmatch("[0-9a-f]{64}", proof):
+            return _safe_error_json("invalid_card", "Missing seller publication proof.", status=403)
+        try:
+            card = await _read_card_json(request)
+            check_card(request, sid, card)
+        except WireError as exc:
+            return _safe_error_json(exc.code, exc.message)
+        if card != await fetch_card(request, sid, proof=proof):
+            return _safe_error_json("invalid_card", "Could not verify seller publication.", status=403)
+        registered[sid] = card
+        try:
+            probe = await asyncio.to_thread(probe_tls13_group_bio, "127.0.0.1", ports[sid], client_ctxs[sid])
+            hop2_groups[sid] = str(probe.get("group", "Group unavailable"))
+        except Exception:
+            hop2_groups[sid] = "Group unavailable"
+        return web.Response(status=204)
+
+    async def handle_directory(request: web.Request) -> web.Response:
+        telemetry["request_count"] += 1
+        sellers = [sid for sid in ports if sid in registered]
+        for sid in sellers:
+            telemetry["directory_hits"][sid] += 1
+        live = await asyncio.gather(*(fetch_card(request, sid) for sid in sellers))
+        return web.json_response(
+            {"cards": {sid: card for sid, card in zip(sellers, live) if card == registered[sid]}},
+            headers={"Cache-Control": "no-store", "X-Peer-TLS": _server_tls_version(request)},
         )
 
     async def handle_card(request: web.Request) -> web.Response:
@@ -338,19 +471,10 @@ def create_broker_app(
             return _safe_error_json("unknown_seller", "Unknown seller route.", status=404)
         telemetry["request_count"] += 1
         telemetry["seller_hits"][sid] += 1
-        url = f"https://127.0.0.1:{ports[sid]}/.well-known/agent-card.json"
-        try:
-            async with sessions[sid].get(url, allow_redirects=False) as resp:
-                tls_ver = _extract_live_tls_version(resp, client_ctxs[sid])
-                raw = await resp.read()
-                if resp.status != 200:
-                    return _safe_error_json("peer_error", "Seller card unavailable.", status=502)
-                card = strict_loads_json(raw)
-                if tls_ver != "TLSv1.3":
-                    return _safe_error_json("tls_error", "Seller did not negotiate TLS 1.3.", status=502)
-                return web.json_response(card, headers={"X-Peer-TLS": _server_tls_version(request)})
-        except (aiohttp.ClientError, TimeoutError, WireError):
-            return _safe_error_json("peer_error", "Could not reach seller card endpoint.", status=502)
+        card = await fetch_card(request, sid)
+        if card is None or (sid in registered and card != registered[sid]):
+            return _safe_error_json("peer_error", "Seller card unavailable or changed.", status=502)
+        return web.json_response(card, headers={"X-Peer-TLS": _server_tls_version(request)})
 
     async def handle_forward_a2a(request: web.Request) -> web.Response:
         sid = request.match_info["seller_id"]
@@ -381,9 +505,7 @@ def create_broker_app(
                 url, data=raw, headers=fwd_headers, allow_redirects=False
             ) as resp:
                 hop2_tls = _extract_live_tls_version(resp, client_ctxs[sid])
-                resp_raw = await resp.read()
-                if len(resp_raw) > MAX_WIRE_BYTES:
-                    return _safe_error_json("payload_too_large", "Seller response oversized.", status=502)
+                resp_raw = await _read_bounded_body(resp)
                 if hop2_tls != "TLSv1.3":
                     return _safe_error_json("tls_error", "Hop-2 TLS version check failed.", status=502)
                 if resp.status != 200:
@@ -418,7 +540,9 @@ def create_broker_app(
         )
 
     app.router.add_get("/health", handle_health)
-    app.router.add_get("/agents/{seller_id}/.well-known/agent-card.json", handle_card)
+    app.router.add_get("/directory", handle_directory)
+    app.router.add_post("/directory/{seller_id}", handle_publication)
+    app.router.add_get("/agents/{seller_id}" + CARD_PATH, handle_card)
     app.router.add_post("/agents/{seller_id}/a2a", handle_forward_a2a)
     return app
 
@@ -431,7 +555,7 @@ def connection_badge(hop1_tls: str, hop1_group: str, hop2_tls: str, hop2_group: 
 
     TLS versions come from the connections that carried this order. Each hop's key-exchange
     group comes from a separate verified handshake with the same SSLContext (hop 1 once per
-    client, hop 2 once at broker startup), so the badge labels it as probe evidence rather
+    client, hop 2 once at seller registration), so the badge labels it as probe evidence rather
     than claiming it was observed on the order's own connection.
     """
     return {
@@ -454,7 +578,8 @@ class MarketplaceClient:
         self._ssl_ctx = build_client_ssl_context(paths, "broker")
         self._session: aiohttp.ClientSession | None = None
         self._hop1_group: str | None = None
-        self._seen_receipt_nonces: dict[str, set[bytes]] = {"mint": set(), "pine": set()}
+        self._seen_receipt_nonces: dict[str, set[bytes]] = {sid: set() for sid in self._keys}
+        self._discovered_epochs: dict[str, str] | None = None
 
     async def open(self) -> None:
         if self._session is not None and not self._session.closed:
@@ -477,31 +602,52 @@ class MarketplaceClient:
         self._session = None
 
     def _validate_agent_card(self, card: Mapping[str, Any], seller_id: str) -> str:
-        expected_url = f"https://127.0.0.1:{self.broker_port}/agents/{seller_id}/a2a"
-        interfaces = card.get("supportedInterfaces")
-        if not isinstance(interfaces, list) or not any(
-            isinstance(i, dict)
-            and i.get("url") == expected_url
-            and i.get("protocolBinding") == "JSONRPC"
-            and i.get("protocolVersion") == A2A_VERSION
-            for i in interfaces
-        ):
-            raise WireError("invalid_card", "Agent Card missing expected HTTPS JSONRPC 1.0 interface.")
-        caps = card.get("capabilities")
-        exts = caps.get("extensions") if isinstance(caps, dict) else None
-        if not isinstance(exts, list):
-            raise WireError("invalid_card", "Agent Card missing capabilities.extensions.")
-        for ext in exts:
-            if (
-                isinstance(ext, dict)
-                and ext.get("uri") == EXTENSION_URI
-                and ext.get("required") is True
-                and isinstance(ext.get("params"), dict)
-            ):
-                params = ext["params"]
-                if params.get("seller") == seller_id and isinstance(params.get("epoch"), str):
-                    return params["epoch"]
-        raise WireError("invalid_card", "Agent Card missing required caption-box extension or epoch.")
+        return _card_params(card, seller_id, self.broker_port)["epoch"]
+
+    async def _fetch(self, path: str) -> dict[str, Any]:
+        await self.open()
+        if self._session is None:  # pragma: no cover
+            raise WireError("peer_error", "Client session could not initialize.")
+        url = f"https://127.0.0.1:{self.broker_port}{path}"
+        try:
+            async with self._session.get(url, allow_redirects=False) as resp:
+                if resp.status != 200:
+                    raise WireError("peer_error", "Relay could not provide live Agent Cards.")
+                if _extract_live_tls_version(resp, self._ssl_ctx) != "TLSv1.3":
+                    raise WireError("tls_error", "Broker hop did not negotiate TLS 1.3.")
+                return await _read_card_json(resp)
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise WireError("peer_timeout", "Could not reach the Agent Card directory.") from exc
+
+    async def discover(self) -> list[dict[str, Any]]:
+        """Read the currently reachable, registered tiers and remember their seller epochs."""
+        self._discovered_epochs = {}
+        result = await self._fetch("/directory")
+        cards = result.get("cards")
+        if set(result) != {"cards"} or not isinstance(cards, dict) or not cards.keys() <= self._keys.keys():
+            raise WireError("invalid_card", "Unexpected seller directory response.")
+        rows: list[dict[str, Any]] = []
+        epochs = {}
+        for sid, card in cards.items():
+            params = _card_params(card, sid, self.broker_port)
+            epochs[sid] = params["epoch"]
+            for tier, skill in zip(params["tiers"], card["skills"], strict=True):
+                rows.append({
+                    "seller_id": sid,
+                    "seller_name": sid.title(),
+                    "company": params["company"],
+                    "service": params["service"],
+                    "deliverable_kind": params["deliverable_kind"],
+                    "label": skill["name"],
+                    "record_id": tier["offer_id"],
+                    "mode": tier["mode"],
+                    "credits": tier["credits"],
+                    "description": skill["description"],
+                    "card_path": f"/agents/{sid}{CARD_PATH}",
+                    "tags": skill["tags"],
+                })
+        self._discovered_epochs = epochs
+        return sorted(rows, key=lambda row: row["credits"])
 
     async def execute_order(
         self,
@@ -509,28 +655,22 @@ class MarketplaceClient:
         *,
         required_mode: str,
     ) -> dict[str, Any]:
-        await self.open()
-        if self._session is None:  # pragma: no cover
-            raise WireError("peer_error", "Client session could not initialize.")
         seller_id = str(selected_offer["seller_id"])
+        if seller_id not in self._keys:
+            raise WireError("invalid_card", "Seller is not provisioned for this buyer.")
+        if self._discovered_epochs is not None and seller_id not in self._discovered_epochs:
+            raise WireError("peer_error", "Seller unavailable in the latest search.")
         offer_id = str(selected_offer["record_id"])
-        credits = int(selected_offer["credits"])
+        credits = selected_offer["credits"]
         t0 = time.perf_counter()
 
-        # 1. Discover seller Agent Card through broker.
-        card_url = f"https://127.0.0.1:{self.broker_port}/agents/{seller_id}/.well-known/agent-card.json"
-        try:
-            async with self._session.get(card_url, allow_redirects=False) as resp:
-                if resp.status != 200:
-                    raise WireError("peer_error", "Failed to fetch seller Agent Card.")
-                hop1_card_tls = _extract_live_tls_version(resp, self._ssl_ctx)
-                if hop1_card_tls != "TLSv1.3":
-                    raise WireError("tls_error", "Broker hop did not negotiate TLS 1.3.")
-                card = strict_loads_json(await resp.read())
-        except (aiohttp.ClientError, TimeoutError) as exc:
-            raise WireError("peer_timeout", "Timed out contacting relay for Agent Card.") from exc
-
+        # 1. Recheck the live seller through the broker immediately before sealing.
+        card = await self._fetch(f"/agents/{seller_id}{CARD_PATH}")
         epoch = self._validate_agent_card(card, seller_id)
+        if self._discovered_epochs is not None and self._discovered_epochs.get(seller_id) != epoch:
+            raise WireError("epoch_mismatch", "Seller changed since discovery. Search again.")
+        if self._session is None:  # pragma: no cover
+            raise WireError("peer_error", "Client session closed.")
 
         # 2. Seal order envelope and send A2A SendMessage through broker.
         order_id = str(uuid4())
@@ -566,7 +706,7 @@ class MarketplaceClient:
                 a2a_url, data=req_bytes, headers=headers, allow_redirects=False
             ) as resp:
                 hop1_tls = _extract_live_tls_version(resp, self._ssl_ctx)
-                resp_bytes = await resp.read()
+                resp_bytes = await _read_bounded_body(resp)
                 if hop1_tls != "TLSv1.3":
                     raise WireError("tls_error", "Hop-1 TLS 1.3 verification failed.")
                 if resp.status != 200:
@@ -618,7 +758,7 @@ class MarketplaceClient:
             or receipt["credits"] != credits
             or receipt["mode"] != required_mode
             or receipt["revision"] != 1
-            or receipt["format"] != "webvtt"
+            or receipt["format"] != SELLER_REGISTRY[seller_id].deliverable_kind
         ):
             raise WireError("invalid_receipt", "Seller receipt terms do not match the ordered terms.")
 
@@ -656,34 +796,52 @@ class MarketplaceClient:
         }
 
 
+def run_tls_roles(paths: RunPaths) -> tuple[str, ...]:
+    """Read the provisioned peer list without opening any application key bundle."""
+    manifest = crypto_dir(paths) / "crypto_manifest.json"
+    try:
+        with manifest.open("rb") as stream:
+            roles = strict_loads_json(stream.read(MAX_WIRE_BYTES + 1)).get("roles")
+    except FileNotFoundError:
+        return TLS_LEAF_ROLES
+    except (OSError, ValueError, RecursionError) as exc:
+        raise WireError("invalid_keys", "Invalid crypto manifest.") from exc
+    if roles != list(TLS_LEAF_ROLES):
+        raise WireError("invalid_keys", "Invalid peer list in crypto manifest.")
+    return tuple(roles)
+
+
 async def run_peer_server(
     paths: RunPaths,
     role: str,
     *,
     port: int,
     broker_port: int | None = None,
-    mint_port: int | None = None,
-    pine_port: int | None = None,
+    seller_ports: Mapping[str, int] | None = None,
     parent_pid: int | None = None,
 ) -> None:
     ssl_ctx = build_server_ssl_context(paths, role)
     if role == "broker":
+        overrides = seller_ports or {}
+        roles = run_tls_roles(paths)
         app = create_broker_app(
             paths,
             seller_ports={
-                "mint": mint_port or (port + 1),
-                "pine": pine_port or (port + 2),
+                sid: overrides.get(sid, port + offset)
+                for sid, offset in SELLER_OFFSETS.items() if sid in roles
             },
         )
     else:
-        # Sellers sit at broker+1 (mint) and broker+2 (pine); derive the broker from the role.
-        offset = {"mint": 1, "pine": 2}.get(role, 1)
-        app = create_seller_app(paths, role, broker_port=broker_port or (port - offset))
+        app = create_seller_app(paths, role, broker_port=broker_port or (port - SELLER_OFFSETS[role]))
 
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", port, ssl_context=ssl_ctx)
-    await site.start()
+    try:
+        await site.start()
+    except BaseException:
+        await runner.cleanup()
+        raise
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -734,7 +892,7 @@ def minimal_peer_env(paths: RunPaths) -> dict[str, str]:
 
 
 class PeerCluster:
-    """Manages the 3 persistent loopback peer subprocesses (mint, pine, broker)."""
+    """Manages the broker and all sellers provisioned for this run."""
 
     def __init__(
         self,
@@ -745,8 +903,11 @@ class PeerCluster:
     ) -> None:
         self.paths = paths
         self.broker_port = int(base_port)
-        self.mint_port = self.broker_port + 1
-        self.pine_port = self.broker_port + 2
+        roles = run_tls_roles(paths)
+        self._ports = {
+            "broker": self.broker_port,
+            **{sid: self.broker_port + offset for sid, offset in SELLER_OFFSETS.items() if sid in roles},
+        }
         self.repo_root = repo_root or Path(__file__).resolve().parent.parent
         self._procs: dict[str, subprocess.Popen[bytes]] = {}
 
@@ -772,8 +933,10 @@ class PeerCluster:
                 try:
                     async with sess.get(url, allow_redirects=False) as resp:
                         if resp.status == 200:
-                            health = await resp.json()
-                            break
+                            result = strict_loads_json(await _read_bounded_body(resp))
+                            if role == "broker" or result.get("published") or result.get("pid") != expected_pid:
+                                health = result
+                                break
                 except (aiohttp.ClientError, TimeoutError, OSError):
                     pass
                 await asyncio.sleep(0.08)
@@ -799,69 +962,14 @@ class PeerCluster:
         if self._procs:
             return self.ports_info()
         peer_env = minimal_peer_env(self.paths)
-        specs = [
-            (
-                "mint",
-                self.mint_port,
-                [
-                    sys.executable,
-                    "-m",
-                    "market",
-                    "--run",
-                    self.paths.run,
-                    "peer",
-                    "mint",
-                    "--port",
-                    str(self.mint_port),
-                    "--broker-port",
-                    str(self.broker_port),
-                    "--parent-pid",
-                    str(os.getpid()),
-                ],
-            ),
-            (
-                "pine",
-                self.pine_port,
-                [
-                    sys.executable,
-                    "-m",
-                    "market",
-                    "--run",
-                    self.paths.run,
-                    "peer",
-                    "pine",
-                    "--port",
-                    str(self.pine_port),
-                    "--broker-port",
-                    str(self.broker_port),
-                    "--parent-pid",
-                    str(os.getpid()),
-                ],
-            ),
-            (
-                "broker",
-                self.broker_port,
-                [
-                    sys.executable,
-                    "-m",
-                    "market",
-                    "--run",
-                    self.paths.run,
-                    "peer",
-                    "broker",
-                    "--port",
-                    str(self.broker_port),
-                    "--mint-port",
-                    str(self.mint_port),
-                    "--pine-port",
-                    str(self.pine_port),
-                    "--parent-pid",
-                    str(os.getpid()),
-                ],
-            ),
-        ]
         try:
-            for role, port, argv in specs:
+            # Spawn together; each seller reports ready only after successful publication.
+            for role, port in self._ports.items():
+                argv = [
+                    sys.executable, "-m", "market", "--run", self.paths.run,
+                    "peer", role, "--port", str(port), "--broker-port", str(self.broker_port),
+                    "--parent-pid", str(os.getpid()),
+                ]
                 proc = subprocess.Popen(  # nosec B603
                     argv,
                     cwd=str(self.repo_root),
@@ -871,17 +979,16 @@ class PeerCluster:
                     stderr=subprocess.DEVNULL,
                 )
                 self._procs[role] = proc
-                await self._wait_healthy(role, port, timeout_s=timeout_s, expected_pid=proc.pid)
-        except Exception:
+            for role, port in self._ports.items():
+                await self._wait_healthy(role, port, timeout_s=timeout_s, expected_pid=self._procs[role].pid)
+        except BaseException:
             await self.stop()
             raise
         return self.ports_info()
 
     def ports_info(self) -> dict[str, Any]:
         return {
-            "broker_port": self.broker_port,
-            "mint_port": self.mint_port,
-            "pine_port": self.pine_port,
+            **{f"{role}_port": port for role, port in self._ports.items()},
             "pids": {role: proc.pid for role, proc in self._procs.items()},
         }
 
@@ -895,7 +1002,7 @@ class PeerCluster:
         )
 
     async def stop(self) -> None:
-        for role in ("broker", "pine", "mint"):
+        for role in self._ports:
             proc = self._procs.pop(role, None)
             if proc is None:
                 continue
@@ -908,7 +1015,7 @@ class PeerCluster:
                     await asyncio.to_thread(proc.wait, 2.0)
 
 
-ALLOWED_WORKER_OPS = frozenset({"ping", "ask", "buy", "feedback", "ask_build", "shutdown"})
+ALLOWED_WORKER_OPS = frozenset({"ping", "ask", "buy", "search", "purchase", "feedback", "ask_build", "shutdown"})
 # Ops that unlink ready.json before writing to Cognee (memory.record_feedback).
 MUTATING_WORKER_OPS = frozenset({"feedback"})
 
@@ -943,6 +1050,10 @@ async def run_buyer_worker_loop(
                     break
                 elif op == "ask":
                     out = {"ok": True, "payload": await service.ask()}
+                elif op == "search":
+                    out = {"ok": True, "payload": await service.search(msg["query"])}
+                elif op == "purchase":
+                    out = {"ok": True, "payload": await service.purchase(msg["query"], msg["offer_id"])}
                 elif op == "buy":
                     out = {"ok": True, "payload": await service.buy()}
                 elif op == "feedback":
@@ -1182,8 +1293,12 @@ class BuyerWorkerController:
     async def call(self, op: str, **kwargs: Any) -> dict[str, Any]:
         if op not in ALLOWED_WORKER_OPS or op == "shutdown":
             raise WireError("bad_request", "Operation is not allowlisted.")
-        if op in ("ask", "buy", "feedback", "ask_build") and self.cutoff:
+        if op != "ping" and self.cutoff:
             raise WireError("memory_disconnected", "Memory disconnected")
+        # Another tab might have reconnected memory since the refusal test
+        # was shown. Never turn that test into a real purchase.
+        if op == "buy" and kwargs.get("test_cutoff"):
+            raise WireError("bad_request", "Memory has been restored. Search again before ordering.")
         if self._lock.locked():
             raise WireError("memory_busy", "Another buyer operation is already in progress.")
         async with self._lock:

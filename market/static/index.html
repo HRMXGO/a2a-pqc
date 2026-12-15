@@ -3,131 +3,214 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Caption Desk · Private Workshop Marketplace</title>
+  <title>Caption Desk · Workshop caption marketplace</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <h1>Caption Desk</h1>
-      <p class="subtitle">Private workshop caption marketplace backed by live Cognee memory</p>
-    </div>
-    <div class="meta-pills" aria-label="Runtime status">
-      <span class="pill" id="pill-run">Run: —</span>
-      <span class="pill" id="pill-pid">Buyer process: —</span>
-      <span class="pill pill-ok" id="pill-memory">Memory: Connected</span>
+  <header class="masthead">
+    <div class="wrap bar">
+      <div class="brand">
+        <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+          <path fill="currentColor" d="M2 9a7 7 0 0 1 7-7h18a7 7 0 0 1 7 7v14a7 7 0 0 1-7 7H16l-8 5v-5a7 7 0 0 1-6-7z"/>
+          <path fill="none" stroke="white" stroke-width="2.8" stroke-linecap="round" d="M9 13h4m5 0h9M9 20h10m5 0h3"/>
+        </svg>
+        Caption Desk
+      </div>
+      <div class="security">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/>
+        </svg>
+        Orders encrypted end to end
+      </div>
+      <span id="memory-status">Checking memory…</span>
     </div>
   </header>
 
-  <section class="control-bar" aria-label="Demo controls">
-    <button type="button" class="btn btn-control" id="btn-restart">Restart buyer</button>
-    <button type="button" class="btn btn-control btn-warn" id="btn-cutoff">Cut Cognee</button>
-    <button type="button" class="btn btn-control btn-accent" id="btn-build">Ask about our build</button>
-  </section>
+  <main class="wrap">
+    <div class="intro">
+      <div>
+        <p class="role">You are the buyer. Harbor is your AI buying agent.</p>
+        <h1>Buy captions for your workshop recording.</h1>
+        <p>You’ll get a WebVTT subtitle file with timed captions, with or without speaker names.</p>
+      </div>
 
-  <div class="status-banner" id="status-banner" role="status" aria-live="polite">
-    Checking memory for caption offers and workshop rules…
-  </div>
-
-  <section class="build-panel hidden" id="build-panel" aria-label="Build decision memory">
-    <div class="panel-head">
-      <h2>Our build decision</h2>
-      <span class="badge-chip" id="build-checkpoint-id">Checkpoint: —</span>
+      <svg class="harbor" viewBox="0 0 280 132" fill="none" aria-hidden="true">
+        <circle fill="#e4edff" cx="166" cy="72" r="60"/>
+        <circle fill="#ffcf6b" cx="102" cy="48" r="18"/>
+        <path fill="#d2e3ff" d="M13 102c26-3 41-16 57-17 17-1 36 12 53 8 23-5 37-30 62-23 23 7 29 26 80 32z"/>
+        <g stroke="#91b4ed" stroke-width="1.7" stroke-linecap="round">
+          <path d="M9 103h258M21 111h26m9 0h37m124 1h30m-147 6h66m-123 3h26m113 0h21M160 127h18"/>
+          <path d="M70 66h45m-55 0h4m144-15h42m-52 0h4"/>
+        </g>
+        <g stroke="#223f76" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M44 47q6-1 10 6 2-6 9-7m7-17q6 0 9 5 2-4 7-5m137 38q5-1 8 4 2-4 6-4"/>
+          <path fill="#456fbd" d="m98 106 11-11 18-2 8-9 28-4 21 9 21 2 24 15z"/>
+          <path fill="white" d="m145 90 6-49h20l6 49z"/>
+          <path fill="#3168dc" stroke="none" d="m148 64 24-13 1.6 13-27.2 14z"/>
+          <path d="m145 90 6-49h20l6 49"/>
+          <path fill="#2e5dc0" d="M147 40h28v5h-28z"/>
+          <path fill="#fff" d="M152 26h18v14h-18z"/>
+          <path fill="#ffcd62" d="M157 27h8v13h-8z"/>
+          <path fill="#3266d5" d="m149 26 12-9 12 9z"/>
+          <path d="M161 17v-6m0 40v3m0 17v3m-11-34h-4v-6h4m22 6h4v-6h-4"/>
+          <path fill="#223f76" d="M158 91v-7a3 3 0 0 1 6 0v7z"/>
+          <path fill="white" d="M177 91V79l10-8 11 8v13z"/>
+          <path d="m174 81 13-11 14 11m-13 2v3"/>
+          <path fill="#274e92" d="m118 106 8-8 15-1 9-7 24-1 12 8 15-1 15 10z"/>
+          <path fill="white" d="M48 92h17V69z"/>
+          <path fill="#4676cd" d="M70 92V78l10 14z"/>
+          <path fill="#2c58a8" d="M44 97h40l-7 6H51z"/>
+          <path d="M90 106h149"/>
+        </g>
+      </svg>
     </div>
-    <p class="build-question" id="build-question"></p>
-    <p class="build-answer" id="build-answer"></p>
-    <p class="muted" id="build-meta"></p>
-  </section>
 
-  <main class="columns">
-    <!-- Column 1: Marketplace -->
-    <section class="card" aria-labelledby="h-market">
-      <div class="panel-head">
-        <h2 id="h-market">Marketplace</h2>
-        <span class="badge-chip" id="job-rule-chip">Checking rules…</span>
-      </div>
+    <noscript>Enable JavaScript to search the marketplace.</noscript>
+    <div class="workspace">
+      <section class="shop" aria-label="Workshop caption marketplace">
+        <form id="search-form" role="search">
+          <label class="search-field">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
+            </svg>
+            <input id="query" type="search" aria-label="Search the marketplace" maxlength="120"
+                   value="captions for a workshop" placeholder="Search for workshop captions" required>
+          </label>
+          <button type="submit" id="btn-search" class="primary" disabled>Search</button>
+        </form>
 
-      <div class="job-box">
-        <div class="job-title" id="job-title">Harbor Workshop Captions</div>
-        <div class="job-details" id="job-details">Two timed cues · WebVTT captions</div>
-      </div>
-
-      <div class="seller-list" id="seller-list" aria-label="Caption sellers">
-        <p class="muted">Waiting for Cognee offers…</p>
-      </div>
-
-      <div class="primary-actions">
-        <button type="button" class="btn btn-primary" id="btn-buy" disabled>Buy captions</button>
-        <button type="button" class="btn btn-secondary hidden" id="btn-download">Download WebVTT</button>
-      </div>
-
-      <form class="correction-box" id="feedback-form">
-        <h3>Update workshop rule</h3>
-        <p class="muted">Tell the buyer to remember that speaker names are needed for future orders.</p>
-        <div class="form-row">
-          <label for="cap-input">Budget cap (credits)</label>
-          <input id="cap-input" name="cap" type="number" min="1" max="5" value="5" required>
+        <div id="outcome" role="status" aria-atomic="true">
+          <h2 id="task-title" tabindex="-1">Checking Harbor’s connection…</h2>
+          <p id="explanation"></p>
         </div>
-        <button type="submit" class="btn btn-secondary" id="btn-feedback">Require speaker names</button>
-      </form>
-    </section>
-
-    <!-- Column 2: Decision timeline & protection badges -->
-    <section class="card" aria-labelledby="h-timeline">
-      <div class="panel-head">
-        <h2 id="h-timeline">Decision timeline</h2>
-        <span class="muted" id="timeline-elapsed">—</span>
-      </div>
-
-      <ol class="timeline" id="timeline-list">
-        <li class="muted">Waiting for live recall…</li>
-      </ol>
-
-      <div class="badges-box hidden" id="order-badges" aria-label="Order encryption badges">
-        <h3>Order protection</h3>
-        <div class="badge-card">
-          <div class="badge-title">Connection</div>
-          <div class="badge-value" id="badge-tls">—</div>
-          <div class="badge-sub" id="badge-tls-sub">Verified TLS 1.3 on both hops</div>
+        <div class="responses" id="responses" hidden>
+          <button type="button" id="btn-retry" class="secondary" hidden>Check again</button>
+          <button type="button" id="btn-test" class="primary" hidden>Ask Harbor to buy captions</button>
+          <button type="button" id="btn-restore" class="secondary" hidden>Reconnect memory</button>
         </div>
-        <div class="badge-card">
-          <div class="badge-title">Sealed message</div>
-          <div class="badge-value mono" id="badge-sealed">—</div>
-          <div class="badge-sub" id="badge-sealed-sub">Encrypted end to end; relay cannot read the order</div>
+        <div id="catalog" role="radiogroup" aria-label="Available caption tiers" hidden></div>
+
+        <section class="card captions" aria-labelledby="caption-title" id="captions" hidden>
+          <div class="caption-head">
+            <h2 id="caption-title">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="16" rx="3"/>
+                <path d="M6 11h2m4 0h6M6 15h6m4 0h2"/>
+              </svg>
+              <span id="caption-heading">Sample captions</span>
+            </h2>
+            <button type="button" id="btn-download" class="link" hidden>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+              </svg>
+              Download .vtt
+            </button>
+          </div>
+          <p id="caption-info">A WebVTT file pairs each line with its start and end time.</p>
+          <ul id="sample" aria-label="Example subtitles">
+            <li><time datetime="PT0S">00:00 – 00:02</time> Doors open.</li>
+            <li><time datetime="PT2S">00:02 – 00:04</time> Welcome.</li>
+          </ul>
+          <ul id="cues" aria-label="Delivered captions" hidden></ul>
+          <div id="receipt" hidden>
+            <h3>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM8 11l3 3 5-6"/>
+              </svg>
+              Order sealed end to end
+            </h3>
+            <p id="protection"></p>
+          </div>
+        </section>
+      </section>
+
+      <aside class="side" aria-label="Your order and preferences">
+        <section id="choice" class="card" aria-live="polite" aria-atomic="true" hidden>
+          <h2 id="choice-title">Your choice</h2>
+          <p id="choice-info"></p>
+          <button type="button" class="primary" id="btn-buy" disabled>Buy selected tier</button>
+        </section>
+
+        <section class="card memory" aria-labelledby="memory-heading">
+          <h2>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 20V5a3 3 0 0 1 3-3h11v16H8a2 2 0 1 0 0 4h11v-4M10 2v9l2.5-2 2.5 2V2"/>
+            </svg>
+            <span id="memory-heading">Harbor’s purchase rules</span>
+          </h2>
+          <p id="rule">Checking memory access…</p>
+          <div id="rules" hidden>
+            <dl>
+              <div><dt>Caption style</dt><dd id="style"></dd></div>
+              <div><dt>Budget per order</dt><dd id="budget"></dd></div>
+            </dl>
+          </div>
+          <p id="source" hidden></p>
+          <button type="button" class="secondary" id="btn-change" hidden>Change my preferences</button>
+          <form id="feedback-form" hidden>
+            <label class="require-names"><input type="checkbox" id="names" checked required> Speaker names required</label>
+            <label for="cap-input">Budget in credits</label>
+            <input id="cap-input" name="cap" type="number" min="1" max="5" value="5" aria-describedby="cap-hint" required>
+            <p id="cap-hint" role="status"></p>
+            <button type="submit" class="primary" id="btn-feedback">Save to Harbor’s memory</button>
+            <button type="button" id="btn-cancel" class="link">Cancel</button>
+          </form>
+        </section>
+
+        <section class="card testing" id="testing" hidden>
+          <h2>Test Harbor’s memory</h2>
+          <p id="test-hint">Restart Harbor to check what it remembers, or disconnect memory to test a purchase.</p>
+          <div class="test-actions">
+            <button type="button" class="secondary" id="btn-restart">Restart Harbor</button>
+            <button type="button" class="secondary" id="btn-cutoff">Cut memory</button>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <details class="proof card">
+      <summary>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/>
+        </svg>
+        Technical proof <span>Order security, timings and memory</span>
+      </summary>
+      <div class="proof-content">
+        <div>
+          <h3>Buyer process</h3>
+          <p id="runtime">Waiting for the server.</p>
+          <p id="process-change" hidden></p>
+          <p id="problem" hidden></p>
+          <h3>Decision timings</h3>
+          <p id="elapsed">No decision yet.</p>
+          <ol id="timeline"></ol>
+          <h3>Order security</h3>
+          <p id="no-order">No order to verify.</p>
+          <div id="order-proof" hidden>
+            <h4>Connection</h4>
+            <p id="tls"></p>
+            <p id="probe"></p>
+            <h4>Sealed message</h4>
+            <p id="sealed"></p>
+            <p id="ciphertext"></p>
+          </div>
         </div>
+        <div>
+          <h3>Cognee evidence</h3>
+          <p id="no-evidence">No records to display.</p>
+          <ul id="sources"></ul>
+          <ul id="excerpts"></ul>
+          <h4>Graph links</h4>
+          <div id="graph">No links to display.</div>
+        </div>
+        <section class="build">
+          <h3>Build decision</h3>
+          <button type="button" class="secondary" id="btn-build" disabled>Ask about our build</button>
+          <div id="build-answer" role="status" aria-atomic="true"></div>
+        </section>
       </div>
-
-      <div class="preview-box hidden" id="vtt-preview-box" aria-label="Delivered caption preview">
-        <h3>Delivered captions</h3>
-        <div class="cue-list" id="cue-list"></div>
-      </div>
-    </section>
-
-    <!-- Column 3: Memory (Cognee evidence & graph links) -->
-    <section class="card" aria-labelledby="h-memory">
-      <div class="panel-head">
-        <h2 id="h-memory">Memory</h2>
-        <span class="badge-chip" id="graph-status-chip">Live Cognee</span>
-      </div>
-
-      <div class="memory-section">
-        <h3>Sources</h3>
-        <ul class="source-list" id="source-list"></ul>
-      </div>
-
-      <div class="memory-section">
-        <h3>Returned excerpts</h3>
-        <div class="excerpt-list" id="excerpt-list"></div>
-      </div>
-
-      <div class="memory-section">
-        <h3>Graph links</h3>
-        <div class="graph-links" id="graph-links"></div>
-        <div class="graph-detail hidden" id="graph-detail" role="region" aria-live="polite"></div>
-      </div>
-    </section>
+    </details>
   </main>
-
-  <script src="/static/app.js" defer></script>
 </body>
 </html>

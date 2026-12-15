@@ -1,538 +1,553 @@
 "use strict";
 
 (() => {
-  const el = {
-    pillRun: document.getElementById("pill-run"),
-    pillPid: document.getElementById("pill-pid"),
-    pillMemory: document.getElementById("pill-memory"),
-    statusBanner: document.getElementById("status-banner"),
-    btnRestart: document.getElementById("btn-restart"),
-    btnCutoff: document.getElementById("btn-cutoff"),
-    btnBuild: document.getElementById("btn-build"),
-    btnBuy: document.getElementById("btn-buy"),
-    btnDownload: document.getElementById("btn-download"),
-    btnFeedback: document.getElementById("btn-feedback"),
-    feedbackForm: document.getElementById("feedback-form"),
-    capInput: document.getElementById("cap-input"),
-    jobRuleChip: document.getElementById("job-rule-chip"),
-    jobTitle: document.getElementById("job-title"),
-    jobDetails: document.getElementById("job-details"),
-    sellerList: document.getElementById("seller-list"),
-    timelineList: document.getElementById("timeline-list"),
-    timelineElapsed: document.getElementById("timeline-elapsed"),
-    orderBadges: document.getElementById("order-badges"),
-    badgeTls: document.getElementById("badge-tls"),
-    badgeTlsSub: document.getElementById("badge-tls-sub"),
-    badgeSealed: document.getElementById("badge-sealed"),
-    badgeSealedSub: document.getElementById("badge-sealed-sub"),
-    vttPreviewBox: document.getElementById("vtt-preview-box"),
-    cueList: document.getElementById("cue-list"),
-    graphStatusChip: document.getElementById("graph-status-chip"),
-    sourceList: document.getElementById("source-list"),
-    excerptList: document.getElementById("excerpt-list"),
-    graphLinks: document.getElementById("graph-links"),
-    graphDetail: document.getElementById("graph-detail"),
-    buildPanel: document.getElementById("build-panel"),
-    buildCheckpointId: document.getElementById("build-checkpoint-id"),
-    buildQuestion: document.getElementById("build-question"),
-    buildAnswer: document.getElementById("build-answer"),
-    buildMeta: document.getElementById("build-meta"),
-  };
-
-  let memoryConnected = true;
-  let lastVtt = null;
-  let lastOrderFilename = "harbor-captions.vtt";
+  const byId = (id) => document.getElementById(id);
+  const query = byId("query");
+  const budget = byId("cap-input");
+  const build = byId("btn-build");
+  const catalog = byId("catalog");
+  const credits = (amount) => `${amount} credit${amount === 1 ? "" : "s"}`;
+  let connected = null;
   let busy = false;
+  let selected = null;
+  let searched = "";
+  let lastOrder = null;
+  let canChange = false;
+  let namedPrice = null;
 
-  function setBusy(state, message) {
-    busy = state;
-    el.btnRestart.disabled = state;
-    el.btnCutoff.disabled = state;
-    el.btnBuild.disabled = state;
-    el.btnFeedback.disabled = state;
-    el.btnBuy.disabled = state;
-    if (message) {
-      setStatus(message, "info");
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    return node;
+  }
+
+  function showText(id, text) {
+    const node = byId(id);
+    node.hidden = !text;
+    node.textContent = text || "";
+  }
+
+  function memoryStatus(text, state = "") {
+    byId("memory-status").textContent = text;
+    byId("memory-status").dataset.state = state;
+  }
+
+  function outcome(title, description) {
+    showText("task-title", title);
+    showText("explanation", description);
+  }
+
+  function clearOffers() {
+    catalog.replaceChildren();
+    catalog.hidden = true;
+    byId("choice").hidden = true;
+    selected = null;
+    searched = "";
+    namedPrice = null;
+  }
+
+  function choose(tier) {
+    selected = tier;
+    byId("choice").hidden = !byId("feedback-form").hidden;
+    showText("choice-title", tier.selected ? "Harbor’s pick" : "Your selection");
+    showText("choice-info", `${tier.company} · ${tier.label}`);
+    byId("btn-buy").textContent = `Buy from ${tier.seller_name} for ${credits(tier.credits)}`;
+  }
+
+  function disclosure(title, panel) {
+    const button = element("button", title);
+    button.type = "button";
+    button.setAttribute("aria-controls", panel.id);
+    button.setAttribute("aria-expanded", "false");
+    panel.hidden = true;
+    button.addEventListener("click", () => {
+      panel.hidden = !panel.hidden;
+      button.setAttribute("aria-expanded", String(!panel.hidden));
+    });
+    return button;
+  }
+
+  function tierRow(tier) {
+    const row = element("div", "");
+    row.className = "tier";
+    const label = document.createElement("label");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "tier";
+    radio.value = tier.record_id;
+    radio.checked = Boolean(tier.selected);
+    radio.disabled = !tier.eligible;
+    radio.setAttribute("aria-label", `${tier.company}, ${tier.label}, ${credits(tier.credits)}`);
+    radio.addEventListener("change", () => choose(tier));
+    label.append(radio, element("span", tier.label), element("strong", credits(tier.credits)));
+    row.append(label);
+    if (!tier.breakdown) {
+      row.classList.add("unscored");
+      row.append(element("span", "Not scored"));
+      return row;
     }
-  }
 
-  function setStatus(message, kind) {
-    el.statusBanner.textContent = message;
-    el.statusBanner.classList.remove("is-ok", "is-error");
-    if (kind === "ok") {
-      el.statusBanner.classList.add("is-ok");
-    } else if (kind === "error") {
-      el.statusBanner.classList.add("is-error");
+    const points = tier.breakdown;
+    const detail = element("p", `Style ${points.style}/40 · Within budget ${points.budget}/40 · Price ${points.price}/20. The lowest price earns 20 points. Each extra credit costs 2 points.`);
+    detail.id = `score-${tier.record_id}`;
+    const toggle = disclosure(`${tier.score}% match`, detail);
+    toggle.setAttribute("aria-label", `${tier.score}% match · Score breakdown for ${tier.company}, ${tier.label}`);
+    row.append(toggle);
+    if (!tier.eligible) {
+      row.classList.add("rejected");
+      const reason = element("p", `Rejected · ${tier.status_label}`);
+      reason.className = "reason";
+      row.append(reason);
     }
+    row.append(detail);
+    return row;
   }
 
-  function updateMemoryPill(connected) {
-    memoryConnected = connected;
-    if (connected) {
-      el.pillMemory.textContent = "Memory: Connected";
-      el.pillMemory.className = "pill pill-ok";
-      el.btnCutoff.textContent = "Cut Cognee";
-    } else {
-      el.pillMemory.textContent = "Memory: Disconnected";
-      el.pillMemory.className = "pill pill-err";
-      el.btnCutoff.textContent = "Restore Cognee";
+  function companyCard(tiers) {
+    const first = tiers[0];
+    const card = document.createElement("section");
+    card.className = "company card";
+    const header = document.createElement("div");
+    header.className = "company-head";
+    const initial = element("span", first.company.slice(0, 1));
+    initial.dataset.tone = String(first.company.codePointAt(0) % 4);
+    initial.setAttribute("aria-hidden", "true");
+    const profile = document.createElement("div");
+    profile.className = "agent-card";
+    profile.id = `agent-${first.seller_id}`;
+    const toggle = disclosure("Agent Card", profile);
+    toggle.className = "link";
+    toggle.setAttribute("aria-label", `Agent Card for ${first.company}`);
+    header.append(initial, element("h3", first.company), toggle);
+    profile.append(element("strong", `${first.service} · ${first.deliverable_kind} · A2A Agent Card`));
+    for (const tier of tiers) {
+      profile.append(element("p", `${tier.record_id} · ${tier.description} (${tier.tags.join(", ")})`));
     }
+    profile.append(
+      element("p", "Harbor checks this card through the broker before it sends a sealed order."),
+      element("code", first.card_path),
+      element("p", "HTTPS JSON-RPC · TLS 1.3 · Required caption-box extension")
+    );
+    card.append(header, profile, ...tiers.map(tierRow));
+    return card;
   }
 
-  function clearOrderOutput() {
-    lastVtt = null;
-    el.orderBadges.classList.add("hidden");
-    el.vttPreviewBox.classList.add("hidden");
-    el.btnDownload.classList.add("hidden");
-    el.cueList.replaceChildren();
-  }
-
-  function clearEvidenceAndDecision(message) {
-    clearOrderOutput();
-    el.sellerList.replaceChildren();
-    const emptySellers = document.createElement("p");
-    emptySellers.className = "muted";
-    emptySellers.textContent = message;
-    el.sellerList.appendChild(emptySellers);
-
-    el.timelineList.replaceChildren();
-    const li = document.createElement("li");
-    li.className = "timeline-item is-refused";
-    li.textContent = message;
-    el.timelineList.appendChild(li);
-
-    el.sourceList.replaceChildren();
-    el.excerptList.replaceChildren();
-    el.graphLinks.replaceChildren();
-    el.graphDetail.classList.add("hidden");
-    el.jobRuleChip.textContent = "Memory required";
-    el.timelineElapsed.textContent = "—";
-  }
-
-  function syncMemoryFromError(data) {
-    if (data && data.reason_code === "memory_disconnected") {
-      updateMemoryPill(false);
+  function showCatalog(offers) {
+    // Preserve the server ranking. Each company appears at its highest scoring tier.
+    const companies = new Map();
+    for (const tier of offers) {
+      if (!companies.has(tier.seller_id)) companies.set(tier.seller_id, []);
+      companies.get(tier.seller_id).push(tier);
     }
+    catalog.replaceChildren(...Array.from(companies.values(), companyCard));
+    catalog.hidden = false;
+    return companies.size;
   }
 
-  async function loadState() {
-    try {
-      const resp = await fetch("/api/state", {
-        method: "GET",
-        credentials: "same-origin",
-        redirect: "error",
-        cache: "no-store",
-      });
-      const data = await resp.json();
-      if (resp.ok && typeof data.memory_connected === "boolean") {
-        if (data.run) {
-          el.pillRun.textContent = `Run: ${data.run}`;
-        }
-        if (data.pid != null) {
-          el.pillPid.textContent = `Buyer process: PID ${data.pid}`;
-        }
-        updateMemoryPill(data.memory_connected);
-      }
-    } catch (_err) {
-      // Fall through: the first recall reports memory_disconnected and syncs the pill.
+  function rules(rule, source, original = false) {
+    showText("memory-heading", original ? "Harbor’s purchase rules" : "What Harbor remembers");
+    byId("rule").hidden = true;
+    byId("rules").hidden = false;
+    showText("style", rule.mode === "speakers" ? "Speaker names required" : "Basic captions");
+    showText("budget", `Up to ${credits(rule.cap)}`);
+    showText("source", source);
+  }
+
+  function recall(data) {
+    const decision = data.decision;
+    const brief = decision.rules.find((record) => record.kind === "brief");
+    const correction = decision.rules.find((record) => record.kind === "feedback");
+    const rule = decision.effective_rule;
+    canChange = !correction;
+    budget.max = budget.value = String(brief.cap);
+    const prices = decision.offers.filter((tier) => tier.mode === "speakers").map((tier) => tier.credits);
+    namedPrice = prices.length ? Math.min(...prices) : null;
+    let source = "From your workshop brief (B1) in Cognee. You can change the style and budget once.";
+    if (correction) {
+      source = rule.cap === brief.cap
+        ? "Your correction (F1) added speaker names and kept the budget from the original brief (B1)."
+        : `Your correction (F1) added names and lowered the ${brief.cap}-credit limit in your brief (B1).`;
     }
-    if (!memoryConnected) {
-      clearEvidenceAndDecision("Memory disconnected");
-      setStatus("Memory is disconnected. Use Restore Cognee to reconnect.", "error");
-      el.btnBuy.disabled = false;
+    rules(rule, source);
+    byId("btn-change").hidden = !canChange;
+    byId("testing").hidden = false;
+    memoryStatus("Memory connected", "ready");
+    showProof(data);
+  }
+
+  function showOrder(order, example = false) {
+    byId("captions").hidden = !order && !example;
+    byId("receipt").hidden = !order;
+    showText("caption-heading", order ? "Delivered captions" : "Sample captions");
+    lastOrder = order;
+    const cues = byId("cues");
+    cues.replaceChildren();
+    cues.hidden = !order;
+    byId("btn-download").hidden = !order;
+    byId("sample").hidden = !example;
+    byId("order-proof").hidden = !order;
+    byId("no-order").hidden = Boolean(order);
+
+    if (!order) {
+      showText("caption-info", "A WebVTT file pairs each line with its start and end time.");
       return;
     }
-    await runAsk();
+    showText("protection", `Only Harbor and ${order.seller_name} can read the order and receipt. The broker forwards them without the keys.`);
+    showText("caption-info", `Delivered by ${order.seller_name} · ${credits(order.credits)}`);
+    for (const cue of order.cue_previews) {
+      const row = document.createElement("li");
+      const timing = element("time", cue.timing.split(" --> ").map((stamp) => stamp.slice(3, 8)).join(" – "));
+      timing.dateTime = cue.timing.split(" ")[0];
+      timing.title = cue.timing;
+      const line = document.createElement("span");
+      const colon = cue.text.indexOf(":");
+      if (order.mode === "speakers" && colon !== -1) {
+        line.append(element("strong", cue.text.slice(0, colon + 1)), cue.text.slice(colon + 1));
+      } else {
+        line.textContent = cue.text;
+      }
+      row.append(timing, line);
+      cues.append(row);
+    }
+
+    const { connection, sealed_message: sealed } = order.badges;
+    showText("tls", `Buyer to broker ${connection.hop1_tls} · Broker to seller ${connection.hop2_tls}`);
+    showText("probe", `A separate handshake probe with the same settings reported groups ${connection.hop1_group} / ${connection.hop2_group}.`);
+    showText("sealed", `AES-256-GCM seals the order and receipt end to end. The broker has no message keys. Relay time ${sealed.relay_elapsed_ms} ms.`);
+    showText("ciphertext", `Ciphertext prefix ${sealed.order_prefix_b64} · Order ${sealed.order_ciphertext_bytes} bytes · Receipt ${sealed.receipt_ciphertext_bytes} bytes`);
   }
 
-  async function apiPost(path, payload) {
-    const resp = await fetch(path, {
+  function showProof(data) {
+    const evidence = data?.evidence;
+    byId("no-evidence").hidden = Boolean(evidence);
+    const timing = data?.timing_ms;
+    showText("elapsed", timing
+      ? `Recall ${timing.recall_ms} ms · Decision including recall ${timing.total_ms} ms`
+      : "No decision to show.");
+    byId("timeline").replaceChildren(...(data?.timeline || []).map((item) => {
+      const row = element("li", `${item.step} · ${item.elapsed_ms} ms`);
+      row.append(element("p", item.detail));
+      return row;
+    }));
+    byId("sources").replaceChildren(...(evidence?.sources || []).map((item) =>
+      element("li", `${item.label} · ${item.dataset_name}`)));
+    byId("excerpts").replaceChildren(...(evidence?.excerpts || []).map((item) => {
+      const row = element("li", `${item.source_label} · ${item.record_id}`);
+      row.append(element("p", item.text));
+      return row;
+    }));
+    const graph = byId("graph");
+    graph.replaceChildren();
+    if (!evidence?.graph_links?.length) {
+      graph.textContent = evidence ? "No graph links returned for this lookup." : "No links to display.";
+      return;
+    }
+    for (const link of evidence.graph_links) {
+      const detail = document.createElement("details");
+      detail.append(
+        element("summary", `${link.relationship} · ${link.dataset_name}`),
+        element("p", `${link.source} → ${link.target} · Link ID ${link.id}`)
+      );
+      graph.append(detail);
+    }
+  }
+
+  function clearDecision() {
+    clearOffers();
+    canChange = false;
+    byId("rules").hidden = byId("btn-change").hidden = byId("feedback-form").hidden = true;
+    byId("testing").hidden = byId("responses").hidden = true;
+    showText("memory-heading", "What Harbor remembers");
+    showText("source", "");
+    showText("rule", "Harbor can’t check your caption style or budget right now.");
+    showText("build-answer", "");
+    showOrder(null);
+    showProof(null);
+  }
+
+  function disconnected(refused = false) {
+    connected = false;
+    clearDecision();
+    memoryStatus("Memory disconnected", "off");
+    byId("responses").hidden = byId("btn-restore").hidden = false;
+    byId("btn-retry").hidden = true;
+    byId("btn-test").hidden = refused;
+    if (refused) {
+      outcome("Harbor refused to buy", "Without your rules in Cognee, Harbor stopped before contacting a seller. It spent 0 credits.");
+    } else {
+      outcome("Harbor’s memory is disconnected", "Harbor can’t score sellers or check your rules. Try a purchase to see what happens.");
+    }
+  }
+
+  async function readResponse(response) {
+    const data = await response.json();
+    if (data.run) showText("runtime", `Run ${data.run} · Harbor PID ${data.pid ?? data.new_pid ?? "unavailable"}`);
+    if (!response.ok && !(response.status === 409 && data.decision)) {
+      throw new Error(data.message, { cause: data });
+    }
+    return data;
+  }
+
+  async function apiPost(path, payload = {}) {
+    const response = await fetch(path, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Caption-Desk": "1",
-      },
-      body: JSON.stringify(payload || {}),
+      headers: { "Content-Type": "application/json", "X-Caption-Desk": "1" },
+      body: JSON.stringify(payload),
       credentials: "same-origin",
       redirect: "error",
     });
-    const data = await resp.json().catch(() => ({
-      status: "error",
-      reason_code: "bad_response",
-      message: "Unexpected response from server.",
+    return readResponse(response);
+  }
+
+  // GET only synchronizes the persisted cutoff. The producer starts each search.
+  async function loadState() {
+    const state = await readResponse(await fetch("/api/state", {
+      credentials: "same-origin", redirect: "error", cache: "no-store",
     }));
-    return { ok: resp.ok, status: resp.status, data };
+    if (typeof state.memory_connected !== "boolean") throw new Error("Unknown memory state");
+    connected = state.memory_connected;
+    if (!connected) return disconnected();
+    clearDecision();
+    memoryStatus("Memory enabled", "ready");
+    byId("testing").hidden = false;
+    rules({ mode: "basic", cap: 5 },
+      "Original workshop brief (B1). Harbor checks for saved preferences when you search.", true);
+    showOrder(null, true);
+    outcome("Find a caption seller", "Harbor checks live offers from independent demo seller agents. It ranks them by caption style, budget and price. You choose who to hire.");
   }
 
-  function renderDecisionView(data) {
-    if (data.run) {
-      el.pillRun.textContent = `Run: ${data.run}`;
+  async function search() {
+    clearDecision();
+    outcome("Finding available sellers…", "Harbor is checking the live directory for workshop caption services.");
+    const data = await apiPost("/api/ask", { query: query.value.trim() });
+    searched = data.query;
+    if (data.status === "empty") {
+      outcome(`No selling agents are available for "${searched}" in this marketplace right now.`,
+        "Try searching for workshop captions.");
+      showText("rule", "No offers to score. Your preferences haven’t changed.");
+      return;
     }
-    if (data.pid) {
-      el.pillPid.textContent = `Buyer process: PID ${data.pid}`;
-    }
-
-    const job = data.job || {};
-    el.jobTitle.textContent = job.title || "Harbor Workshop Captions";
-    el.jobRuleChip.textContent = job.required_label || "Checked rules";
-    el.jobDetails.textContent = `${job.cue_count || 2} timed cues · Budget up to ${job.budget_cap} credits`;
-
-    // Render seller cards
-    el.sellerList.replaceChildren();
-    const offers = (data.decision && data.decision.offers) || [];
-    for (const offer of offers) {
-      const card = document.createElement("div");
-      card.className = "seller-card " + (offer.selected ? "is-selected" : (offer.eligible ? "" : "is-excluded"));
-
-      const top = document.createElement("div");
-      top.className = "seller-top";
-      const name = document.createElement("span");
-      name.textContent = `${offer.seller_name} · ${offer.credits} credits`;
-      const badge = document.createElement("span");
-      badge.className = "seller-status " + (offer.eligible ? "ok" : "bad");
-      badge.textContent = offer.selected ? "Selected" : offer.status_label;
-      top.append(name, badge);
-
-      const cap = document.createElement("div");
-      cap.className = "muted";
-      cap.textContent = offer.mode === "speakers" ? "Includes speaker names (WebVTT)" : "Basic captions only (no speaker names)";
-
-      card.append(top, cap);
-      if (offer.exclusion_reason) {
-        const reason = document.createElement("div");
-        reason.className = "muted";
-        reason.textContent = offer.exclusion_reason;
-        card.appendChild(reason);
-      }
-      el.sellerList.appendChild(card);
+    const tiers = data.decision?.offers ?? data.offers;
+    const count = showCatalog(tiers);
+    const sellers = `${count} demo seller${count === 1 ? "" : "s"}`;
+    if (data.status === "unscored") {
+      memoryStatus("Waiting for setup", "off");
+      showText("rule", "The workshop brief and seller bulletin haven’t been loaded into Cognee. Harbor needs both to score offers and buy.");
+      outcome(`${sellers} online`, "These sellers published their prices on their Agent Cards. Set up memory to compare matches and order.");
+      return;
     }
 
-    // Buy button text
-    const selected = data.decision && data.decision.selected;
-    if (selected) {
-      el.btnBuy.textContent = `Buy captions (${selected.seller_name} · ${selected.credits} credits)`;
-      el.btnBuy.disabled = false;
-    } else {
-      el.btnBuy.textContent = "Buy captions (No eligible seller)";
-      el.btnBuy.disabled = false;
+    recall(data);
+    const pick = data.decision.selected;
+    if (!pick) {
+      outcome("No tier meets your preferences", "Harbor ruled out every offer. See the reasons below each tier.");
+      return;
     }
+    choose(pick);
+    outcome(`Harbor recommends ${pick.company}`,
+      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. Harbor picked the lowest price that fits your rules.`);
+  }
 
-    // Render decision timeline
-    el.timelineList.replaceChildren();
-    for (const item of data.timeline || []) {
-      const li = document.createElement("li");
-      li.className = "timeline-item" + (item.status === "refused" ? " is-refused" : "");
-      const head = document.createElement("div");
-      head.className = "timeline-head";
-      const stepName = document.createElement("span");
-      stepName.textContent = item.step;
-      const elapsed = document.createElement("span");
-      elapsed.className = "muted";
-      elapsed.textContent = `${item.elapsed_ms} ms`;
-      head.append(stepName, elapsed);
-
-      const detail = document.createElement("div");
-      detail.className = "muted";
-      detail.textContent = item.detail;
-      li.append(head, detail);
-      el.timelineList.appendChild(li);
+  async function buy() {
+    if (!selected?.eligible || !connected || query.value.trim() !== searched) return;
+    const data = await apiPost("/api/buy", { query: searched, offer_id: selected.record_id });
+    clearOffers();
+    recall(data);
+    const order = data.order;
+    if (!order) {
+      outcome("Harbor refused the order", "Your tier is no longer available or doesn’t meet the saved rules. Search again to see current offers.");
+      return;
     }
-    const recallMs = data.timing_ms && data.timing_ms.recall_ms;
-    el.timelineElapsed.textContent = recallMs != null ? `Recall: ${recallMs} ms` : "—";
+    showOrder(order);
+    const cheapest = data.decision.offers.find((offer) => offer.eligible);
+    const reason = cheapest?.record_id === order.offer_id
+      ? "This was the lowest price that met your rules."
+      : "You chose this tier over a cheaper match.";
+    outcome(`Harbor hired ${order.seller_name} for ${credits(order.credits)}`,
+      `${reason} ${order.mode === "speakers" ? "The file includes speaker names." : "The basic captions don’t identify speakers."}`);
+  }
 
-    // Render order badges & VTT preview if present
-    if (data.order) {
-      const ord = data.order;
-      const conn = ord.badges.connection;
-      const sealed = ord.badges.sealed_message;
-      el.badgeTls.textContent = conn.label;
-      el.badgeTlsSub.textContent = `This order: Hop 1 ${conn.hop1_tls} · Hop 2 ${conn.hop2_tls}. Key-exchange group from a same-context handshake probe: ${conn.hop1_group} / ${conn.hop2_group}`;
-      el.badgeSealed.textContent = `${sealed.order_prefix_b64} (${sealed.order_ciphertext_bytes} B)`;
-      el.badgeSealedSub.textContent = `AES-256-GCM sealed order & receipt (${sealed.receipt_ciphertext_bytes} B); relay holds no message keys`;
-      el.orderBadges.classList.remove("hidden");
-
-      el.cueList.replaceChildren();
-      for (const cue of ord.cue_previews || []) {
-        const box = document.createElement("div");
-        box.className = "cue-item";
-        const ts = document.createElement("div");
-        ts.className = "mono muted";
-        ts.textContent = cue.timing;
-        const txt = document.createElement("div");
-        txt.textContent = cue.text;
-        box.append(ts, txt);
-        el.cueList.appendChild(box);
-      }
-      el.vttPreviewBox.classList.remove("hidden");
-      lastVtt = ord.vtt;
-      lastOrderFilename = `harbor-${ord.seller_id}-${ord.mode}.vtt`;
-      el.btnDownload.classList.remove("hidden");
-    } else {
-      clearOrderOutput();
-    }
-
-    // Render Memory column
-    const ev = data.evidence || {};
-    el.graphStatusChip.textContent = ev.graph_status === "no_graph_edges"
-      ? "Chunks verified"
-      : "Graph verified";
-
-    el.sourceList.replaceChildren();
-    for (const src of ev.sources || []) {
-      const li = document.createElement("li");
-      li.className = "source-item";
-      li.textContent = `${src.label} (${src.dataset_name})`;
-      el.sourceList.appendChild(li);
-    }
-
-    el.excerptList.replaceChildren();
-    for (const ex of ev.excerpts || []) {
-      const box = document.createElement("div");
-      box.className = "excerpt-item";
-      const lbl = document.createElement("div");
-      lbl.className = "excerpt-source";
-      lbl.textContent = `${ex.source_label} · ${ex.record_id}`;
-      const txt = document.createElement("div");
-      txt.textContent = ex.text;
-      box.append(lbl, txt);
-      el.excerptList.appendChild(box);
-    }
-
-    el.graphLinks.replaceChildren();
-    el.graphDetail.classList.add("hidden");
-    const links = ev.graph_links || [];
-    if (!links.length) {
-      const empty = document.createElement("p");
-      empty.className = "muted";
-      empty.textContent = "No graph relationship edges returned for this query.";
-      el.graphLinks.appendChild(empty);
-    } else {
-      links.forEach((link) => {
-        const shortNode = (val) => {
-          const s = String(val || "");
-          return s.length > 18 ? `${s.slice(0, 8)}…` : s;
-        };
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "graph-chip";
-        btn.textContent = `${link.relationship}: ${shortNode(link.source)} → ${shortNode(link.target)}`;
-        btn.addEventListener("click", () => {
-          el.graphLinks.querySelectorAll(".graph-chip").forEach((c) => c.classList.remove("is-active"));
-          btn.classList.add("is-active");
-          el.graphDetail.replaceChildren();
-          const title = document.createElement("div");
-          title.className = "excerpt-source";
-          title.textContent = `Relationship: ${link.relationship}`;
-          const line = document.createElement("div");
-          line.textContent = `${link.source} — ${link.relationship} → ${link.target}`;
-          const meta = document.createElement("div");
-          meta.className = "muted";
-          meta.textContent = `Source dataset: ${link.dataset_name || "graph"} · Link ID: ${link.id}`;
-          el.graphDetail.append(title, line, meta);
-          el.graphDetail.classList.remove("hidden");
-        });
-        el.graphLinks.appendChild(btn);
-      });
+  function editPreferences(open) {
+    byId("feedback-form").hidden = !open;
+    byId("btn-change").hidden = open || !canChange;
+    byId("choice").hidden = open || !selected;
+    if (open) {
+      byId("names").checked = true;
+      budget.value = budget.max;
+      budgetHint();
+      byId("names").focus();
     }
   }
 
-  async function runAsk(statusPrefix) {
-    setBusy(true, statusPrefix || "Checking Cognee memory…");
+  function budgetHint() {
+    const tooLow = namedPrice !== null && budget.valueAsNumber < namedPrice;
+    byId("cap-hint").classList.toggle("warning", tooLow);
+    showText("cap-hint", tooLow
+      ? `The lowest offer with names is ${credits(namedPrice)}. You can change the brief only once.`
+      : "This one-time change replaces your brief. Harbor will remember it after a restart.");
+  }
+
+  async function feedback() {
+    const data = await apiPost("/api/feedback", { mode: "speakers", cap: budget.valueAsNumber });
+    clearDecision();
+    recall(data);
+    outcome(data.mutated ? "Harbor saved your preferences in Cognee" : "Harbor already remembers these preferences",
+      `Speaker names are required within ${credits(data.decision.effective_rule.cap)}. Restart Harbor to test its memory, or search again.`);
+  }
+
+  async function restart() {
+    clearDecision();
+    outcome("Restarting Harbor…", "The new buyer will check your saved preferences in Cognee.");
+    const data = await apiPost("/api/restart-buyer");
+    showText("process-change", `Restart · PID ${data.old_pid} → ${data.new_pid}`);
+    if (data.cutoff) return disconnected();
+    if (!data.recalled) throw new Error("Recall failed", { cause: data.recall_error });
+    recall(data.recalled);
+    const rule = data.recalled.decision.effective_rule;
+    const source = canChange ? "the workshop brief" : "your correction";
+    outcome("Harbor remembered your preferences",
+      `After restarting, Harbor found ${source} in Cognee. It will look for ${rule.mode === "speakers" ? "speaker names" : "basic captions"} within ${credits(rule.cap)}. Search again to see the matches.`);
+  }
+
+  async function changeAccess(enable) {
+    const data = await apiPost("/api/cognee-access", { connected: enable });
+    if (!data.connected) return disconnected();
+    connected = true;
+    clearDecision();
+    memoryStatus("Memory connected", "ready");
+    showText("rule", "Search to check your saved preferences.");
+    outcome("Memory reconnected", "Harbor can check seller offers against your rules again.");
+  }
+
+  async function askBuild() {
+    const data = await apiPost("/api/build-answer");
+    const answer = byId("build-answer");
+    answer.hidden = false;
+    answer.replaceChildren(
+      element("strong", data.question),
+      element("p", data.answer),
+      element("p", `Entire checkpoint ${data.checkpoint_id} · ${data.dataset_name} · ${data.timing_ms} ms · PID ${data.pid}`)
+    );
+  }
+
+  function showFailure(action, error) {
+    const data = error.cause;
+    const code = data?.reason_code;
+    showText("problem", code ? `${code} · ${data.message}` : "The server did not return a usable response.");
+    if (code === "memory_disconnected") return disconnected(action === "buy" || action === "test");
+    if (action === "build") {
+      showText("build-answer", "The saved build decision is unavailable. Try again later.");
+      return;
+    }
+    clearDecision();
+    if (code === "conflicting_correction") {
+      outcome("Harbor already has a correction", "You can change the brief once per demo. Search again to check your saved preferences.");
+      return;
+    }
+    if (code === "not_loaded") {
+      memoryStatus("Waiting for setup", "off");
+      outcome("The workshop brief isn’t ready", "Load the brief and seller bulletin into Cognee before ordering.");
+      return;
+    }
+    if (action === "state" || action === "cutoff" || action === "restore" || action === "test") {
+      connected = null;
+      byId("responses").hidden = byId("btn-retry").hidden = false;
+      byId("btn-test").hidden = byId("btn-restore").hidden = true;
+    }
+    memoryStatus("Check connection", "off");
+    const message = {
+      buy: "Harbor couldn’t confirm the order. Check its status before ordering again.",
+      feedback: "Harbor couldn’t confirm your correction. Search again to check your saved rules.",
+      restart: "Harbor couldn’t confirm the rules after restarting. Search again to check memory.",
+      search: "Harbor couldn’t check the directory and your rules. Try searching again.",
+    };
+    outcome(code === "memory_busy" ? "Harbor is busy" : "Harbor couldn’t finish",
+      message[action] || "Check the connection to the server and try again.");
+  }
+
+  function controls() {
+    for (const control of document.querySelectorAll("form input, button[id]")) control.disabled = busy;
+    byId("btn-search").disabled = query.disabled = busy || !connected;
+    byId("btn-buy").disabled = busy || !selected || !connected;
+    build.disabled = busy || !connected;
+    for (const radio of catalog.querySelectorAll("input")) {
+      radio.disabled = busy || Boolean(radio.closest(".rejected, .unscored"));
+    }
+  }
+
+  async function run(action, operation) {
+    if (busy) return;
+    busy = true;
+    controls();
+    showText("problem", "");
+    const pending = {
+      buy: "Checking the selected tier and placing your order…",
+      feedback: "Saving your preferences in Cognee…",
+      cutoff: "Disconnecting Harbor’s memory…",
+      restore: "Reconnecting Harbor’s memory…",
+      test: "Asking Harbor to buy without memory…",
+    };
+    if (pending[action]) {
+      outcome(pending[action], "");
+      byId("outcome").scrollIntoView({ block: "nearest" });
+    }
+    if (action === "build") showText("build-answer", "Looking up the build decision…");
     try {
-      const res = await apiPost("/api/ask", {});
-      if (!res.ok) {
-        syncMemoryFromError(res.data);
-        clearEvidenceAndDecision(res.data.message || "Memory unavailable.");
-        setStatus(res.data.message || "Could not recall memory.", "error");
-        el.btnBuy.disabled = false;
-        return;
-      }
-      renderDecisionView(res.data);
-      const summary = res.data.decision ? res.data.decision.summary : "Checked memory.";
-      setStatus(summary, res.data.status === "selected" ? "ok" : "error");
-    } catch (_err) {
-      clearEvidenceAndDecision("Unable to reach the buyer service.");
-      setStatus("Unable to reach the buyer service.", "error");
+      await operation();
+    } catch (error) {
+      showFailure(action, error);
     } finally {
-      setBusy(false);
+      busy = false;
+      controls();
+      if (action !== "state" && action !== "build") {
+        if (document.activeElement === document.body) byId("task-title").focus({ preventScroll: true });
+        byId("outcome").scrollIntoView({ block: "nearest" });
+      } else if (action === "build" && !build.disabled) {
+        build.focus({ preventScroll: true });
+      }
     }
   }
 
-  async function runBuy() {
-    setBusy(true, "Checking memory and placing sealed caption order…");
-    try {
-      const res = await apiPost("/api/buy", {});
-      if (res.status === 409 && res.data && res.data.decision) {
-        renderDecisionView(res.data);
-        setStatus(res.data.decision.summary || "No hire: no seller meets your rules.", "error");
-        return;
-      }
-      if (!res.ok) {
-        clearOrderOutput();
-        syncMemoryFromError(res.data);
-        if (res.data.reason_code === "memory_disconnected") {
-          clearEvidenceAndDecision("Memory disconnected — order refused with zero seller contact.");
-        }
-        setStatus(res.data.message || "Order refused.", "error");
-        el.btnBuy.disabled = false;
-        return;
-      }
-      renderDecisionView(res.data);
-      const ord = res.data.order;
-      setStatus(
-        `Hired ${ord.seller_name} for ${ord.credits} credits. Verified captions ready to download.`,
-        "ok"
-      );
-    } catch (_err) {
-      clearOrderOutput();
-      setStatus("Purchase request failed.", "error");
-    } finally {
-      setBusy(false);
+  query.addEventListener("input", () => {
+    query.setCustomValidity(query.value.trim() ? "" : "Enter a search term.");
+    if (searched && query.value.trim() !== searched) {
+      clearOffers();
+      outcome("Search again", "Check the live directory for your new search before buying.");
+      controls();
     }
-  }
-
-  async function runFeedback(event) {
+  });
+  byId("search-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    const cap = Number.parseInt(el.capInput.value, 10);
-    if (!Number.isInteger(cap) || cap < 1 || cap > 99) {
-      setStatus("Enter a whole-number budget cap between 1 and 99.", "error");
-      return;
-    }
-    setBusy(true, "Saving speaker-name rule to Cognee memory…");
-    try {
-      const res = await apiPost("/api/feedback", { mode: "speakers", cap });
-      if (!res.ok) {
-        syncMemoryFromError(res.data);
-        clearOrderOutput();
-        setStatus(res.data.message || "Could not save correction.", "error");
-        el.btnBuy.disabled = false;
-        return;
-      }
-      renderDecisionView(res.data);
-      const verb = res.data.mutated ? "Saved speaker-name rule to Cognee." : "Rule already stored in Cognee.";
-      setStatus(`${verb} ${res.data.decision.summary}`, res.data.status === "selected" ? "ok" : "error");
-    } catch (_err) {
-      setStatus("Could not reach the buyer to save the correction.", "error");
-    } finally {
-      setBusy(false);
-    }
-  }
+    run("search", search);
+  });
+  byId("btn-buy").addEventListener("click", () => run("buy", buy));
+  byId("btn-change").addEventListener("click", () => editPreferences(true));
+  byId("btn-cancel").addEventListener("click", () => {
+    editPreferences(false);
+    byId("btn-change").focus();
+  });
+  budget.addEventListener("input", budgetHint);
+  byId("feedback-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    run("feedback", feedback);
+  });
+  byId("btn-restart").addEventListener("click", () => run("restart", restart));
+  byId("btn-cutoff").addEventListener("click", () => run("cutoff", () => changeAccess(false)));
+  byId("btn-restore").addEventListener("click", () => run("restore", () => changeAccess(true)));
+  byId("btn-test").addEventListener("click", () => run("test", async () => {
+    await apiPost("/api/buy", { test_cutoff: true });
+    await loadState();
+  }));
+  byId("btn-retry").addEventListener("click", () => run("state", loadState));
+  build.addEventListener("click", () => run("build", askBuild));
+  byId("btn-download").addEventListener("click", () => {
+    if (!lastOrder) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([lastOrder.vtt], { type: "text/vtt;charset=utf-8" }));
+    link.download = `harbor-${lastOrder.seller_id}-${lastOrder.mode}.vtt`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  });
 
-  async function runRestartBuyer() {
-    setBusy(true, "Restarting buyer process on the same memory store…");
-    clearOrderOutput();
-    el.buildPanel.classList.add("hidden");
-    try {
-      const res = await apiPost("/api/restart-buyer", {});
-      if (!res.ok) {
-        setStatus(res.data.message || "Could not restart buyer.", "error");
-        el.btnBuy.disabled = false;
-        return;
-      }
-      const oldPid = res.data.old_pid;
-      const newPid = res.data.new_pid;
-      el.pillPid.textContent = `Buyer process: PID ${oldPid} → ${newPid}`;
-      if (res.data.cutoff) {
-        updateMemoryPill(false);
-        clearEvidenceAndDecision("Memory disconnected (persists across buyer restart).");
-        setStatus(`Buyer restarted (PID ${oldPid} → ${newPid}). Memory remains disconnected.`, "error");
-        el.btnBuy.disabled = false;
-        return;
-      }
-      if (res.data.recalled) {
-        renderDecisionView(res.data.recalled);
-        el.pillPid.textContent = `Buyer process: PID ${oldPid} → ${newPid}`;
-        setStatus(
-          `Buyer restarted cleanly (PID ${oldPid} → ${newPid}) and recalled memory fresh. No automatic purchase.`,
-          "ok"
-        );
-      } else {
-        const msg = (res.data.recall_error && res.data.recall_error.message) || "Memory not ready.";
-        clearEvidenceAndDecision(msg);
-        setStatus(`Buyer restarted (PID ${oldPid} → ${newPid}): ${msg}`, "error");
-        el.btnBuy.disabled = false;
-      }
-    } catch (_err) {
-      setStatus("Restart buyer request failed.", "error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function runToggleCognee() {
-    const nextConnected = !memoryConnected;
-    setBusy(true, nextConnected ? "Restoring Cognee access…" : "Disconnecting Cognee memory…");
-    try {
-      const res = await apiPost("/api/cognee-access", { connected: nextConnected });
-      if (!res.ok) {
-        setStatus(res.data.message || "Could not change memory connection.", "error");
-        return;
-      }
-      updateMemoryPill(res.data.connected);
-      if (!res.data.connected) {
-        el.buildPanel.classList.add("hidden");
-        clearEvidenceAndDecision("Memory disconnected");
-        el.btnBuy.textContent = "Buy captions";
-        el.btnBuy.disabled = false;
-        setStatus("Memory disconnected. Try Buy captions to verify refusal with zero seller requests.", "error");
-      } else {
-        setBusy(false);
-        await runAsk("Restored Cognee access. Recalling memory fresh…");
-        return;
-      }
-    } catch (_err) {
-      setStatus("Could not toggle memory connection.", "error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function runBuildAnswer() {
-    setBusy(true, "Asking Cognee about our recorded build decision…");
-    try {
-      const res = await apiPost("/api/build-answer", {});
-      if (!res.ok) {
-        syncMemoryFromError(res.data);
-        el.buildPanel.classList.add("hidden");
-        setStatus(res.data.message || "Build memory unavailable.", "error");
-        el.btnBuy.disabled = false;
-        return;
-      }
-      el.buildCheckpointId.textContent = `Checkpoint: ${res.data.checkpoint_id}`;
-      el.buildQuestion.textContent = res.data.question;
-      el.buildAnswer.textContent = res.data.answer;
-      el.buildMeta.textContent = `Dataset: ${res.data.dataset_name} · Fresh recall: ${res.data.timing_ms} ms · Buyer PID ${res.data.pid}`;
-      el.buildPanel.classList.remove("hidden");
-      setStatus(`Recalled build decision from Entire checkpoint ${res.data.checkpoint_id}.`, "ok");
-    } catch (_err) {
-      el.buildPanel.classList.add("hidden");
-      setStatus("Could not fetch build decision answer.", "error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function downloadVtt() {
-    if (!lastVtt) {
-      return;
-    }
-    const blob = new Blob([lastVtt], { type: "text/vtt;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = lastOrderFilename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  }
-
-  el.btnBuy.addEventListener("click", () => { if (!busy) runBuy(); });
-  el.btnRestart.addEventListener("click", () => { if (!busy) runRestartBuyer(); });
-  el.btnCutoff.addEventListener("click", () => { if (!busy) runToggleCognee(); });
-  el.btnBuild.addEventListener("click", () => { if (!busy) runBuildAnswer(); });
-  el.btnDownload.addEventListener("click", downloadVtt);
-  el.feedbackForm.addEventListener("submit", (e) => { if (!busy) runFeedback(e); });
-
-  loadState();
+  run("state", loadState);
 })();

@@ -9,7 +9,51 @@ RULES_DATASET = "harbor_rules_v1"
 BUILD_DATASET = "caption_build_v1"
 
 BUYER_ID = "harbor"
-VALID_SELLERS = ("mint", "pine")
+
+
+@dataclass(frozen=True)
+class Tier:
+    label: str
+    mode: str
+    credits: int
+    description: str
+    tags: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Seller:
+    company: str
+    service: str
+    deliverable_kind: str
+    tiers: dict[str, Tier]
+
+
+# One provisioning registry. Order determines the default loopback port offset.
+# Presence in the registry alone does not make an agent discoverable.
+SELLER_REGISTRY = {
+    "mint": Seller("Mint Captions", "Workshop captions", "webvtt", {
+        "M1": Tier("Basic captions", "basic", 2, "Basic WebVTT captions for workshops.", ("webvtt", "basic")),
+    }),
+    "pine": Seller("Pine Captions", "Workshop captions", "webvtt", {
+        "P2": Tier("Basic captions", "basic", 3, "Plain workshop dialogue in WebVTT.", ("webvtt", "basic")),
+        "P1": Tier(
+            "With speaker names", "speakers", 4, "Workshop WebVTT captions with speaker labels.",
+            ("webvtt", "speakers"),
+        ),
+    }),
+    "oak": Seller("Oak Captions", "Workshop captions", "webvtt", {
+        "O1": Tier(
+            "With speaker names", "speakers", 5, "WebVTT captions identifying the speaker on each cue.",
+            ("webvtt", "speakers"),
+        ),
+    }),
+}
+VALID_SELLERS = tuple(SELLER_REGISTRY)
+VALID_OFFER_IDS = tuple(offer_id for seller in SELLER_REGISTRY.values() for offer_id in seller.tiers)
+if len(set(VALID_OFFER_IDS)) != len(VALID_OFFER_IDS):
+    raise ValueError("Tier IDs must be unique across sellers.")
+
+# These two records are the original Cognee bulletin, independent of live listings.
 _ID_TO_SELLER = {
     "M1": ("mint", "Mint"),
     "P1": ("pine", "Pine"),
@@ -217,6 +261,48 @@ def validate_evidence_set(
     return ordered_offers, ordered_rules
 
 
+def _assess_offer(
+    mode: str,
+    credits: int,
+    required_mode: str,
+    cap: int,
+    *,
+    lowest_price: int | None = None,
+) -> dict[str, Any]:
+    """Apply the same policy to recalled offers and live Agent Card tiers."""
+    supports_mode = mode == "speakers" or required_mode == "basic"
+    within_budget = credits <= cap
+    if supports_mode and within_budget:
+        status_label = "Available"
+        exclusion_reason = None
+    elif not supports_mode and not within_budget:
+        status_label = "Missing speaker names and over budget"
+        exclusion_reason = (
+            f"Does not include speaker names and costs {credits} credits (cap is {cap})."
+        )
+    elif not supports_mode:
+        status_label = "Missing speaker names"
+        exclusion_reason = "Provides basic captions only; speaker names are required."
+    else:
+        status_label = "Over budget"
+        exclusion_reason = f"Costs {credits} credits, above the {cap}-credit budget."
+
+    assessment: dict[str, Any] = {
+        "eligible": supports_mode and within_budget,
+        "selected": False,
+        "status_label": status_label,
+        "exclusion_reason": exclusion_reason,
+    }
+    if lowest_price is not None:
+        breakdown = {
+            "style": 40 if supports_mode else 0,
+            "budget": 40 if within_budget else 0,
+            "price": max(0, 20 - 2 * (credits - lowest_price)),
+        }
+        assessment.update(breakdown=breakdown, score=sum(breakdown.values()))
+    return assessment
+
+
 def evaluate_offers(
     offers: Sequence[OfferRecord],
     rules: Sequence[RuleRecord],
@@ -230,27 +316,9 @@ def evaluate_offers(
     eligible_records: list[OfferRecord] = []
 
     for offer in sorted(offers, key=lambda o: o.seller_id):
-        supports_mode = offer.mode == "speakers" or effective_mode == "basic"
-        within_budget = offer.credits <= effective_cap
-        eligible = supports_mode and within_budget
-        if eligible:
-            status_label = "Available"
-            exclusion_reason = None
+        assessment = _assess_offer(offer.mode, offer.credits, effective_mode, effective_cap)
+        if assessment["eligible"]:
             eligible_records.append(offer)
-        elif not supports_mode and not within_budget:
-            status_label = "Missing speaker names and over budget"
-            exclusion_reason = (
-                f"Does not include speaker names and costs {offer.credits} credits "
-                f"(cap is {effective_cap})."
-            )
-        elif not supports_mode:
-            status_label = "Missing speaker names"
-            exclusion_reason = "Provides basic captions only; speaker names are required."
-        else:
-            status_label = "Over budget"
-            exclusion_reason = (
-                f"Costs {offer.credits} credits, above the {effective_cap}-credit budget."
-            )
 
         evaluated.append(
             {
@@ -259,10 +327,7 @@ def evaluate_offers(
                 "seller_name": offer.seller_name,
                 "mode": offer.mode,
                 "credits": offer.credits,
-                "eligible": eligible,
-                "selected": False,
-                "status_label": status_label,
-                "exclusion_reason": exclusion_reason,
+                **assessment,
                 "text": offer.text,
             }
         )
@@ -353,6 +418,94 @@ def decide_from_records(
         expected_rule_count=expected_rule_count,
     )
     return evaluate_offers(offers, rules)
+
+
+_SEARCH_FILLERS = frozenset(
+    "a an the for in of on to at with my our this some i me please need want looking find "
+    "get add create generate buy hire can you video recording recordings".split()
+)
+_SEARCH_ALIASES = {
+    "captions": "caption", "captioning": "caption",
+    "subtitle": "caption", "subtitles": "caption", "subtitling": "caption",
+    "workshops": "workshop", "vtt": "webvtt", "speaker": "speakers",
+}
+
+
+def _search_terms(text: str) -> set[str]:
+    text = re.sub(r"\bclosed[- ]caption", "caption", text.casefold())
+    text = re.sub(r"\bweb[- ]vtt\b", "webvtt", text)
+    text = re.sub(r"\bspeaker[- ](?:names?|labels?|labelled|labeled)\b", "speakers", text)
+    text = re.sub(r"\b(?:without|no) speakers?\b", "basic", text)
+    words = set(re.findall(r"[^\W_]+", text)) - _SEARCH_FILLERS
+    return {_SEARCH_ALIASES.get(word, word) for word in words}
+
+
+def _matches_query(offer: dict[str, Any], terms: set[str]) -> bool:
+    # Mentioning an unsupported style in the description cannot confer it.
+    if ("speakers" in terms or "basic" in terms) and offer["mode"] not in terms:
+        return False
+    # Match every meaningful term against this tier's published Agent Card.
+    fields = [offer["company"], offer["service"], offer.get("label", ""), offer["description"], *offer["tags"]]
+    return bool(terms) and terms <= _search_terms(" ".join(fields))
+
+
+def _rank_matches(
+    memory: dict[str, Any],
+    matches: list[dict[str, Any]],
+    *,
+    offer_id: str | None = None,
+) -> dict[str, Any]:
+    """Rank verified live tiers under the freshly recalled workshop policy."""
+    rule = memory["effective_rule"]
+    bulletin = {row["record_id"]: row for row in memory["offers"]}
+    lowest = min((tier["credits"] for tier in matches), default=0)
+    offers: list[dict[str, Any]] = []
+    for tier in matches:
+        # Only M1 and P1 have original bulletin records. Other live tiers
+        # remain card-sourced and must satisfy the same recalled policy.
+        prior = bulletin.get(tier["record_id"])
+        if prior and any(tier[key] != prior[key] for key in ("seller_id", "mode", "credits")):
+            raise EvidenceError(
+                "conflicting_evidence", "Live offer conflicts with the recalled seller bulletin."
+            )
+        assessment = _assess_offer(
+            tier["mode"], tier["credits"], rule["mode"], rule["cap"], lowest_price=lowest
+        )
+        offers.append({
+            **tier,
+            **assessment,
+            "text": prior["text"] if prior else tier["description"],
+        })
+
+    offers.sort(key=lambda o: (-o["score"], o["credits"], o["seller_id"], o["record_id"]))
+    selected = next(
+        (
+            o for o in offers
+            if o["eligible"] and (offer_id is None or o["record_id"] == offer_id)
+        ),
+        None,
+    )
+    if selected:
+        selected["selected"] = True
+        summary = (
+            f"Selected {selected['seller_name']} at {selected['credits']} credits "
+            f"for {selected['mode']} WebVTT."
+        )
+    elif offer_id is not None:
+        summary = "The chosen offer is unavailable or outside the workshop rules. No order placed."
+    else:
+        summary = "No matching offer meets the workshop rules."
+
+    return {
+        "status": "selected" if selected else "refused",
+        "reason_code": None if selected else "no_eligible_seller",
+        "summary": summary,
+        "effective_rule": rule,
+        "rules": memory["rules"],
+        "offers": offers,
+        "selected": selected,
+        "excluded": [o for o in offers if not o["selected"]],
+    }
 
 
 # Every reason code the package raises is mapped explicitly (tests/test_errors.py
@@ -564,7 +717,7 @@ def build_decision_timeline(
                 "status": "refused",
             }
         )
-    elif action == "buy":
+    elif action in ("buy", "purchase"):
         steps.append(
             {
                 "step": f"Hired {selected['seller_name']}",
@@ -636,6 +789,75 @@ class BuyerService:
     async def ask(self) -> dict[str, Any]:
         recalled = await self.adapter.recall_evidence(include_graph=True)
         return format_decision_response(recalled, action="ask")
+
+    def _check_connected(self) -> None:
+        if self.cutoff:
+            raise EvidenceError("memory_disconnected", "Memory disconnected")
+
+    @staticmethod
+    def _validate_query(query: str) -> str:
+        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 120:
+            raise EvidenceError("bad_request", "Enter a search query of 1 to 120 characters.")
+        return query.strip()
+
+    async def _discover_matches(self, query: str) -> list[dict[str, Any]]:
+        self._check_connected()
+        if self.client is None:
+            raise EvidenceError("peer_error", "Marketplace client is not configured for discovery.")
+        live = await self.client.discover()
+        self._check_connected()
+        terms = _search_terms(query)
+        return [tier for tier in live if _matches_query(tier, terms)]
+
+    async def _recall_market(self) -> dict[str, Any]:
+        self._check_connected()
+        recalled = await self.adapter.recall_evidence(include_graph=True)
+        self._check_connected()
+        return recalled
+
+    async def search(self, query: str) -> dict[str, Any]:
+        # Import here because the memory adapter itself uses the buyer's parser.
+        from market.memory import MemoryError as MarketMemoryError
+
+        query = self._validate_query(query)
+        matches = await self._discover_matches(query)
+        if not matches:
+            return {"status": "empty", "query": query, "offers": []}
+        try:
+            recalled = await self._recall_market()
+        except MarketMemoryError as exc:
+            if exc.code != "not_loaded":
+                raise
+            self._check_connected()
+            return {
+                "status": "unscored",
+                "reason_code": exc.code,
+                "query": query,
+                "offers": matches,
+            }
+        decision = _rank_matches(recalled["decision"], matches)
+        response = format_decision_response({**recalled, "decision": decision}, action="search")
+        return {**response, "query": query}
+
+    async def purchase(self, query: str, offer_id: str) -> dict[str, Any]:
+        query = self._validate_query(query)
+        if not isinstance(offer_id, str) or not offer_id.strip():
+            raise EvidenceError("bad_request", "Choose a specific offer to purchase.")
+        # A previous search grants no authority to buy. Recheck the rules
+        # before contacting any seller, then verify the exact tier is still live.
+        recalled = await self._recall_market()
+        matches = await self._discover_matches(query)
+        decision = _rank_matches(recalled["decision"], matches, offer_id=offer_id)
+        recalled = {**recalled, "decision": decision}
+        selected = decision["selected"]
+        if selected is None:
+            return {**format_decision_response(recalled, action="purchase"), "query": query}
+        self._check_connected()
+        order = await self.client.execute_order(selected, required_mode=selected["mode"])
+        response = format_decision_response(
+            recalled, action="purchase", order_elapsed_ms=order["order_elapsed_ms"]
+        )
+        return {**response, "query": query, "order": order}
 
     async def buy(self, *, client: Any | None = None) -> dict[str, Any]:
         recalled = await self.adapter.recall_evidence(include_graph=True)
