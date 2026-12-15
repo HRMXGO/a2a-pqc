@@ -2,3 +2,17 @@
 .env.*
 .venv/
 __pycache__/
+*.py[cod]
+.market-state/
+.data_storage/
+.cognee_system/
+.cognee_cache/
+.fastembed_cache/
+.hf_cache/
+*.log
+*.key
+*.pem
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/

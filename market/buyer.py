@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Sequence
+
+OFFERS_DATASET = "caption_offers_v1"
+RULES_DATASET = "harbor_rules_v1"
+BUILD_DATASET = "caption_build_v1"
+
+BUYER_ID = "harbor"
+VALID_SELLERS = ("mint", "pine")
+_ID_TO_SELLER = {
+    "M1": ("mint", "Mint"),
+    "P1": ("pine", "Pine"),
+}
+
+SAMPLE_CUES: tuple[dict[str, Any], ...] = (
+    {"start_ms": 0, "end_ms": 2000, "speaker": "Ana", "text": "Doors open."},
+    {"start_ms": 2000, "end_ms": 4000, "speaker": "Bo", "text": "Welcome."},
+)
+
+_FORBIDDEN_MARKERS = ("__node_content_start__", "__node_content_end__", "<|", "|>")
+_OFFER_RE = re.compile(
+    r"^(M1|P1) (Mint|Pine) offers (basic|speakers) WebVTT for ([1-9][0-9]?) credits\.$"
+)
+_BRIEF_RE = re.compile(
+    r"^B1 Harbor needs (basic|speakers) WebVTT within ([1-9][0-9]?) credits\.$"
+)
+_FEEDBACK_RE = re.compile(
+    r"^F1 Harbor requires (speakers) WebVTT within ([1-9][0-9]?) credits for B1\.$"
+)
+
+
+class EvidenceError(ValueError):
+    """Raised when recalled memory evidence is missing, malformed, or inconsistent."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class OfferRecord:
+    record_id: str
+    seller_id: str
+    seller_name: str
+    mode: str
+    credits: int
+    text: str
+
+
+@dataclass(frozen=True)
+class RuleRecord:
+    record_id: str
+    kind: str
+    mode: str
+    cap: int
+    target_id: str | None
+    text: str
+
+
+def normalize_record_text(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise EvidenceError("malformed_evidence", "Memory record must be text.")
+    normalized = " ".join(raw.strip().split())
+    if not normalized:
+        raise EvidenceError("malformed_evidence", "Memory record is empty.")
+    for marker in _FORBIDDEN_MARKERS:
+        if marker in normalized:
+            raise EvidenceError(
+                "forbidden_marker",
+                "Memory record contains an unexpected system marker.",
+            )
+    return normalized
+
+
+def parse_offer_record(raw: str) -> OfferRecord:
+    text = normalize_record_text(raw)
+    match = _OFFER_RE.fullmatch(text)
+    if not match:
+        raise EvidenceError(
+            "malformed_evidence",
+            "Offer record does not match the expected caption offer format.",
+        )
+    record_id, seller_name, mode, credits_str = match.groups()
+    expected_seller_id, expected_name = _ID_TO_SELLER[record_id]
+    if seller_name != expected_name:
+        raise EvidenceError(
+            "malformed_evidence",
+            f"Offer ID {record_id} does not match seller {seller_name}.",
+        )
+    credits = int(credits_str)
+    return OfferRecord(
+        record_id=record_id,
+        seller_id=expected_seller_id,
+        seller_name=seller_name,
+        mode=mode,
+        credits=credits,
+        text=text,
+    )
+
+
+def parse_rule_record(raw: str) -> RuleRecord:
+    text = normalize_record_text(raw)
+    brief_match = _BRIEF_RE.fullmatch(text)
+    if brief_match:
+        mode, cap_str = brief_match.groups()
+        return RuleRecord(
+            record_id="B1",
+            kind="brief",
+            mode=mode,
+            cap=int(cap_str),
+            target_id=None,
+            text=text,
+        )
+    fb_match = _FEEDBACK_RE.fullmatch(text)
+    if fb_match:
+        mode, cap_str = fb_match.groups()
+        return RuleRecord(
+            record_id="F1",
+            kind="feedback",
+            mode=mode,
+            cap=int(cap_str),
+            target_id="B1",
+            text=text,
+        )
+    raise EvidenceError(
+        "malformed_evidence",
+        "Rule record does not match the expected workshop brief or correction format.",
+    )
+
+
+def format_feedback_sentence(mode: str, cap: int, *, max_cap: int = 99) -> str:
+    if mode != "speakers":
+        raise ValueError("Only 'speakers' corrections are supported.")
+    if isinstance(cap, bool) or not isinstance(cap, int):
+        raise ValueError("Budget cap must be an integer.")
+    if isinstance(max_cap, bool) or not isinstance(max_cap, int) or max_cap < 1 or max_cap > 99:
+        raise ValueError("Maximum cap must be between 1 and 99.")
+    if cap < 1 or cap > 99 or cap > max_cap:
+        raise ValueError(f"Budget cap must be between 1 and {max_cap}.")
+    return f"F1 Harbor requires speakers WebVTT within {cap} credits for B1."
+
+
+def validate_evidence_set(
+    offer_texts: Sequence[str],
+    rule_texts: Sequence[str],
+    *,
+    expected_rule_count: int = 1,
+) -> tuple[list[OfferRecord], list[RuleRecord]]:
+    if isinstance(expected_rule_count, bool) or expected_rule_count not in (1, 2):
+        raise EvidenceError(
+            "invalid_readiness",
+            "Expected rule count must be 1 or 2.",
+        )
+
+    offers_by_id: dict[str, OfferRecord] = {}
+    for raw in offer_texts:
+        rec = parse_offer_record(raw)
+        existing = offers_by_id.get(rec.record_id)
+        if existing is not None and existing != rec:
+            raise EvidenceError(
+                "conflicting_evidence",
+                f"Conflicting offer records found for {rec.record_id}.",
+            )
+        offers_by_id[rec.record_id] = rec
+
+    if set(offers_by_id.keys()) != {"M1", "P1"}:
+        missing = sorted({"M1", "P1"} - set(offers_by_id.keys()))
+        raise EvidenceError(
+            "incomplete_evidence",
+            f"Missing required offer record(s): {', '.join(missing)}.",
+        )
+
+    rules_by_id: dict[str, RuleRecord] = {}
+    for raw in rule_texts:
+        rec = parse_rule_record(raw)
+        existing = rules_by_id.get(rec.record_id)
+        if existing is not None and existing != rec:
+            raise EvidenceError(
+                "conflicting_evidence",
+                f"Conflicting rule records found for {rec.record_id}.",
+            )
+        rules_by_id[rec.record_id] = rec
+
+    if "B1" not in rules_by_id:
+        raise EvidenceError(
+            "incomplete_evidence",
+            "Missing workshop brief record B1.",
+        )
+
+    if expected_rule_count == 1 and "F1" in rules_by_id:
+        raise EvidenceError(
+            "unexpected_evidence",
+            "Found unexpected correction F1 when only the base brief was expected.",
+        )
+    if expected_rule_count == 2 and "F1" not in rules_by_id:
+        raise EvidenceError(
+            "incomplete_evidence",
+            "Expected producer correction F1 is missing from memory.",
+        )
+
+    brief = rules_by_id["B1"]
+    ordered_rules = [brief]
+    if "F1" in rules_by_id:
+        feedback = rules_by_id["F1"]
+        if feedback.cap > brief.cap:
+            raise EvidenceError(
+                "invalid_rule_cap",
+                f"Correction cap ({feedback.cap}) exceeds workshop brief cap ({brief.cap}).",
+            )
+        ordered_rules.append(feedback)
+
+    ordered_offers = [offers_by_id["M1"], offers_by_id["P1"]]
+    return ordered_offers, ordered_rules
+
+
+def evaluate_offers(
+    offers: Sequence[OfferRecord],
+    rules: Sequence[RuleRecord],
+) -> dict[str, Any]:
+    if not rules:
+        raise EvidenceError("incomplete_evidence", "No workshop rules supplied.")
+    effective_mode = "speakers" if any(r.mode == "speakers" for r in rules) else "basic"
+    effective_cap = min(r.cap for r in rules)
+
+    evaluated: list[dict[str, Any]] = []
+    eligible_records: list[OfferRecord] = []
+
+    for offer in sorted(offers, key=lambda o: o.seller_id):
+        supports_mode = offer.mode == "speakers" or effective_mode == "basic"
+        within_budget = offer.credits <= effective_cap
+        eligible = supports_mode and within_budget
+        if eligible:
+            status_label = "Available"
+            exclusion_reason = None
+            eligible_records.append(offer)
+        elif not supports_mode and not within_budget:
+            status_label = "Missing speaker names and over budget"
+            exclusion_reason = (
+                f"Does not include speaker names and costs {offer.credits} credits "
+                f"(cap is {effective_cap})."
+            )
+        elif not supports_mode:
+            status_label = "Missing speaker names"
+            exclusion_reason = "Provides basic captions only; speaker names are required."
+        else:
+            status_label = "Over budget"
+            exclusion_reason = (
+                f"Costs {offer.credits} credits, above the {effective_cap}-credit budget."
+            )
+
+        evaluated.append(
+            {
+                "record_id": offer.record_id,
+                "seller_id": offer.seller_id,
+                "seller_name": offer.seller_name,
+                "mode": offer.mode,
+                "credits": offer.credits,
+                "eligible": eligible,
+                "selected": False,
+                "status_label": status_label,
+                "exclusion_reason": exclusion_reason,
+                "text": offer.text,
+            }
+        )
+
+    if not eligible_records:
+        need_phrase = (
+            "speaker-labeled captions" if effective_mode == "speakers" else "basic captions"
+        )
+        return {
+            "status": "refused",
+            "reason_code": "no_eligible_seller",
+            "summary": (
+                f"No hire: neither seller offers {need_phrase} within {effective_cap} credits."
+            ),
+            "effective_rule": {"mode": effective_mode, "cap": effective_cap},
+            "offers": evaluated,
+            "rules": [
+                {
+                    "record_id": r.record_id,
+                    "kind": r.kind,
+                    "mode": r.mode,
+                    "cap": r.cap,
+                    "target_id": r.target_id,
+                    "text": r.text,
+                }
+                for r in rules
+            ],
+            "selected": None,
+            "excluded": [dict(o) for o in evaluated],
+        }
+
+    winner = min(eligible_records, key=lambda o: (o.credits, o.seller_id))
+    selected_entry: dict[str, Any] | None = None
+    excluded: list[dict[str, Any]] = []
+    for entry in evaluated:
+        if entry["seller_id"] == winner.seller_id:
+            entry["selected"] = True
+            selected_entry = dict(entry)
+        else:
+            if entry["eligible"]:
+                entry["exclusion_reason"] = (
+                    f"More expensive than {winner.seller_name} "
+                    f"({entry['credits']} vs {winner.credits} credits)."
+                )
+            excluded.append(dict(entry))
+
+    other_notes = "; ".join(
+        f"{e['seller_name']} excluded ({e['status_label'] if not e['eligible'] else 'higher price'})"
+        for e in excluded
+    )
+    summary = (
+        f"Selected {winner.seller_name} at {winner.credits} credits for {effective_mode} WebVTT."
+    )
+    if other_notes:
+        summary = f"{summary} {other_notes}."
+
+    return {
+        "status": "selected",
+        "reason_code": None,
+        "summary": summary,
+        "effective_rule": {"mode": effective_mode, "cap": effective_cap},
+        "offers": evaluated,
+        "rules": [
+            {
+                "record_id": r.record_id,
+                "kind": r.kind,
+                "mode": r.mode,
+                "cap": r.cap,
+                "target_id": r.target_id,
+                "text": r.text,
+            }
+            for r in rules
+        ],
+        "selected": selected_entry,
+        "excluded": excluded,
+    }
+
+
+def decide_from_records(
+    offer_texts: Sequence[str],
+    rule_texts: Sequence[str],
+    *,
+    expected_rule_count: int = 1,
+) -> dict[str, Any]:
+    offers, rules = validate_evidence_set(
+        offer_texts,
+        rule_texts,
+        expected_rule_count=expected_rule_count,
+    )
+    return evaluate_offers(offers, rules)
