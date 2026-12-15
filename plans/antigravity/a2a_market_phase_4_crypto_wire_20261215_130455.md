@@ -5,7 +5,7 @@
 - **Plan used:** `plans/codex/a2a_market_20261215_120859_v2.1.md` (`71da73c`) + `plans/codex/a2a_market_handoff_20261215_121457.md` (`9bb6ece`)
 - **Approved scope:** P4 · `python -m market init`, per-role key/cert provisioning, TLS 1.3-only verified contexts, pure-Python RFC 8446 ServerHello group observer, AES-256-GCM directional envelopes with canonical AAD, safe ciphertext preview, strict A2A 1.0 JSON-RPC wrapping, and Hypothesis tamper/fuzz suites.
 - **Code Commit / Entire Checkpoint:** `85c338d76e94efb7e1e1ceb3b8dc2e45fbedbf71` · `01M9XRBFVPNAFKNTDAZNKKFD8N` (Antigravity `gemini-4-neon-xhigh`)
-- **Entire Trail:** pending creation
+- **Entire Trail:** https://entire.com/et/a2a-pqc/-/trails/5 (`a2a-pqc/5`)
 
 ## Implementation Summary
 
