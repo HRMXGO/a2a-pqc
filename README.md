@@ -87,16 +87,18 @@ CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = r
 ## Verified Test, Security & Performance Evidence
 
 ```bash
-python -m pytest -q --ignore=tests/test_restart.py --cov=market --cov-report=term-missing --cov-fail-under=85
+python -m pytest -q --cov=market --cov-report=term-missing --cov-fail-under=85
 python -m coverage json -o .market-state/coverage.json
-python -m pytest -q tests/test_restart.py
+MARKET_LIVE_E2E=1 python -m pytest -q -rs tests/test_restart.py
 python -m bandit -r market -ll
 python -m pip_audit --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406  # documented SCA exception: see Dependency advisories
 python -m pip check
 git diff --check
 ```
 
-- **Offline + multi-process loopback suite:** **117 passed**, **90.99% total statement coverage** (every module `>= 87%`), **0 Bandit findings**, **`pip check` clean**, **`DLT_USE_JSON=simplejson` verified** (`0` `dlt.common.json._orjson` imports on app memory path), and **Luxor deployment contract verified** (`tests/test_luxor_contract.py`).
+`tests/test_restart.py` makes paid live Cognee and Anthropic calls, so it is skipped unless `MARKET_LIVE_E2E=1` is set: a bare `pytest -q` stays offline. The live proof counts only when that command prints `1 passed`; `1 skipped` means the variable was not set and nothing was proved.
+
+- **Offline + multi-process loopback suite:** **127 passed**, **90.99% total statement coverage** (every module `>= 87%`), **0 Bandit findings**, **`pip check` clean**, **`DLT_USE_JSON=simplejson` verified** (`0` `dlt.common.json._orjson` imports on app memory path), and **Luxor deployment contract verified** (`tests/test_luxor_contract.py`).
 - **Live M1–M5 integration (`tests/test_restart.py`):** **1 passed** against live Anthropic Opus 5.5 + FastEmbed MiniLM 384d + Cognee 1.6.13 across 5 separate OS PIDs (`load` `54984` → `ask1` `55183` → `buy1` `55218` → `buy2` `55299` → `ask_build` `55494`), seeds deleted after load, 3 distinct dataset UUIDs, **12 real `graph_edge` links**, verified Mint → feedback → Pine switch, verified `01M9XPYBVCY5ZFYDPGT8AR18EP` recall, and M5 missing-store ablation refusing with **0 relay requests**.
 - **Live browser walkthrough (`p2lprobe`, `http://127.0.0.1:8010`):** Verified Mint buy, real graph-link click, live F1 write, **Restart buyer** changing OS PID (`56453 → 56930`), Pine buy (`Ana: Doors open.`) with both encryption badges, **Cut Cognee** refusal with zero seller contact, **Restore Cognee**, **Ask about our build** (`01M9XPYBVCY5ZFYDPGT8AR18EP`), desktop & `390×844` mobile layouts, **0 console/CSP errors**.
 - **SCA disclosure (`pip-audit`):** 4 open advisories on transitive `orjson==3.13.0` (`PYSEC-2026-4403..4406`, latest on PyPI, pulled by `dlt` under `cognee==1.6.13`; unused by `market/`). They are a documented SCA exception accepted for the 2026-12-15 demo, and the scan above ignores only these four IDs. See [Dependency advisories](#dependency-advisories).
