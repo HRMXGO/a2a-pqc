@@ -29,6 +29,11 @@ A2A_VERSION = "1.0"
 SUITE_ID = "A256GCM"
 MAX_WIRE_BYTES = 16 * 1024
 MAX_EPOCH_ORDERS = 10_000
+TLS_LEAF_ROLES = ("broker", "mint", "pine")
+TLS_LEAF_LIFETIME = dt.timedelta(hours=48)
+# `serve` refuses to start when any leaf has less than this left (rotate with `init --rotate-tls`).
+TLS_SERVE_MIN_REMAINING = dt.timedelta(hours=1)
+_ROTATE_HINT = "Stop serve, run 'python -m market init --rotate-tls', then start serve again."
 
 _EPOCH_RE = re.compile(r"^[0-9a-f]{32}$")
 _DECLINE_CODES = frozenset(
@@ -84,9 +89,9 @@ def _write_private_bytes(path: Path, data: bytes) -> None:
     os.chmod(path, 0o600)
 
 
-def _generate_self_signed_leaf(role: str) -> tuple[bytes, bytes]:
+def _generate_self_signed_leaf(role: str, *, now: dt.datetime | None = None) -> tuple[bytes, bytes]:
     key = ec.generate_private_key(ec.SECP256R1())
-    now = dt.datetime.now(dt.timezone.utc)
+    now = now or dt.datetime.now(dt.timezone.utc)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"caption-market-{role}")])
     cert = (
         x509.CertificateBuilder()
@@ -95,7 +100,7 @@ def _generate_self_signed_leaf(role: str) -> tuple[bytes, bytes]:
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - dt.timedelta(minutes=5))
-        .not_valid_after(now + dt.timedelta(hours=48))
+        .not_valid_after(now + TLS_LEAF_LIFETIME)
         .add_extension(
             x509.SubjectAlternativeName([x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]),
             critical=False,
@@ -161,7 +166,7 @@ def init_run_crypto(paths: RunPaths) -> dict[str, Any]:
             ).encode("utf-8"),
         )
 
-    for role in ("broker", "mint", "pine"):
+    for role in TLS_LEAF_ROLES:
         key_pem, cert_pem = _generate_self_signed_leaf(role)
         _write_private_bytes(cdir / f"{role}.key.pem", key_pem)
         _write_private_bytes(cdir / f"{role}.cert.pem", cert_pem)
@@ -177,6 +182,76 @@ def init_run_crypto(paths: RunPaths) -> dict[str, Any]:
         (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
     )
     return {"status": "initialized", "run": paths.run, "roles": manifest["roles"]}
+
+
+def rotate_run_tls(paths: RunPaths) -> dict[str, Any]:
+    """Replace only the three TLS leaves (fresh key pair each); AEAD key bundles stay untouched.
+
+    Every new key and certificate is staged with O_EXCL and mode 0600 before any live file
+    changes; a failure while staging removes the staged files and leaves the old leaves in place.
+    Each role keeps its own key: no CA, no shared signing key. Restart serve afterwards, because
+    running peers hold the old pinned leaves in memory.
+    """
+    cdir = crypto_dir(paths)
+    if not (cdir / "crypto_manifest.json").is_file():
+        raise WireError(
+            "not_initialized",
+            f"Run '{paths.run}' has no completed crypto provisioning. Run 'python -m market init' first.",
+        )
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for role in TLS_LEAF_ROLES:
+            key_pem, cert_pem = _generate_self_signed_leaf(role)
+            for suffix, data in ((".key.pem", key_pem), (".cert.pem", cert_pem)):
+                tmp = cdir / f"{role}{suffix}.rotate"
+                tmp.unlink(missing_ok=True)  # leftover from an interrupted rotation
+                _write_private_bytes(tmp, data)
+                staged.append((tmp, cdir / f"{role}{suffix}"))
+    except BaseException:
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
+        raise
+    for tmp, final in staged:
+        os.replace(tmp, final)
+    return {
+        "status": "rotated",
+        "run": paths.run,
+        "roles": list(TLS_LEAF_ROLES),
+        "not_valid_after": tls_leaf_not_valid_after(paths, "broker").isoformat(),
+    }
+
+
+def tls_leaf_not_valid_after(paths: RunPaths, role: str) -> dt.datetime:
+    if role not in TLS_LEAF_ROLES:
+        raise WireError("invalid_role", f"Unknown TLS role '{role}'.")
+    cert_path = crypto_dir(paths) / f"{role}.cert.pem"
+    if not cert_path.is_file():
+        raise WireError("not_initialized", f"Missing TLS certificate for role '{role}'.")
+    try:
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    except ValueError as exc:
+        raise WireError("invalid_certificate", f"TLS certificate for role '{role}' is unreadable.") from exc
+    return cert.not_valid_after_utc
+
+
+def _check_tls_leaf(paths: RunPaths, role: str, min_remaining: dt.timedelta) -> None:
+    not_after = tls_leaf_not_valid_after(paths, role)
+    now = dt.datetime.now(dt.timezone.utc)
+    if not_after <= now:
+        raise WireError(
+            "tls_leaf_expired",
+            f"TLS leaf for '{role}' expired at {not_after.isoformat()}. {_ROTATE_HINT}",
+        )
+    if not_after - now < min_remaining:
+        raise WireError(
+            "tls_leaf_expiring",
+            f"TLS leaf for '{role}' expires at {not_after.isoformat()}. {_ROTATE_HINT}",
+        )
+
+
+def check_tls_leaves(paths: RunPaths, *, min_remaining: dt.timedelta = dt.timedelta(0)) -> None:
+    for role in TLS_LEAF_ROLES:
+        _check_tls_leaf(paths, role, min_remaining)
 
 
 def load_role_keys(paths: RunPaths, role: str) -> dict[str, dict[str, bytes]]:
@@ -211,6 +286,7 @@ def build_server_ssl_context(paths: RunPaths, role: str) -> ssl.SSLContext:
     key_path = cdir / f"{role}.key.pem"
     if not cert_path.is_file() or not key_path.is_file():
         raise WireError("not_initialized", f"Missing TLS certificate for role '{role}'.")
+    _check_tls_leaf(paths, role, dt.timedelta(0))
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.maximum_version = ssl.TLSVersion.TLSv1_3

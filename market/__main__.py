@@ -23,7 +23,14 @@ from market.peers import (
     run_peer_server,
 )
 from market.web import serve_app
-from market.wire import WireError, init_run_crypto
+from market.wire import (
+    TLS_SERVE_MIN_REMAINING,
+    WireError,
+    check_tls_leaves,
+    crypto_dir,
+    init_run_crypto,
+    rotate_run_tls,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -61,7 +68,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("ask-build", help="Ask Cognee about the recorded build decision.")
     sub.add_parser("check-config", help="Report boolean provider configuration readiness.")
-    sub.add_parser("init", help="Provision per-run keys and TLS certificates.")
+    p_init = sub.add_parser("init", help="Provision per-run keys and TLS certificates.")
+    p_init.add_argument(
+        "--rotate-tls",
+        action="store_true",
+        help="Replace only the short-lived TLS leaves of an initialized run; keeps the AEAD keys.",
+    )
     p_buy = sub.add_parser("buy", help="Recall memory and execute an encrypted caption purchase.")
     p_buy.add_argument(
         "--broker-port",
@@ -167,7 +179,7 @@ async def _dispatch_async(
     service = BuyerService(adapter)
 
     if args.command == "init":
-        res = init_run_crypto(adapter.paths)
+        res = rotate_run_tls(adapter.paths) if args.rotate_tls else init_run_crypto(adapter.paths)
         return 0, res
     if args.command == "load":
         res = await service.load(Path(args.offers), Path(args.brief))
@@ -217,6 +229,8 @@ async def _dispatch_async(
         return (0 if res["status"] == "selected" else 2), res
 
     if args.command == "serve":
+        if crypto_dir(adapter.paths).exists():
+            check_tls_leaves(adapter.paths, min_remaining=TLS_SERVE_MIN_REMAINING)
         await serve_app(
             adapter.paths,
             host=args.host,
