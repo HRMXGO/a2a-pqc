@@ -11,6 +11,7 @@
 #             never feedback. The served app keeps running unless RUN is the served run.
 #   switch-run RUN     serve RUN (sets MARKET_RUN in app.conf), restart, check /health reports RUN
 #   reset-run RUN      move a broken run's state aside (nothing deleted) after a failed load/feedback
+#   run-state RUN      initialized / load_attempted / loaded / built / corrected / checkpoint for RUN
 #   config    show the saved app config (and change only the keys set below), without restarting
 #   warm      (re)download + load the fastembed model into the persistent cache
 #   stop      stop the app (e.g. before CLI init/load on the served run: single memory owner)
@@ -225,17 +226,29 @@ cmd_bootstrap_run() {
   if [ "$run" = "$EFF_RUN" ] && rexec "bash $RDEPLOY/luxor_remote.sh status" 2>/dev/null | grep -q 'supervisor pid .* running'; then
     die "run '$run' is being served; stop the app first ($0 stop) so one process owns its Cognee store"
   fi
+  local st; st=$(remote run-state "$run" | grep '^run=')
+  say "before: $st"
+  case $st in *load_attempted=1*)
+    die "run '$run' already had a load attempt (the app never reloads a run); bootstrap a NEW name, see the runbook's Recovery section" ;;
+  esac
   say "bootstrapping run '$run' (live Cognee writes; never feedback)"
   remote run python -m market --run "$run" --json check-config
   remote run python -m market --run "$run" init
   remote run python -m market --run "$run" --json load
   remote run python -m market --run "$run" --json load-build
+  say "after: $(remote run-state "$run" | grep '^run=')"
   say "run '$run' loaded. Serve it with: $0 switch-run $run"
 }
 
 cmd_switch_run() {
   local run=${1:-}; valid_run "$run"
   local url; url=$(public_url); upload_tooling; configure "$url"
+  local st; st=$(remote run-state "$run" | grep '^run=')
+  say "target: $st"
+  case $st in *loaded=1*built=1*) ;; *) die "run '$run' is not loaded and built; run: $0 bootstrap-run $run" ;; esac
+  if [[ " ${EFF_PROTECTED_RUNS//,/ } " == *" $run "* ]] && [[ $st == *corrected=1* ]]; then
+    die "run '$run' is protected but already holds the F1 correction; it would open on Pine. Bootstrap a new run (Recovery)"
+  fi
   local extra="" kv
   for kv in ${EFF_APP_EXTRA_ENV:-}; do case $kv in MARKET_RUN=*) ;; *) extra+="$kv " ;; esac; done
   APP_EXTRA_ENV="${extra}MARKET_RUN=$run" configure "$url"
@@ -250,6 +263,7 @@ case "${1:-deploy}" in
   bootstrap-run) cmd_bootstrap_run "${2:-}" ;;
   switch-run) cmd_switch_run "${2:-}" ;;
   reset-run) valid_run "${2:-}"; upload_tooling; remote reset-run "$2" ;;
+  run-state) valid_run "${2:-}"; upload_tooling; remote run-state "$2" ;;
   config) url=$(public_url); upload_tooling; configure "$url"; remote conf-show ;;
   warm) remote warm ;;
   stop) remote stop ;;
@@ -262,5 +276,5 @@ case "${1:-deploy}" in
   down)
     [ "${2:-}" = "--yes" ] || die "this terminates $SANDBOX and deletes its disk + preview URLs; rerun: $0 down --yes"
     lx sandbox terminate "$SANDBOX" ;;
-  *) sed -n '2,46p' "$0"; exit 2 ;;
+  *) awk 'NR > 1 && /^set -euo/ {exit} NR > 1' "$0"; exit 2 ;;
 esac

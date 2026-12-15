@@ -6,7 +6,8 @@ Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. Implemente
 Status 14:55 PST, 2026-12-15: **P8 review fixes (trail_13 B1/I1/I2, trail_1 I4, trail_8_9_10 I2).** The P8
 verification wrote the F1 correction into `stage`, so `stage` is now the *corrected rehearsal store* and the
 live demo moves to a fresh, never-corrected run `demo` (see "Runs" and "Demo procedure"). Until the demo run is
-loaded the sandbox still serves `4fb0139` on `stage`. The final state is in "Demo run log" below.
+loaded the sandbox serves main `cb4503d` (Trail #23) on `stage`; a restart from a fresh shell kept
+`market serve` on `stage` (I1 fixed live, 14:52). The final state is in "Demo run log" below.
 
 ## Live deployment
 
@@ -53,6 +54,7 @@ deploy/luxor_deploy.sh run CMD...      # one-off command in ~/app with the app's
 deploy/luxor_deploy.sh bootstrap-run R # check-config + init + load + load-build for a NEW run R; never feedback
 deploy/luxor_deploy.sh switch-run R    # serve run R (MARKET_RUN in app.conf), restart, /health must say run=R
 deploy/luxor_deploy.sh reset-run R     # move a broken run's state aside (nothing deleted)
+deploy/luxor_deploy.sh run-state R     # initialized / load_attempted / loaded / built / corrected / checkpoint
 deploy/luxor_deploy.sh rollback        # previous release back + restart with the same app.conf; ~/state untouched
 deploy/luxor_deploy.sh warm            # re-download/load MiniLM into ~/state/models (0.1 s when cached)
 deploy/luxor_deploy.sh verify          # Python, egress (pypi/anthropic/huggingface/github), cognee import, warmup
@@ -71,6 +73,11 @@ always refused on a protected run (`PROTECTED_RUNS`, default `demo`), whether th
 or `--run`. The verifier reads the served run from `/health` before any step; its write steps (`feedback`,
 `cut`, `restore`) need `--allow-writes` and are always refused when the served run is protected. On the demo
 run only `anon page health ask buy build` are possible.
+
+`run-state` reads the app's own markers (`loading.json` is written when a load starts and never cleared,
+`ready.json` when it finishes, `build_checkpoint_id` after load-build, `expected_rule_count: 2` after F1).
+`bootstrap-run` refuses a name that already had a load attempt; `switch-run` refuses a run that is not
+loaded and built, and a protected run that is already corrected.
 
 Each run of `deploy` does the following, in about 10 s once the venv is warm:
 

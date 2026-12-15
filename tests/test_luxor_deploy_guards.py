@@ -271,5 +271,53 @@ def test_no_live_preview_url_or_luxor_ids_in_tracked_files() -> None:
 
 def test_guard_patterns_catch_the_real_shapes() -> None:
     assert PREVIEW_HOST_RE.search(b"https://" + b"a" * 32 + b"--abcdef.us.sb.luxor.sh/health")
-    assert LUXOR_ID_RE.search(b"| Sandbox | id `01a27b00-0000-7000-8000-000000000000`")
+    # Built at runtime so this file never contains a matching id itself (it is scanned too).
+    assert LUXOR_ID_RE.search(b"| Sandbox | id `" + b"01a27b00-0000-" + b"7000-8000-000000000000`")
     assert not PREVIEW_HOST_RE.search(b"https://caption-desk-demo.example")
+
+
+# ---------- run-state: switch-run/bootstrap-run read the app's own markers ----------
+
+
+def _ready(run_dir: Path, **fields: Any) -> None:
+    import json
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "crypto").mkdir(exist_ok=True)
+    (run_dir / "loading.json").write_text("{}")
+    (run_dir / "ready.json").write_text(json.dumps(fields))
+
+
+def test_run_state_reports_loaded_built_and_corrected(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    _ready(state / "demo", expected_rule_count=1, build_checkpoint_id="CP1")
+    _ready(state / "stage", expected_rule_count=2, build_checkpoint_id="CP1")
+    (state / "broken").mkdir(parents=True)
+    (state / "broken" / "loading.json").write_text("{}")  # a load that died before ready.json
+    demo = _remote(tmp_path, "run-state", "demo").stdout
+    assert "loaded=1 built=1 corrected=0 checkpoint=CP1" in demo
+    assert "corrected=1" in _remote(tmp_path, "run-state", "stage").stdout
+    broken = _remote(tmp_path, "run-state", "broken").stdout
+    assert "load_attempted=1 loaded=0 built=0" in broken
+    assert "initialized=0 load_attempted=0 loaded=0" in _remote(tmp_path, "run-state", "fresh").stdout
+
+
+def test_switch_run_refuses_unbuilt_or_corrected_protected_run(tmp_path: Path) -> None:
+    home, cli = _fake_luxor(tmp_path)
+    conf = _write_conf(home, "START_CMD=exec\\ python\\ -m\\ market\\ serve\nAPP_EXTRA_ENV=MARKET_RUN=stage\n")
+    _ready(home / "state" / "demo", expected_rule_count=2, build_checkpoint_id="CP1")  # corrected demo
+    r = _deploy(cli, home, "switch-run", "demo")
+    assert r.returncode != 0 and "already holds the F1 correction" in r.stderr
+    r = _deploy(cli, home, "switch-run", "rehearsal")  # never loaded
+    assert r.returncode != 0 and "not loaded and built" in r.stderr
+    assert "APP_EXTRA_ENV=MARKET_RUN=stage" in conf.read_text()  # served run unchanged
+    assert not (home / ".deploy" / "supervisor.pid").exists()
+
+
+def test_bootstrap_run_refuses_a_run_that_had_a_load_attempt(tmp_path: Path) -> None:
+    home, cli = _fake_luxor(tmp_path)
+    _write_conf(home, "START_CMD=exec\\ python\\ -m\\ market\\ serve\nAPP_EXTRA_ENV=MARKET_RUN=stage\n")
+    (home / "state" / "demo").mkdir(parents=True)
+    (home / "state" / "demo" / "loading.json").write_text("{}")
+    r = _deploy(cli, home, "bootstrap-run", "demo")
+    assert r.returncode != 0 and "already had a load attempt" in r.stderr

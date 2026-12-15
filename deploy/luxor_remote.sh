@@ -18,7 +18,7 @@
 # fresh shell keeps the real app instead of falling back to the smoke app (P8 review I1).
 #
 # Subcommands: unpack | install | warm | start | stop | status | logs | run <cmd...> | rollback | verify |
-#              conf-merge | conf-commit | conf-show | reset-run <run>
+#              conf-merge | conf-commit | conf-show | reset-run <run> | run-state <run>
 set -euo pipefail
 
 HOME_DIR=${HOME:-/home/tenki}
@@ -99,6 +99,27 @@ cmd_run() {
     [ "${ALLOW_WRITES:-}" = 1 ] || { log "refused: 'feedback' writes permanently into run '$target'; rerun with ALLOW_WRITES=1"; exit 3; }
   fi
   cd "$APP_DIR"; exec "$@"
+}
+
+cmd_run_state() {
+  # One line about a run's on-disk state, read from the app's own markers (market/memory.py): loading.json is
+  # written when a load starts and never cleared; ready.json appears when the load finishes; load-build adds
+  # build_checkpoint_id; the F1 feedback raises expected_rule_count from 1 to 2 (= corrected).
+  local name=${1:-}; valid_run "$name" || { log "run name must be 1-24 lowercase letters/digits"; exit 2; }
+  python3 - "$STATE/$name" "$name" <<'PY2'
+import json, os, sys
+d, name = sys.argv[1], sys.argv[2]
+r = {}
+try:
+    with open(os.path.join(d, "ready.json"), encoding="utf-8") as fh:
+        r = json.load(fh)
+except (OSError, ValueError):
+    pass
+print(f"run={name} initialized={int(os.path.isdir(os.path.join(d, 'crypto')))} "
+      f"load_attempted={int(os.path.lexists(os.path.join(d, 'loading.json')))} loaded={int(bool(r))} "
+      f"built={int(bool(r.get('build_checkpoint_id')))} corrected={int(r.get('expected_rule_count') == 2)} "
+      f"checkpoint={r.get('build_checkpoint_id') or '-'}")
+PY2
 }
 
 cmd_reset_run() {
@@ -307,5 +328,6 @@ case "${1:-}" in
   conf-commit) cmd_conf_commit ;;
   conf-show) cmd_conf_show ;;
   reset-run) cmd_reset_run "${2:-}" ;;
-  *) echo "usage: $0 unpack|install|warm|start|stop|status|logs|run <cmd...>|rollback|verify|conf-merge|conf-commit|conf-show|reset-run <run>" >&2; exit 2 ;;
+  run-state) cmd_run_state "${2:-}" ;;
+  *) echo "usage: $0 unpack|install|warm|start|stop|status|logs|run <cmd...>|rollback|verify|conf-merge|conf-commit|conf-show|reset-run <run>|run-state <run>" >&2; exit 2 ;;
 esac
