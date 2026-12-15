@@ -8,6 +8,7 @@
 #   run CMD.. one-off command in ~/app with the app's exact env, e.g.: run python -m market init
 #   warm      (re)download + load the fastembed model into the persistent cache
 #   rollback  swap back to the previous release and restart (state untouched)
+#   stop      stop the app (e.g. before CLI init/load: single memory owner); `restart` brings it back
 #   verify    platform checks (Python, egress to pypi/anthropic/huggingface, cognee install, model warmup)
 #   status | logs | url | ssh
 #   down --yes  terminate the sandbox (deletes its disk + preview URLs; NOT a mounted volume)
@@ -181,6 +182,7 @@ case "${1:-deploy}" in
   run) shift; [ $# -gt 0 ] || die "usage: $0 run <command...>"
        rexec "bash $RDEPLOY/luxor_remote.sh run $(printf '%q ' "$@")" ;;
   warm) remote warm ;;
+  stop) remote stop ;;
   rollback) remote rollback; cmd_restart ;;
   verify) preflight; ensure_sandbox; upload_tooling "$(public_url)"; remote verify ;;
   status) lx sandbox get "$SANDBOX" 2>&1 | head -n 20; remote status; lx sandbox ports --session "$SANDBOX" 2>/dev/null ;;
@@ -190,5 +192,5 @@ case "${1:-deploy}" in
   down)
     [ "${2:-}" = "--yes" ] || die "this terminates $SANDBOX and deletes its disk + preview URLs; rerun: $0 down --yes"
     lx sandbox terminate "$SANDBOX" ;;
-  *) sed -n '2,32p' "$0"; exit 2 ;;
+  *) sed -n '2,33p' "$0"; exit 2 ;;
 esac
