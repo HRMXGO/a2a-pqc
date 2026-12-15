@@ -54,8 +54,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fb.add_argument("mode", choices=("speakers",))
     p_fb.add_argument("--cap", type=int, required=True)
 
-    p_lb = sub.add_parser("load-build", help="Load reviewed build checkpoint excerpt.")
-    p_lb.add_argument("--file", default=str(REPO_ROOT / "data" / "build_decision.txt"))
+    sub.add_parser(
+        "load-build",
+        help="Operator only: load the reviewed excerpt from data/build_decision.txt once per run.",
+    )
 
     sub.add_parser("ask-build", help="Ask Cognee about the recorded build decision.")
     sub.add_parser("check-config", help="Report boolean provider configuration readiness.")
@@ -121,6 +123,19 @@ def _print_result(payload: dict[str, Any], *, as_json: bool) -> None:
             f"graph={evidence.get('graph_status')} ({len(evidence.get('graph_links', []))} links), "
             f"elapsed={elapsed} ms"
         )
+        # M2: every returned source ID, its dataset and Cognee data/chunk IDs.
+        for excerpt in evidence.get("excerpts", []):
+            parts = [
+                "  source",
+                str(excerpt.get("record_id") or "?"),
+                str(excerpt.get("dataset_name") or "?"),
+                f"dataset={str(excerpt.get('dataset_id') or '?')[:8]}",
+            ]
+            if excerpt.get("data_id"):
+                parts.append(f"data={excerpt['data_id']}")
+            if excerpt.get("chunk_id"):
+                parts.append(f"chunk={excerpt['chunk_id']}")
+            print(" ".join(parts))
         order = payload.get("order")
         if isinstance(order, dict) and order.get("vtt"):
             print(
@@ -212,7 +227,7 @@ async def _dispatch_async(
         return 0, {"status": "stopped"}
 
     if args.command == "load-build":
-        res = await service.load_build(Path(args.file))
+        res = await service.load_build()
         return 0, res
     if args.command == "ask-build":
         res = await service.ask_build()
@@ -236,6 +251,11 @@ def run_cli(
         code, payload = asyncio.run(_dispatch_async(args, adapter_factory))
     except (MemoryError, WireError, EvidenceError) as exc:
         payload = error_payload(exc.code, exc.message, pid=os.getpid())
+        _print_result(payload, as_json=args.as_json)
+        return 1
+    except Exception:
+        # Never print a traceback, path or exception text (v2.1:150).
+        payload = error_payload("internal_error", "Unexpected internal error.", pid=os.getpid())
         _print_result(payload, as_json=args.as_json)
         return 1
     _print_result(payload, as_json=args.as_json)

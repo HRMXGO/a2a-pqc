@@ -60,9 +60,9 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
     async def _run() -> None:
         cluster = await _start_inprocess_cluster(paths, base_port)
         sdk = FakeCogneeSDK()
-        adapter = MemoryAdapter(paths, sdk=sdk)
+        adapter = MemoryAdapter(paths, sdk=sdk, build_excerpt_path=build)
         await adapter.load_seeds(offers, brief)
-        await adapter.load_build_decision(build)
+        await adapter.load_build_decision()
         client = MarketplaceClient(paths, broker_port=cluster["broker_port"])
         service = BuyerService(adapter, client=client)
         backend = InProcessBuyerBackend(service, initial_pid=4100)

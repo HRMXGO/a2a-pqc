@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import hmac
+import logging
 import os
 import signal
 from pathlib import Path
@@ -17,6 +18,7 @@ from market.peers import DEFAULT_BASE_PORT, BuyerWorkerController, PeerCluster
 from market.wire import WireError, strict_loads_json
 
 APP_ID = "caption-market"
+_LOG = logging.getLogger(__name__)
 MAX_API_BODY_BYTES = 4096
 CSRF_HEADER = "X-Caption-Desk"
 CSRF_VALUE = "1"
@@ -185,7 +187,11 @@ async def _parse_api_body(request: web.Request) -> dict[str, Any]:
     raw = b"".join(chunks)
     if not raw.strip():
         return {}
-    return strict_loads_json(raw, max_bytes=MAX_API_BODY_BYTES)
+    try:
+        return strict_loads_json(raw, max_bytes=MAX_API_BODY_BYTES)
+    except WireError as exc:
+        # JSON codes map to 502 for peer output; a bad client body is a 400.
+        raise WireError("bad_request", "Request body must be one UTF-8 JSON object.") from exc
 
 
 def create_web_app(
@@ -250,6 +256,18 @@ def create_web_app(
         except web.HTTPException as exc:
             _apply_security_headers(exc, request.path)
             raise
+        except Exception as exc:
+            # Safe JSON 500: no traceback or exception text reaches the client.
+            _LOG.error(
+                "internal_error on %s %s (%s)", request.method, request.path, type(exc).__name__
+            )
+            resp = _json_error(
+                "internal_error",
+                "Unexpected internal error.",
+                run=paths.run,
+                pid=backend.pid,
+                status=500,
+            )
         _apply_security_headers(resp, request.path)
         return resp
 

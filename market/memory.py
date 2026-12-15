@@ -26,7 +26,10 @@ from market.buyer import (
 )
 
 RUN_NAME_RE = re.compile(r"^[a-z0-9]{1,24}$")
-CHECKPOINT_LINE_RE = re.compile(r"^CHECKPOINT\s+([A-Z0-9]{10,40}):\s+(.+)$", re.DOTALL)
+# One line: "CHECKPOINT <26-char Crockford ULID>: <summary>".
+CHECKPOINT_LINE_RE = re.compile(r"^CHECKPOINT ([0-7][0-9A-HJKMNP-TV-Z]{25}): (\S.*)$")
+# The only excerpt load-build reads: the reviewed sample committed in the repo.
+DEFAULT_BUILD_EXCERPT_PATH = Path(__file__).resolve().parent.parent / "data" / "build_decision.txt"
 _SECRET_LEAK_RE = re.compile(r"(sk-ant-|sk-proj-|LLM_API_KEY=|ANTHROPIC_API_KEY=)")
 
 RECALL_QUERY = "Harbor WebVTT offers, requirements and producer corrections"
@@ -357,11 +360,13 @@ def parse_build_excerpt(raw: str) -> tuple[str, str]:
             "invalid_build_excerpt",
             "Build excerpt contains disallowed credential markers.",
         )
+    if len(text.splitlines()) != 1:
+        raise MemoryError("invalid_build_excerpt", "Build excerpt must be a single line.")
     match = CHECKPOINT_LINE_RE.fullmatch(text)
     if not match:
         raise MemoryError(
             "invalid_build_excerpt",
-            "Build excerpt must start with 'CHECKPOINT <ID>: <summary>'.",
+            "Build excerpt must be 'CHECKPOINT <26-character ULID>: <summary>'.",
         )
     checkpoint_id, body = match.groups()
     cleaned_body = " ".join(body.split())
@@ -508,8 +513,14 @@ class MemoryAdapter:
         dotenv_path: Path | None = None,
         read_timeout_s: float = READ_TIMEOUT_S,
         write_timeout_s: float = WRITE_TIMEOUT_S,
+        build_excerpt_path: Path | None = None,
     ) -> None:
         self.paths = paths
+        self._build_excerpt_path = (
+            Path(build_excerpt_path).resolve()
+            if build_excerpt_path is not None
+            else DEFAULT_BUILD_EXCERPT_PATH
+        )
         self._sdk = sdk
         self._dotenv_path = dotenv_path
         self._read_timeout_s = read_timeout_s
@@ -520,6 +531,10 @@ class MemoryAdapter:
     def cutoff(self) -> bool:
         # Persisted under run_dir so restarts and other processes see the same flag.
         return read_cutoff_flag(self.paths)
+
+    @property
+    def build_excerpt_path(self) -> Path:
+        return self._build_excerpt_path
 
     def set_cutoff(self, enabled: bool) -> dict[str, Any]:
         cut = write_cutoff_flag(self.paths, bool(enabled))
@@ -789,16 +804,22 @@ class MemoryAdapter:
                     "already_loaded",
                     f"Run '{self.paths.run}' is already loaded. Choose a fresh run name to reload.",
                 )
-            offer_lines = [
-                line.strip()
-                for line in offers_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
-            brief_lines = [
-                line.strip()
-                for line in brief_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
+            try:
+                offer_lines = [
+                    line.strip()
+                    for line in offers_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                brief_lines = [
+                    line.strip()
+                    for line in brief_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            except (OSError, UnicodeDecodeError) as exc:
+                raise MemoryError(
+                    "invalid_seed_files",
+                    "Seed files could not be read as UTF-8 text files.",
+                ) from exc
             try:
                 parsed_offers = [parse_offer_record(line) for line in offer_lines]
                 parsed_rules = [parse_rule_record(line) for line in brief_lines]
@@ -1032,20 +1053,33 @@ class MemoryAdapter:
             verified["feedback_text"] = f1_text
             return verified
 
-    async def load_build_decision(self, excerpt_path: Path) -> dict[str, Any]:
+    async def load_build_decision(self) -> dict[str, Any]:
+        """Remember the reviewed excerpt from the adapter's fixed path, once per run."""
         self._require_connected()
         if self._lock.locked():
             raise MemoryError("memory_busy", "Another memory operation is already in progress.")
         async with self._lock:
             ready = self.read_readiness()
+            if ready.get("build_dataset_id"):
+                raise MemoryError(
+                    "already_loaded",
+                    f"Run '{self.paths.run}' already has a reviewed build decision. "
+                    "Choose a fresh run name to reload.",
+                )
+            excerpt_path = self._build_excerpt_path
             if not excerpt_path.is_file():
                 raise MemoryError(
                     "missing_build_excerpt",
                     "Reviewed build excerpt file was not found.",
                 )
-            checkpoint_id, normalized = parse_build_excerpt(
-                excerpt_path.read_text(encoding="utf-8")
-            )
+            try:
+                raw_excerpt = excerpt_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise MemoryError(
+                    "invalid_build_excerpt",
+                    "Reviewed build excerpt could not be read as UTF-8 text.",
+                ) from exc
+            checkpoint_id, normalized = parse_build_excerpt(raw_excerpt)
             sdk = self._get_sdk()
             t0 = time.perf_counter()
             build_uuid = await self._remember_one(
