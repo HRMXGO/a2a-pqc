@@ -59,3 +59,8 @@ against the cited plan lines, problem statement line 296 and the installed cogne
 - Round-1 scores of claude v2: antigravity 8.45, codex 8.00 (under the bar).
 - v2.1: `plans/claude/a2a_pqc_marketplace_20261215_120129_v2.1.md` answers every deduction (R1–R14) and folds in the
   coordinator update: hard finish 16:10, our own web page, Luxor sandbox via LUXTR (R15).
+
+## Cross-scoring, round 2 (claude as scorer, 2026-12-15 12:12 PST)
+- codex v2.1: 9.80 → `plans/claude/score_codex_v2.1_20261215_121100.md` (round-1: 5 fixed, 1 partly)
+- antigravity v2.1: 8.10 → `plans/claude/score_antigravity_v2.1_20261215_121029.md` (round-1: 8 fixed, 1 partly, 1 not;
+  new: no Luxor deploy contract, window planned to 16:30, unauthenticated tenant header)
