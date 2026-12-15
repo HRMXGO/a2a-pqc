@@ -25,7 +25,7 @@ Without persistent memory, a buyer repeatedly picks the cheapest offer and the p
    - **Scope & Trust Limit:** Single-operator demo on loopback peers with pre-provisioned per-seller symmetric keys; no post-quantum application KEM, third-party JWS signatures, or isolation against a compromised OS account.
 3. **App-served one-page UI (`market/web.py`, `market/static/`)**:
    - Vanilla HTML, CSS, and JS served directly by aiohttp (no frontend toolchain, no external CDN, restrictive CSP, no `innerHTML` or `localStorage`).
-   - Three columns: **Marketplace** (job + seller cards + Buy captions + Update workshop rule), **Decision timeline** (measured timings, **Connection** & **Sealed message** badges, cue preview + WebVTT download), and **Memory** (sources, returned excerpts, clickable graph links).
+   - Three columns: **Marketplace** (job + seller cards + Buy captions + Update workshop rule), **Decision timeline** (measured timings, **Connection** & **Sealed message** badges, cue preview + WebVTT download; the Connection badge's TLS versions come from the order's own connections, while each hop's key-exchange group comes from a separate verified handshake probe with the same `SSLContext` and is labelled as such), and **Memory** (sources, returned excerpts, clickable graph links).
    - Three large demo controls: **Restart buyer** (replaces the isolated Cognee-owning child process with a verified new PID), **Cut Cognee** / **Restore Cognee** (reversible persisted disconnect proving refusal with zero seller traffic), and **Ask about our build** (fresh Cognee recall on `caption_build_v1`).
 
 ## Entire Build Decision Story (M4)
@@ -76,7 +76,7 @@ python -m market ask
 python -m market serve
 ```
 
-Open `http://127.0.0.1:8000` (exposed mode `HOST=0.0.0.0` requires `MARKET_DEMO_PASSWORD` for HTTP Basic Auth; only `GET /health` is unauthenticated and returns `{"status": "ok", "app": "caption-market", ...}`).
+Open `http://127.0.0.1:8000` (exposed mode `HOST=0.0.0.0` requires `MARKET_DEMO_PASSWORD` for HTTP Basic Auth; only `GET /health` is unauthenticated and returns `{"status": "ok", "app": "caption-market", ...}`; the page reads the persisted Cognee cutoff from the authenticated `GET /api/state` on load, so a reload never inverts the memory toggle).
 
 CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = refused `no_eligible_seller` or argparse usage):
 - `python -m market ask` — live Cognee recall, returned source IDs & ranking

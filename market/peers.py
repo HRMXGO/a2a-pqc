@@ -417,6 +417,27 @@ def create_broker_app(
     return app
 
 
+GROUP_SOURCE = "handshake_probe"
+
+
+def connection_badge(hop1_tls: str, hop1_group: str, hop2_tls: str, hop2_group: str) -> dict[str, str]:
+    """Build the order's Connection badge.
+
+    TLS versions come from the connections that carried this order. Each hop's key-exchange
+    group comes from a separate verified handshake with the same SSLContext (hop 1 once per
+    client, hop 2 once at broker startup), so the badge labels it as probe evidence rather
+    than claiming it was observed on the order's own connection.
+    """
+    return {
+        "hop1_tls": hop1_tls,
+        "hop1_group": hop1_group,
+        "hop2_tls": hop2_tls,
+        "hop2_group": hop2_group,
+        "group_source": GROUP_SOURCE,
+        "label": f"{hop1_tls} -> {hop2_tls} (handshake probe groups: {hop1_group} / {hop2_group})",
+    }
+
+
 class MarketplaceClient:
     """Buyer-side verified TLS 1.3 + AES-256-GCM A2A client with connection reuse."""
 
@@ -615,13 +636,7 @@ class MarketplaceClient:
             "cue_previews": cue_previews,
             "order_elapsed_ms": elapsed_ms,
             "badges": {
-                "connection": {
-                    "hop1_tls": hop1_tls,
-                    "hop1_group": hop1_group,
-                    "hop2_tls": relay_diag["hop2_tls"],
-                    "hop2_group": hop2_group,
-                    "label": f"{hop1_tls} ({hop1_group}) -> {relay_diag['hop2_tls']} ({hop2_group})",
-                },
+                "connection": connection_badge(hop1_tls, hop1_group, relay_diag["hop2_tls"], hop2_group),
                 "sealed_message": {
                     "suite": SUITE_ID,
                     "order_prefix_b64": relay_diag["order_prefix_b64"],
@@ -968,7 +983,12 @@ class BuyerWorkerController:
         self._proc = proc
         self._req_w = os.fdopen(req_w, "w", encoding="utf-8", buffering=1)
         self._resp_r = os.fdopen(resp_r, "r", encoding="utf-8", buffering=1)
-        res = await self._rpc_unlocked({"op": "ping"}, timeout_s=10.0)
+        try:
+            res = await self._rpc_unlocked({"op": "ping"}, timeout_s=10.0)
+        except BaseException:
+            # A timed-out or broken ping must not leave the child running.
+            await self._stop_unlocked()
+            raise
         if not res.get("ok"):
             await self._stop_unlocked()
             raise WireError("worker_unavailable", "Buyer worker failed startup ping.")
