@@ -4,7 +4,18 @@ Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. The app pl
 so the deploy is app-agnostic: it runs whatever uvicorn target (`APP_MODULE`) or command (`START_CMD`) the
 chosen plan ships, and falls back to `deploy/smoke_app.py` (a FastAPI `/health` app) until the app exists.
 
-Status: step 1 (CLI + docs) done. Steps 2-4 below are filled in as they complete.
+Status: step 1 (CLI + docs) done; step 2 (sandbox) done; step 3 public /health done 12:33 PST.
+
+## Live deployment
+
+| Item | Value |
+|---|---|
+| Public URL | https://onpc6orhoecjhrkcs26levhc6nbzw2fg--ednmwp.us.sb.luxor.sh (health: `/health`) |
+| Sandbox | name `a2a-pqc`, id `01a27b66-4b4d-77e6-985c-061f3aafe62a`, 2 vCPU / 4096 MB / 10 GiB, created 2026-12-15 12:30 PST |
+| Lifetime | `timeout_at` 2026-12-16 20:30 UTC (24h, not sticky); after that it pauses (disk + memory kept) |
+| Credits | $100.00 event credits, $0 paid (12:30 PST); no payment, top-up or upgrade done |
+| Network | `RESTRICTED` (`NEVER_PURCHASED`): an allowlist, not a block. Verified 200/401 from pypi.org, github.com, api.openai.com, generativelanguage.googleapis.com; example.com does not resolve. An LLM/embedding provider not on the list will fail: test it with `luxor sandbox exec --session a2a-pqc -c 'curl -sS -o /dev/null -w %{http_code} https://HOST'` before relying on it. Full network needs a credit purchase: coordinator decision. |
+| Guest | Ubuntu 24.04.5 x86_64, user `tenki`, HOME `/home/tenki`, system Python 3.12.3, `uv` preinstalled; app venv is uv Python 3.13.14 |
 
 ## 1. Luxor CLI facts (luxor v2.27.2, `~/.local/bin/luxor`, API https://api.luxor.ai)
 
