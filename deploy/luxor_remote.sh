@@ -77,9 +77,12 @@ cmd_unpack() {
   base64 -d "$DEPLOY_DIR/bundle.tgz.b64" | tar -xzf - -C "$APP_DIR.new"
   rm -f "$DEPLOY_DIR/bundle.tgz.b64"
   ln -sfn "$VENV" "$APP_DIR.new/.venv"
-  if [ -d "$APP_DIR" ]; then rm -rf "$APP_DIR.prev"; mv "$APP_DIR" "$APP_DIR.prev"; fi
+  if [ -d "$APP_DIR" ]; then
+    rm -rf "$APP_DIR.prev"; mv "$APP_DIR" "$APP_DIR.prev"
+    if [ -f "$DEPLOY_DIR/RELEASE" ]; then mv "$DEPLOY_DIR/RELEASE" "$DEPLOY_DIR/RELEASE.prev"; else echo unknown >"$DEPLOY_DIR/RELEASE.prev"; fi
+  fi
   mv "$APP_DIR.new" "$APP_DIR"
-  [ -f "$DEPLOY_DIR/RELEASE.new" ] && { [ -f "$DEPLOY_DIR/RELEASE" ] && mv "$DEPLOY_DIR/RELEASE" "$DEPLOY_DIR/RELEASE.prev"; mv "$DEPLOY_DIR/RELEASE.new" "$DEPLOY_DIR/RELEASE"; }
+  if [ -f "$DEPLOY_DIR/RELEASE.new" ]; then mv "$DEPLOY_DIR/RELEASE.new" "$DEPLOY_DIR/RELEASE"; else echo unknown >"$DEPLOY_DIR/RELEASE"; fi
   chmod 600 "$ENVFILE" 2>/dev/null || true
   log "release $(cat "$DEPLOY_DIR/RELEASE" 2>/dev/null || echo '?'): $(find "$APP_DIR/" -type f | wc -l | tr -d ' ') files in $APP_DIR"
 }
@@ -87,10 +90,10 @@ cmd_unpack() {
 cmd_rollback() {
   [ -d "$APP_DIR.prev" ] || { log "no previous release to roll back to"; exit 1; }
   mv "$APP_DIR" "$APP_DIR.rb"; mv "$APP_DIR.prev" "$APP_DIR"; mv "$APP_DIR.rb" "$APP_DIR.prev"
-  if [ -f "$DEPLOY_DIR/RELEASE.prev" ]; then
-    mv "$DEPLOY_DIR/RELEASE" "$DEPLOY_DIR/RELEASE.rb" 2>/dev/null || true
-    mv "$DEPLOY_DIR/RELEASE.prev" "$DEPLOY_DIR/RELEASE"; mv "$DEPLOY_DIR/RELEASE.rb" "$DEPLOY_DIR/RELEASE.prev" 2>/dev/null || true
-  fi
+  [ -f "$DEPLOY_DIR/RELEASE" ] || echo unknown >"$DEPLOY_DIR/RELEASE"
+  [ -f "$DEPLOY_DIR/RELEASE.prev" ] || echo unknown >"$DEPLOY_DIR/RELEASE.prev"
+  mv "$DEPLOY_DIR/RELEASE" "$DEPLOY_DIR/RELEASE.rb"; mv "$DEPLOY_DIR/RELEASE.prev" "$DEPLOY_DIR/RELEASE"
+  mv "$DEPLOY_DIR/RELEASE.rb" "$DEPLOY_DIR/RELEASE.prev"
   log "rolled back to release $(cat "$DEPLOY_DIR/RELEASE" 2>/dev/null || echo '?') (state in $STATE untouched)"
 }
 
