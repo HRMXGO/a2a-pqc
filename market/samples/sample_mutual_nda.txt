@@ -1,0 +1,25 @@
+SAMPLE DATA ONLY. A fictional contract written from scratch for a software demo. The companies are invented. This is not legal advice.
+
+MUTUAL NON-DISCLOSURE AGREEMENT
+
+This Mutual Non-Disclosure Agreement (the "Agreement") is made on 2 March 2026 between Quillmoor Analytics, Inc., a Delaware corporation ("Quillmoor"), and Fernhollow Robotics Ltd., a company registered in England and Wales ("Fernhollow"). Each is a "Party".
+
+1. Purpose. The Parties wish to share information to evaluate a possible joint warehouse-robotics product (the "Purpose").
+
+2. Confidential Information. "Confidential Information" means all information disclosed by either Party, in any form, whether or not it is marked or identified as confidential.
+
+3. Obligations. The receiving Party shall keep Confidential Information secret, use it only for the Purpose, and share it only with employees who need to know it.
+
+4. Term and Renewal. This Agreement has an initial term of three (3) years and renews automatically for successive three (3) year terms unless a Party gives written notice of non-renewal at least one hundred eighty (180) days before the end of the then-current term.
+
+5. Termination. Quillmoor may terminate this Agreement at any time for convenience on ten (10) days' written notice. Fernhollow may terminate this Agreement only for a material breach by Quillmoor that remains uncured for ninety (90) days.
+
+6. Survival. The obligations in Section 3 survive any termination or expiry of this Agreement indefinitely.
+
+7. Liability. Fernhollow shall indemnify Quillmoor against all losses, damages and costs arising from any breach of this Agreement, and Fernhollow's liability under this Agreement is unlimited.
+
+8. Assignment. Quillmoor may assign this Agreement to any person without consent. Fernhollow may not assign this Agreement without Quillmoor's prior written consent.
+
+9. Governing Law. This Agreement is governed by the laws of the State of Delaware. The state and federal courts located in Wilmington, Delaware have exclusive jurisdiction, and Fernhollow waives any objection to that venue.
+
+10. Entire Agreement. This Agreement is the entire agreement between the Parties about its subject matter.
