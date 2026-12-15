@@ -62,6 +62,7 @@ Coverage gate (threshold `>= 85%` per file and overall): **PASS (91.17% overall;
 
 - **Pending gate (P2L):** Live Anthropic Opus 5.5 + Cognee `remember`/`recall`/restart proof awaits explicit coordinator authorization for paid API calls.
 - Real Cognee `metadata["evidence"]` graph-edge shape on the tiny synthetic records will be verified empirically in P2L (with genuine graph-engine inspection fallback already implemented).
+  - **Correction (Trail #3 review fixes, 2026-12-15):** the graph-engine inspection fallback never ran in production and would have read the global graph with mis-scoped dataset labels. It has been removed. P2L must prove a real `graph_edge` (both node IDs and a relationship) in `metadata["evidence"]` for *each* of the offers and rules datasets; load and feedback now refuse readiness with `graph_unverified` otherwise. See `reviews/trail_3_fixes.md`.
 
 ## Completion Verdict
 

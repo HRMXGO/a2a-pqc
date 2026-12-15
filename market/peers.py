@@ -16,7 +16,7 @@ import aiohttp
 from aiohttp import web
 
 from market.buyer import SAMPLE_CUES, EvidenceError, render_webvtt, validate_webvtt
-from market.memory import RunPaths
+from market.memory import RunPaths, read_cutoff_flag, write_cutoff_flag
 from market.wire import (
     A2A_VERSION,
     EXTENSION_URI,
@@ -882,8 +882,8 @@ async def run_buyer_worker_loop(
 class BuyerWorkerController:
     """Supervises the single restartable Cognee-owning buyer child process.
 
-    Keeps the cutoff flag in the parent controller so buyer restarts never
-    silently restore memory access.
+    Keeps the cutoff flag in the parent controller, persisted 0600 under run_dir,
+    so buyer restarts and other processes never silently restore memory access.
     """
 
     def __init__(
@@ -899,7 +899,6 @@ class BuyerWorkerController:
         self.repo_root = repo_root or Path(__file__).resolve().parent.parent
         self._extra_env = dict(extra_env or {})
         self._lock = asyncio.Lock()
-        self._cutoff = False
         self._proc: subprocess.Popen[bytes] | None = None
         self._req_w: Any = None
         self._resp_r: Any = None
@@ -907,18 +906,18 @@ class BuyerWorkerController:
 
     @property
     def cutoff(self) -> bool:
-        return self._cutoff
+        return read_cutoff_flag(self.paths)
 
     @property
     def pid(self) -> int | None:
         return self._pid
 
     def set_cutoff(self, enabled: bool) -> dict[str, Any]:
-        self._cutoff = bool(enabled)
+        cut = write_cutoff_flag(self.paths, bool(enabled))
         return {
-            "cutoff": self._cutoff,
-            "status": "disconnected" if self._cutoff else "connected",
-            "message": "Memory disconnected" if self._cutoff else "Memory connected",
+            "cutoff": cut,
+            "status": "disconnected" if cut else "connected",
+            "message": "Memory disconnected" if cut else "Memory connected",
             "pid": self._pid,
         }
 
@@ -1028,7 +1027,7 @@ class BuyerWorkerController:
     async def call(self, op: str, **kwargs: Any) -> dict[str, Any]:
         if op not in ALLOWED_WORKER_OPS or op == "shutdown":
             raise WireError("bad_request", "Operation is not allowlisted.")
-        if op in ("ask", "buy", "feedback", "ask_build") and self._cutoff:
+        if op in ("ask", "buy", "feedback", "ask_build") and self.cutoff:
             raise WireError("memory_disconnected", "Memory disconnected")
         if self._lock.locked():
             raise WireError("memory_busy", "Another buyer operation is already in progress.")
@@ -1053,5 +1052,5 @@ class BuyerWorkerController:
                 "status": "restarted",
                 "old_pid": old_pid,
                 "new_pid": new_pid,
-                "cutoff": self._cutoff,
+                "cutoff": self.cutoff,
             }
