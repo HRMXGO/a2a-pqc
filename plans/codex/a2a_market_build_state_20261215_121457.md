@@ -1,10 +1,10 @@
-# Caption Desk · build state
-
 **Opened 2026-12-15 12:14:57 PST -0800 · A2A_PQC · Codex handoff batch · no implementation yet**
 
 Lane `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC` on `A2A_PQC`
 
 Lane base `0831f3287e403e3a15baa3a5ea87c6789cbbf375` (main) · audit baseline `7fb75b8a694c4dee3a28c30ca0e7e845308e7805` · HEAD at writing `f8af2f6995ff61e1bab103261a8f97c9507d8403`.
+
+**Coordinator addendum · 12:16 PST.** The one-page UI is mandatory. Show the job and two agents with status, the timed hire/refusal decision and returned Cognee sources, excerpts and graph links. Include large **Restart buyer**, **Cut Cognee** and **Ask about our build** controls. Each order needs two badges for its negotiated TLS group and a preview of its sealed ciphertext. Use simple, plain-language labels. No Waka or frontend toolchain. The build question and reviewed checkpoint ingestion move from stretch into core. See the paired handoff for the revised process boundary.
 
 **Owner from Phase 1** — Antigravity, Gemini 4 Neon (XHigh), in this lane. Update this exact file in place. Pair it with the [implementation handoff](a2a_market_handoff_20261215_121457.md) and [selected v2.1](a2a_market_20261215_120859_v2.1.md) (`71da73c`, 9.30 / 9.80, mean 9.55). This is the live implementation index. Preserve the earlier planner history.
 
@@ -22,12 +22,12 @@ Update after every phase, interruption or change of owner. Replace “pending”
 | PST target | Phase and exit proof | State | Report / SHA / checkpoint | Integration / coverage / timing |
 |---|---|---|---|---|
 | 12:55 | P1 · ignores, environment, two sample sources, offline policy and first test | ready to start | — | not run |
-| 13:15 | P2 · SDK adapter and readiness checks offline | pending | — | not run |
+| 13:15 | P2 · SDK adapter, safe evidence view, separate build dataset and readiness checks offline | pending | — | not run |
 | Earliest approved slot, aim 13:15 | P2L · live write/read, graph proof, exit and fresh ask with seeds unavailable | pending provider | — | not run |
-| 13:30 | P3 · joined facts, ranking, cap and omission refusals, CLI | pending | — | not run |
-| 13:55 | P4 · keys, verified TLS, authenticated orders, negative tests | pending | — | not run |
-| 14:25 | P5 · broker, two sellers, A2A, correct VTT, paired latency runs | pending | — | not run |
-| 14:50 | P6 · app-served page and changed hire, recording any allowed cut | pending | — | not run |
+| 13:30 | P3 · joined facts, ranking, cap and omission refusals, CLI and actual build decision candidate | pending | — | not run |
+| 13:55 | P4 · keys, verified TLS with group evidence, sealed orders, safe preview and negatives | pending | — | not run |
+| 14:25 | P5 · persistent peers, restartable buyer, A2A, correct VTT, paired latency runs | pending | — | not run |
+| 14:50 | P6 · three-column app page, three required controls, two badges, changed hire or disclosed feedback cut | pending | — | not run |
 | 15:10 | P7 · live restart, ablations, browser, security, coverage, README and decision evidence | pending | — | not run |
 | 15:30 | P8 · integration with LUXTR and frozen green SHA | pending | — | not run |
 | 15:50 | Delivery · authorized sandbox, HTTPS, persistence, buyer restart and separate remote reader | pending | — | not run |
@@ -40,13 +40,13 @@ P2L stays visible if the key is late. Independent offline work may proceed. A fa
 | Item / owner | Initial evidence | Next evidence to record |
 |---|---|---|
 | Provider / user and implementer | `.env` absent at 12:14, user adding key | Presence and authorization only, provider/model names, real CHUNKS shape and graph readback, no secrets |
-| Memory / implementer | No loaded run | Private run label, dataset IDs, readiness, observed PIDs, selected agents and results after ablation |
+| Memory / implementer | No loaded run | Private run label, two domain UUIDs plus build UUID, fresh PID, actual hire, refusal with Cognee cut, restored hire and sourced build answer |
 | Performance / implementer | v2.1 lines 198–208. Setup-only median 19.136 ms fresh vs 0.0664 ms resident | Equal-operation cold/warm recall, full encrypted order, median/p95, failures, actual speed factors, correct-output impact |
 | Security / implementer | No tests or scans run | Focused/full commands, per-file coverage and omissions, SAST/SCA results, fixes and reruns |
 | Entire / implementer and owner | Enabled git-refs, no remote at handoff. Local commits only | Phase trailers, real build decision SHA/ID, safe outgoing review, authorized remote SHA and independent checkpoint open |
 | Eligibility / coordinator | Native Entire required by user. Two source-rule copies differ | Confirm accepted native route, first-edit chronology and kickoff check. Keep GitHub off. |
 | Luxor / LUXTR | [Runbook](../deploy/luxor_runbook.md), `deploy/luxor_deploy.sh`, `deploy/luxor_remote.sh`, `deploy/smoke_app.py` | Resource and egress check, approved deploy SHA, actual app health, protected URL reference, different PID after restart without load, rollback option |
-| Demo / coordinator | No runtime proof yet | Readiness of each M1–M5 row, UI result and download, summary, checkpoint highlight, actual cuts and any open blocker |
+| Demo / coordinator | No runtime proof yet | M1–M5, browser at desktop and mobile widths, excerpts/links, before/after PIDs, no relay request during cutoff, restored recall, build ID and both badges, download, summary, cuts and blockers |
 
 **Paths.** Brief `plans/BRIEF.md`, selection rules `plans/SCORING.md`, build commands and constraints in the linked handoff and plan. Future reports go in `plans/antigravity/a2a_market_phase_<N>_<slug>_<YYYYMMDD_HHMMSS>.md`. Keep raw logs and timing files in ignored `.market-state/<run>/logs/`. Link only safe summaries here. List any additional scripts, test fixtures, branch shifts and obligations here as they arise.
 
