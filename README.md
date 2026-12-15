@@ -76,6 +76,8 @@ python -m market ask
 python -m market serve
 ```
 
+**TLS leaf lifetime:** `init` issues short-lived TLS leaves that expire **48 h after `init`** or after the last rotation (`--rotate-tls` prints the new `not_valid_after`). `serve` refuses to start when any leaf has less than 1 h left (`tls_leaf_expiring` / `tls_leaf_expired`), and a peer never serves an expired leaf. To renew, stop `serve` and run `python -m market init --rotate-tls`. This replaces only the three TLS leaves, each with a fresh P-256 key, and keeps the AES-256-GCM key bundles, the run and its Cognee memory. Then start `serve` again: running peers keep the old pinned leaves in memory.
+
 Open `http://127.0.0.1:8000` (exposed mode `HOST=0.0.0.0` requires `MARKET_DEMO_PASSWORD` for HTTP Basic Auth; only `GET /health` is unauthenticated and returns `{"status": "ok", "app": "caption-market", ...}`; the page reads the persisted Cognee cutoff from the authenticated `GET /api/state` on load, so a reload never inverts the memory toggle).
 
 CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = refused `no_eligible_seller` or argparse usage):
@@ -150,3 +152,5 @@ python -m pytest -q tests/test_orjson_advisory.py
 ## Deployment (Luxor Sandbox)
 
 Cloud deployment to Luxor (`deploy/` and `plans/deploy/`) is owned by **LUXTR**; see [plans/deploy/luxor_runbook.md](plans/deploy/luxor_runbook.md) for the live sandbox interface and verification steps.
+
+**Expiry deadline on Luxor:** the hosted demo stops passing TLS verification 48 h after `deploy/luxor_deploy.sh run python -m market init`. Before that deadline (and before judging), rotate in place: `deploy/luxor_deploy.sh stop`, `deploy/luxor_deploy.sh run python -m market init --rotate-tls`, `deploy/luxor_deploy.sh restart`. Do not delete `crypto/` or switch to a new run name: the run name also scopes the Cognee memory.

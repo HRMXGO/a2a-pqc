@@ -431,6 +431,9 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "not_initialized": 503,
     "invalid_keys": 503,
     "invalid_key": 503,
+    "invalid_certificate": 503,
+    "tls_leaf_expired": 503,
+    "tls_leaf_expiring": 503,
     # Timeouts.
     "memory_timeout": 504,
     "peer_timeout": 504,
