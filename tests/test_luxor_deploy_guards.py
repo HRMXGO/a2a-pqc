@@ -295,8 +295,8 @@ def test_run_state_reports_loaded_built_and_corrected(tmp_path: Path) -> None:
     (state / "broken").mkdir(parents=True)
     (state / "broken" / "loading.json").write_text("{}")  # a load that died before ready.json
     demo = _remote(tmp_path, "run-state", "demo").stdout
-    assert "loaded=1 built=1 corrected=0 checkpoint=CP1" in demo
-    assert "corrected=1" in _remote(tmp_path, "run-state", "stage").stdout
+    assert "loaded=1 built=1 rules=1 corrected=0 checkpoint=CP1" in demo
+    assert "rules=2 corrected=1" in _remote(tmp_path, "run-state", "stage").stdout
     broken = _remote(tmp_path, "run-state", "broken").stdout
     assert "load_attempted=1 loaded=0 built=0" in broken
     assert "initialized=0 load_attempted=0 loaded=0" in _remote(tmp_path, "run-state", "fresh").stdout

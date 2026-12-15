@@ -34,7 +34,12 @@ from tests.test_memory import FakeCogneeSDK
 LUXOR_ORIGIN = "https://caption-desk-demo.example"
 
 
-def _free_port_block(count: int = 4) -> int:
+# serve + one port per peer (broker and each seller), with headroom so adding a seller cannot push a peer
+# outside the reserved block.
+PORT_BLOCK = 8
+
+
+def _free_port_block(count: int = PORT_BLOCK) -> int:
     """A random free block below the ephemeral range. Several worktrees run this suite on the same host at
     once, so a fixed start (29300) let concurrent runs race for the same block between check and bind."""
     sockets: list[socket.socket] = []
@@ -226,7 +231,7 @@ def test_buyer_worker_scrubs_demo_password_and_serve_sigterm(
         monkeypatch.setenv("MARKET_DEMO_USER", "producer")
         monkeypatch.setattr(subprocess, "Popen", spy_popen)
 
-        base = _free_port_block(4)
+        base = _free_port_block()
         worker = BuyerWorkerController(paths, broker_port=base + 1, repo_root=repo_root)
         try:
             pid = await worker.start()
@@ -273,11 +278,11 @@ def test_buyer_worker_scrubs_demo_password_and_serve_sigterm(
                 proc.kill()
                 proc.wait(timeout=5.0)
             attempts.append(
-                f"ports {base}-{base + 3}: exit {proc.returncode}; stderr tail: "
+                f"ports {base}-{base + PORT_BLOCK - 1}: exit {proc.returncode}; stderr tail: "
                 + err_path.read_text(errors="replace")[-1500:]
             )
             proc = None
-            base = _free_port_block(4)
+            base = _free_port_block()
         assert proc is not None and health is not None, "serve never became healthy:\n" + "\n".join(attempts)
         try:
             assert health["app"] == APP_ID

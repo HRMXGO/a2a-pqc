@@ -104,7 +104,7 @@ cmd_run() {
 cmd_run_state() {
   # One line about a run's on-disk state, read from the app's own markers (market/memory.py): loading.json is
   # written when a load starts and never cleared; ready.json appears when the load finishes; load-build adds
-  # build_checkpoint_id; the F1 feedback raises expected_rule_count from 1 to 2 (= corrected).
+  # build_checkpoint_id; the F1 feedback raises expected_rule_count from 1 to 2 (corrected = more than 1).
   local name=${1:-}; valid_run "$name" || { log "run name must be 1-24 lowercase letters/digits"; exit 2; }
   python3 - "$STATE/$name" "$name" <<'PY2'
 import json, os, sys
@@ -117,7 +117,8 @@ except (OSError, ValueError):
     pass
 print(f"run={name} initialized={int(os.path.isdir(os.path.join(d, 'crypto')))} "
       f"load_attempted={int(os.path.lexists(os.path.join(d, 'loading.json')))} loaded={int(bool(r))} "
-      f"built={int(bool(r.get('build_checkpoint_id')))} corrected={int(r.get('expected_rule_count') == 2)} "
+      f"built={int(bool(r.get('build_checkpoint_id')))} rules={r.get('expected_rule_count', '-')} "
+      f"corrected={int(isinstance(r.get('expected_rule_count'), int) and r['expected_rule_count'] > 1)} "
       f"checkpoint={r.get('build_checkpoint_id') or '-'}")
 PY2
 }
