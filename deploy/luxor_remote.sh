@@ -2,14 +2,18 @@
 # Runs INSIDE the Luxor sandbox. Uploaded to ~/.deploy/ by deploy/luxor_deploy.sh; not meant to be run locally.
 #
 # Layout in the sandbox (user tenki, HOME=/home/tenki):
-#   ~/app            synced repo (extracted in place, so runtime dirs the app creates inside it survive a re-sync)
-#   ~/venv           Python venv, outside ~/app so a re-sync never deletes it (~/app/.venv links to it)
-#   ~/state          persistent data; Cognee SYSTEM_ROOT_DIRECTORY / DATA_ROOT_DIRECTORY live here.
-#                    Survives app restarts, re-deploys and pause/resume; mount a Luxor volume here to also
-#                    survive sandbox termination.
-#   ~/.deploy        this script, app.conf, app.env (secrets, mode 600), supervisor.pid, logs/app.log
+#   ~/app            current release (git archive of the deployed commit; ~/app/.venv -> ~/venv)
+#   ~/app.prev       previous release, for `luxor_deploy.sh rollback`
+#   ~/venv           Python venv, outside the release dirs so a redeploy keeps it
+#   ~/state          ONE persistent folder for all runtime data (APP_STATE_DIR):
+#                      cognee/system, cognee/data, cognee/logs   Cognee roots
+#                      models/fastembed, models/huggingface      embedding model cache (MiniLM, ~90 MB)
+#                    Survives app restarts, redeploys, rollbacks and pause/resume. Mount a Luxor volume here
+#                    to also survive sandbox termination.
+#   ~/.deploy        this script, app.conf (non-secret), app.env (secrets, 600), cognee.env (empty, 600),
+#                    RELEASE, supervisor.pid, logs/app.log
 #
-# Subcommands: unpack | install | start | stop | status | logs | verify
+# Subcommands: unpack | install | warm | start | stop | status | logs | run <cmd...> | rollback | verify
 set -euo pipefail
 
 HOME_DIR=${HOME:-/home/tenki}
@@ -22,37 +26,80 @@ PIDFILE=$DEPLOY_DIR/supervisor.pid
 CONF=$DEPLOY_DIR/app.conf
 ENVFILE=$DEPLOY_DIR/app.env
 PYTHON_VERSION=${PYTHON_VERSION:-3.13}
+DEFAULT_EMBED_MODEL=sentence-transformers/all-MiniLM-L6-v2
 export PATH=$HOME_DIR/.local/bin:$PATH
 
-mkdir -p "$DEPLOY_DIR/logs" "$STATE/cognee/system" "$STATE/cognee/data" "$STATE/cognee/logs"
+umask 077
+mkdir -p "$DEPLOY_DIR/logs" "$STATE/cognee/system" "$STATE/cognee/data" "$STATE/cognee/logs" \
+         "$STATE/models/fastembed" "$STATE/models/huggingface"
+[ -f "$DEPLOY_DIR/cognee.env" ] || : >"$DEPLOY_DIR/cognee.env"
+umask 022
 
 log() { printf '[remote] %s\n' "$*"; }
 
 load_conf() {
-  APP_MODULE=""; START_CMD=""; APP_PORT=8000; HEALTH_PATH=/health
+  APP_MODULE=""; START_CMD=""; APP_PORT=8000; HEALTH_PATH=/health; PUBLIC_ORIGIN=""; APP_EXTRA_ENV=""
   # shellcheck disable=SC1090
   [ -f "$CONF" ] && . "$CONF"
   : "${APP_PORT:=8000}" "${HEALTH_PATH:=/health}"
 }
 
-cmd_unpack() {
-  # Extract the bundle uploaded as base64 over the existing tree (no delete: keeps app-created state dirs).
-  mkdir -p "$APP_DIR"
-  base64 -d "$DEPLOY_DIR/bundle.tgz.b64" | tar -xzf - -C "$APP_DIR"
-  rm -f "$DEPLOY_DIR/bundle.tgz.b64"
-  ln -sfn "$VENV" "$APP_DIR/.venv"
-  if [ -f "$ENVFILE" ]; then chmod 600 "$ENVFILE"; ln -sfn "$ENVFILE" "$APP_DIR/.env"; fi
-  log "unpacked $(find "$APP_DIR" -type f -not -path '*/.venv/*' | wc -l | tr -d ' ') files into $APP_DIR"
+app_env() {
+  # The exact environment of the app process; also used by `run` so one-off CLI steps match the server.
+  load_conf
+  # 1. Private settings from the injected env file (python-dotenv parser; values never printed).
+  if [ -f "$ENVFILE" ] && [ -x "$VENV/bin/python" ]; then
+    eval "$("$VENV/bin/python" - "$ENVFILE" <<'PY'
+import shlex, sys
+from dotenv import dotenv_values
+for k, v in dotenv_values(sys.argv[1]).items():
+    if v is not None and k.isidentifier():
+        print(f"export {k}={shlex.quote(v)}")
+PY
+)"
+  fi
+  # 2. Sandbox paths always win: everything persistent lives under ~/state.
+  export APP_STATE_DIR=$STATE
+  export SYSTEM_ROOT_DIRECTORY=$STATE/cognee/system DATA_ROOT_DIRECTORY=$STATE/cognee/data COGNEE_LOGS_DIR=$STATE/cognee/logs
+  export FASTEMBED_CACHE_PATH=$STATE/models/fastembed HF_HOME=$STATE/models/huggingface
+  # Cognee must not read a dotenv that could override the roots above (settings are already in the env).
+  export COGNEE_ENV_FILE=$DEPLOY_DIR/cognee.env
+  export HOST=0.0.0.0 PORT=$APP_PORT PYTHONUNBUFFERED=1
+  [ -n "$PUBLIC_ORIGIN" ] && export PUBLIC_ORIGIN MARKET_ORIGIN=${MARKET_ORIGIN:-$PUBLIC_ORIGIN}
+  # 3. Non-secret extras from app.conf (e.g. MARKET_RUN=stage), space-separated KEY=VALUE.
+  local kv; for kv in $APP_EXTRA_ENV; do export "${kv?}"; done
+  export PATH=$VENV/bin:$PATH VIRTUAL_ENV=$VENV
 }
 
-py_ok() { # $1 = python binary; true if it is 3.12-3.14
-  "$1" -c 'import sys; sys.exit(0 if (3,12) <= sys.version_info[:2] <= (3,14) else 1)' 2>/dev/null
+cmd_unpack() {
+  # New release dir from the uploaded bundle, then swap; keep one previous release for rollback.
+  rm -rf "$APP_DIR.new"; mkdir -p "$APP_DIR.new"
+  base64 -d "$DEPLOY_DIR/bundle.tgz.b64" | tar -xzf - -C "$APP_DIR.new"
+  rm -f "$DEPLOY_DIR/bundle.tgz.b64"
+  ln -sfn "$VENV" "$APP_DIR.new/.venv"
+  if [ -d "$APP_DIR" ]; then rm -rf "$APP_DIR.prev"; mv "$APP_DIR" "$APP_DIR.prev"; fi
+  mv "$APP_DIR.new" "$APP_DIR"
+  [ -f "$DEPLOY_DIR/RELEASE.new" ] && { [ -f "$DEPLOY_DIR/RELEASE" ] && mv "$DEPLOY_DIR/RELEASE" "$DEPLOY_DIR/RELEASE.prev"; mv "$DEPLOY_DIR/RELEASE.new" "$DEPLOY_DIR/RELEASE"; }
+  chmod 600 "$ENVFILE" 2>/dev/null || true
+  log "release $(cat "$DEPLOY_DIR/RELEASE" 2>/dev/null || echo '?'): $(find "$APP_DIR/" -type f | wc -l | tr -d ' ') files in $APP_DIR"
 }
+
+cmd_rollback() {
+  [ -d "$APP_DIR.prev" ] || { log "no previous release to roll back to"; exit 1; }
+  mv "$APP_DIR" "$APP_DIR.rb"; mv "$APP_DIR.prev" "$APP_DIR"; mv "$APP_DIR.rb" "$APP_DIR.prev"
+  if [ -f "$DEPLOY_DIR/RELEASE.prev" ]; then
+    mv "$DEPLOY_DIR/RELEASE" "$DEPLOY_DIR/RELEASE.rb" 2>/dev/null || true
+    mv "$DEPLOY_DIR/RELEASE.prev" "$DEPLOY_DIR/RELEASE"; mv "$DEPLOY_DIR/RELEASE.rb" "$DEPLOY_DIR/RELEASE.prev" 2>/dev/null || true
+  fi
+  log "rolled back to release $(cat "$DEPLOY_DIR/RELEASE" 2>/dev/null || echo '?') (state in $STATE untouched)"
+}
+
+py_ok() { "$1" -c 'import sys; sys.exit(0 if (3,12) <= sys.version_info[:2] <= (3,14) else 1)' 2>/dev/null; }
 
 cmd_install() {
   local pip
   if command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; then
-    uv python install "$PYTHON_VERSION" >/dev/null
+    uv python install "$PYTHON_VERSION" >/dev/null 2>&1
     if ! { [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -c "import sys; sys.exit(0 if '%d.%d' % sys.version_info[:2] == '$PYTHON_VERSION' else 1)"; }; then
       rm -rf "$VENV"; uv venv -q --python "$PYTHON_VERSION" "$VENV"
     fi
@@ -68,29 +115,37 @@ cmd_install() {
   if [ -f requirements.txt ]; then log "installing requirements.txt"; "${pip[@]}" -r requirements.txt; fi
   if [ -f pyproject.toml ]; then log "installing project (editable)"; "${pip[@]}" -e .; fi
   "$VENV/bin/python" -c 'import fastapi, uvicorn, dotenv' 2>/dev/null || "${pip[@]}" fastapi uvicorn python-dotenv
-  log "python $("$VENV/bin/python" -V 2>&1 | cut -d' ' -f2), $("$VENV/bin/python" -m pip --version 2>/dev/null | cut -d' ' -f1-2 || echo 'uv-managed venv')"
+  log "python $("$VENV/bin/python" -V 2>&1 | cut -d' ' -f2) in $VENV"
+}
+
+cmd_warm() {
+  # Download + load the local embedding model into ~/state/models so the first demo request doesn't wait.
+  # Uses the same cache dir Cognee resolves (FASTEMBED_CACHE_PATH). Prints only model id, vector length, timing.
+  ( app_env
+    "$VENV/bin/python" - "$DEFAULT_EMBED_MODEL" <<'PY'
+import os, sys, time
+try:
+    from fastembed import TextEmbedding
+except ImportError:
+    print("[remote] warm: fastembed not installed in the venv; skipped (it ships with cognee 1.6.13)"); sys.exit(0)
+model = os.environ.get("EMBEDDING_MODEL") or sys.argv[1]
+if os.environ.get("EMBEDDING_PROVIDER", "fastembed") != "fastembed":
+    print("[remote] warm: EMBEDDING_PROVIDER is not fastembed; skipped"); sys.exit(0)
+t0 = time.perf_counter()
+emb = TextEmbedding(model_name=model, cache_dir=os.environ["FASTEMBED_CACHE_PATH"])
+n = len(next(iter(emb.embed(["warmup"]))))
+print(f"[remote] warm: {model} ready, vector length {n}, {time.perf_counter() - t0:.1f}s "
+      f"(cache {os.environ['FASTEMBED_CACHE_PATH']})")
+PY
+  )
 }
 
 cmd_supervise() {
-  # Foreground loop; started detached by cmd_start. Restarts the app if it exits.
-  load_conf
-  # Secrets from the local .env (python-dotenv parser: handles quotes/spaces), then our state dirs win.
-  if [ -f "$ENVFILE" ]; then
-    eval "$("$VENV/bin/python" - "$ENVFILE" <<'PY'
-import shlex, sys
-from dotenv import dotenv_values
-for k, v in dotenv_values(sys.argv[1]).items():
-    if v is not None and k.isidentifier():
-        print(f"export {k}={shlex.quote(v)}")
-PY
-)"
-  fi
-  export SYSTEM_ROOT_DIRECTORY=$STATE/cognee/system DATA_ROOT_DIRECTORY=$STATE/cognee/data
-  export COGNEE_LOGS_DIR=$STATE/cognee/logs APP_STATE_DIR=$STATE PORT=$APP_PORT HOST=0.0.0.0
-  export PATH=$VENV/bin:$PATH VIRTUAL_ENV=$VENV PYTHONUNBUFFERED=1
+  # Foreground loop, started detached by cmd_start. Restarts the app if it exits.
+  app_env
   cd "$APP_DIR"
   while true; do
-    echo "[supervisor] $(date -u +%FT%TZ) starting (port $APP_PORT)" >>"$LOG"
+    echo "[supervisor] $(date -u +%FT%TZ) starting release $(cat "$DEPLOY_DIR/RELEASE" 2>/dev/null || echo '?') on :$APP_PORT" >>"$LOG"
     if [ -n "$START_CMD" ]; then
       bash -c "$START_CMD" >>"$LOG" 2>&1 || true
     else
@@ -105,14 +160,12 @@ PY
 cmd_stop() {
   if [ -f "$PIDFILE" ]; then
     local pid; pid=$(cat "$PIDFILE")
-    # Kill the whole process group (supervisor + app) started by setsid.
-    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true  # whole setsid group
     sleep 1; kill -KILL -- "-$pid" 2>/dev/null || true
     rm -f "$PIDFILE"
   fi
   pkill -f "luxor_remote.sh supervise" 2>/dev/null || true
   load_conf
-  # Anything still holding the port (e.g. started by hand) goes too.
   if command -v fuser >/dev/null 2>&1; then fuser -k "$APP_PORT/tcp" >/dev/null 2>&1 || true; fi
 }
 
@@ -137,35 +190,39 @@ cmd_start() {
 
 cmd_status() {
   load_conf
+  log "release $(cat "$DEPLOY_DIR/RELEASE" 2>/dev/null || echo '?') (previous: $(cat "$DEPLOY_DIR/RELEASE.prev" 2>/dev/null || echo none))"
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then log "supervisor pid $(cat "$PIDFILE") running"; else log "supervisor not running"; fi
   curl -fsS -m 3 "http://127.0.0.1:$APP_PORT$HEALTH_PATH" && echo || log "health check failed on :$APP_PORT"
-  log "state: $(du -sh "$STATE" 2>/dev/null | cut -f1) in $STATE"
+  log "state: $(du -sh "$STATE/cognee" 2>/dev/null | cut -f1) cognee, $(du -sh "$STATE/models" 2>/dev/null | cut -f1) models, disk $(df -h "$HOME_DIR" | awk 'NR==2{print $3" used / "$2}')"
 }
 
 cmd_verify() {
-  # Step-3 platform checks: Python range, outbound HTTPS, Cognee install + import.
-  local cognee_spec=${COGNEE_SPEC:-cognee==1.6.13}
+  # Platform checks: Python range, outbound HTTPS to the hosts the app needs, Cognee install + import.
+  local cognee_spec=${COGNEE_SPEC:-cognee[anthropic]==1.6.13}
   log "os: $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}") $(uname -m)"
   log "system python3: $(python3 -V 2>&1 || echo none)"
-  for u in https://pypi.org/simple/cognee/ https://api.openai.com/v1/models https://github.com; do
+  for u in https://pypi.org/simple/cognee/ https://api.anthropic.com/v1/messages https://huggingface.co/api/models/qdrant/all-MiniLM-L6-v2-onnx https://github.com; do
     log "outbound $u -> HTTP $(curl -sS -o /dev/null -m 15 -w '%{http_code}' "$u" 2>&1 || true)"
   done
   cmd_install
   log "installing $cognee_spec"
   if command -v uv >/dev/null 2>&1; then uv pip install -q --python "$VENV/bin/python" "$cognee_spec"; else "$VENV/bin/python" -m pip install -q "$cognee_spec"; fi
-  SYSTEM_ROOT_DIRECTORY=$STATE/cognee/system DATA_ROOT_DIRECTORY=$STATE/cognee/data \
-    "$VENV/bin/python" -c 'import importlib.metadata as m, sys, cognee; print("[remote] cognee", m.version("cognee"), "imports OK on python", sys.version.split()[0])'
-  log "disk: $(df -h "$HOME_DIR" | awk 'NR==2{print $3" used / "$2}')"
+  ( app_env; "$VENV/bin/python" -c 'import importlib.metadata as m, sys, cognee; print("[remote] cognee", m.version("cognee"), "imports OK on python", sys.version.split()[0])' 2>/dev/null | tail -1 )
+  cmd_warm
+  cmd_status
 }
 
 case "${1:-}" in
   unpack) cmd_unpack ;;
   install) cmd_install ;;
+  warm) cmd_warm ;;
   start) cmd_start ;;
   stop) cmd_stop; log "stopped" ;;
   supervise) cmd_supervise ;;
   status) cmd_status ;;
   logs) tail -n "${LINES_N:-80}" "$LOG" ;;
+  rollback) cmd_rollback ;;
+  run) shift; app_env; cd "$APP_DIR"; exec "$@" ;;
   verify) cmd_verify ;;
-  *) echo "usage: $0 unpack|install|start|stop|status|logs|verify" >&2; exit 2 ;;
+  *) echo "usage: $0 unpack|install|warm|start|stop|status|logs|run <cmd...>|rollback|verify" >&2; exit 2 ;;
 esac
