@@ -433,7 +433,7 @@ def test_cli_end_to_end_offline_and_refusal_exit_codes(
     )
     brief_file.write_text("B1 Harbor needs basic WebVTT within 5 credits.\n", encoding="utf-8")
     build_file.write_text(
-        "CHECKPOINT 01M9XPZNB47866NTK3HW3EGTJF: Fail-closed F1 completeness prevents regressing to Mint.\n",
+        "CHECKPOINT 01M9XPYBVCY5ZFYDPGT8AR18EP: Fail-closed F1 completeness prevents regressing to Mint.\n",
         encoding="utf-8",
     )
 
@@ -482,7 +482,7 @@ def test_cli_end_to_end_offline_and_refusal_exit_codes(
     capsys.readouterr()
     assert run_cli(["ask-build"], adapter_factory=_factory) == 0
     build_out = capsys.readouterr().out
-    assert "01M9XPZNB47866NTK3HW3EGTJF" in build_out
+    assert "01M9XPYBVCY5ZFYDPGT8AR18EP" in build_out
 
     # Cap 3 in a fresh run -> refusal exit code 2
     sdk2 = FakeCogneeSDK()
@@ -510,8 +510,18 @@ def test_cli_end_to_end_offline_and_refusal_exit_codes(
     # Verify committed data/build_decision.txt parses cleanly
     from market.memory import parse_build_excerpt
 
-    cid, text = parse_build_excerpt(
-        (REPO_ROOT / "data" / "build_decision.txt").read_text(encoding="utf-8")
-    )
-    assert cid == "01M9XPZNB47866NTK3HW3EGTJF"
+    raw_excerpt = (REPO_ROOT / "data" / "build_decision.txt").read_text(encoding="utf-8")
+    cid, text = parse_build_excerpt(raw_excerpt)
+    # Checkpoint of commit e19bd69, whose diff holds the withheld-F1 recall test and
+    # the guards (entire checkpoint explain --commit e19bd69). 01M9XPZNB47866NTK3HW3EGTJF
+    # is the docs-only P2 report commit aaa3e37 and must not be cited.
+    assert cid == "01M9XPYBVCY5ZFYDPGT8AR18EP"
+    assert "e19bd69" in text
     assert "COGNEE_ENV_FILE" in text
+    assert "incomplete_evidence" in text
+    assert "ready.json" in text
+    # Only what was actually tried and observed: the .env override was a planned
+    # precaution, and no live Cognee remember/recall had been run in Phase 2.
+    assert "As the plan expected" in text
+    assert "No live" in text
+    assert "01M9XPZNB47866NTK3HW3EGTJF" not in raw_excerpt
