@@ -161,11 +161,22 @@
           <p id="source" hidden></p>
           <button type="button" class="secondary" id="btn-change" hidden>Change my preferences</button>
           <form id="feedback-form" hidden>
-            <label class="require-names"><input type="checkbox" id="names" checked required> Speaker names required</label>
+            <fieldset id="caption-style" aria-describedby="style-hint">
+              <legend>Caption style</legend>
+              <label>
+                <input type="radio" name="captionStyle" id="basic" value="basic" checked>
+                <span>Basic captions <small>Current rule from your brief</small></span>
+              </label>
+              <label>
+                <input type="radio" name="captionStyle" id="names" value="speakers">
+                With speaker names
+              </label>
+            </fieldset>
+            <p id="style-hint">Harbor already buys basic captions. Choose speaker names to change its rule.</p>
             <label for="cap-input">Budget in credits</label>
             <input id="cap-input" name="cap" type="number" min="1" max="5" value="5" aria-describedby="cap-hint" required>
             <p id="cap-hint" role="status"></p>
-            <button type="submit" class="primary" id="btn-feedback">Save to Harbor’s memory</button>
+            <button type="submit" class="primary" id="btn-feedback" disabled>Save to Harbor’s memory</button>
             <button type="button" id="btn-cancel" class="link">Cancel</button>
           </form>
         </section>

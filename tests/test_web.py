@@ -112,7 +112,15 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert 'id="btn-download"' in html and "Download .vtt" in html
                     assert 'id="search-form"' in html and 'id="feedback-form"' in html
                     assert 'id="cap-input"' in html and 'value="5"' in html
-                    assert "Speaker names required" in html
+                    styles = html.split('<fieldset id="caption-style"', 1)[1].split("</fieldset>", 1)[0]
+                    assert "<legend>Caption style</legend>" in styles
+                    radios = re.findall(r'<input type="radio" name="captionStyle" [^>]+>', styles)
+                    assert len(radios) == 2
+                    assert 'value="basic"' in radios[0] and "checked" in radios[0]
+                    assert 'value="speakers"' in radios[1] and "checked" not in radios[1]
+                    assert "Basic captions" in styles and "With speaker names" in styles
+                    assert "Harbor already buys basic captions. Choose speaker names to change its rule." in html
+                    assert 'id="btn-feedback" disabled' in html
                     assert 'id="catalog" role="radiogroup"' in html
                     assert 'src="/static/app.js"' in html
                     assert not re.search(r"<style\b|\s(?:style|on\w+)=|<script(?![^>]*\bsrc=)", html, re.I)
@@ -127,6 +135,10 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert "conflicting_correction" in js and "not_loaded" in js
                     assert "No selling agents are available" in js
                     assert 'radio.type = "radio"' in js and "tier.breakdown" in js
+                    assert "captionStyle.value = currentCaptionStyle" in js
+                    assert 'captionStyle.value === "speakers"' in js
+                    assert 'byId("btn-feedback").disabled = !canSavePreferences()' in js
+                    assert 'if (canSavePreferences()) run("feedback", feedback)' in js
                     for company in ("Mint", "Pine", "Oak"):
                         assert company not in html and company not in js
                 async with sess.get(f"{base_url}/static/../web.py") as r:

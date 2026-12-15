@@ -140,7 +140,7 @@ h1 { font-size: clamp(1.77rem, 2.95vw, 2.47rem); letter-spacing: -.043em; text-w
 .tier:has(input:checked) { background: var(--wash); border-radius: .4rem; }
 .tier label { display: flex; align-items: center; gap: .75rem; min-height: 2.85rem; cursor: pointer; }
 .tier.rejected label, .tier.unscored label { cursor: default; }
-.tier input, #names { width: 1.15rem; height: 1.15rem; flex: none; margin: 0; accent-color: var(--blue); }
+.tier input, #caption-style input { width: 1.15rem; height: 1.15rem; flex: none; margin: 0; accent-color: var(--blue); }
 .tier strong { margin-left: auto; white-space: nowrap; font-weight: 600; }
 .tier button { padding-inline: .2rem; font-size: .94rem; justify-content: flex-end; }
 .tier button::after, summary::after {
@@ -189,9 +189,26 @@ h1 { font-size: clamp(1.77rem, 2.95vw, 2.47rem); letter-spacing: -.043em; text-w
   border: 1px solid var(--line);
   background: #f8fafc;
 }
-#feedback-form .require-names, #feedback-form p { width: 100%; }
-.require-names { display: flex; align-items: center; gap: .65rem; min-height: 2.75rem; cursor: pointer; }
-#feedback-form label { font-weight: 600; }
+#feedback-form p, #caption-style { width: 100%; }
+#caption-style { padding: 0; margin: 0; border: 0; min-width: 0; }
+#feedback-form label, #caption-style legend { font-weight: 600; }
+#caption-style legend { padding: 0; margin-bottom: .4rem; }
+#caption-style label {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  min-height: 2.75rem;
+  padding: .45rem .6rem;
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: .5rem;
+  cursor: pointer;
+}
+#caption-style label + label { margin-top: .4rem; }
+#caption-style label:has(:checked) { border-color: var(--blue); background: var(--wash); }
+#caption-style small { display: block; color: var(--muted); font-weight: 400; }
+#style-hint { font-size: .94rem; margin-bottom: .25rem; }
+#btn-feedback:disabled { cursor: not-allowed; background: #52627a; opacity: 1; }
 #cap-input {
   font: inherit;
   width: 4.5rem;

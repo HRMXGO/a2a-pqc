@@ -4,6 +4,7 @@
   const byId = (id) => document.getElementById(id);
   const query = byId("query");
   const budget = byId("cap-input");
+  const captionStyle = byId("feedback-form").elements.namedItem("captionStyle");
   const build = byId("btn-build");
   const catalog = byId("catalog");
   const credits = (amount) => `${amount} credit${amount === 1 ? "" : "s"}`;
@@ -13,6 +14,7 @@
   let searched = "";
   let lastOrder = null;
   let canChange = false;
+  let currentCaptionStyle = "basic";
   let namedPrice = null;
 
   function element(tag, text) {
@@ -159,7 +161,8 @@
     const brief = decision.rules.find((record) => record.kind === "brief");
     const correction = decision.rules.find((record) => record.kind === "feedback");
     const rule = decision.effective_rule;
-    canChange = !correction;
+    canChange = !correction && decision.product !== "contract_review";
+    currentCaptionStyle = rule.mode;
     budget.max = budget.value = String(brief.cap);
     const prices = decision.offers.filter((tier) => tier.mode === "speakers").map((tier) => tier.credits);
     namedPrice = prices.length ? Math.min(...prices) : null;
@@ -175,7 +178,6 @@
       showText("style", "Any review tier");
       showText("budget", `Up to ${credits(data.job.budget_cap)}`);
       showText("source", "Harbor’s contract brief is budget-only and fixed in the app. Cognee must still be connected before Harbor buys.");
-      byId("btn-change").hidden = true;
     }
     byId("testing").hidden = false;
     memoryStatus("Memory connected", "ready");
@@ -404,14 +406,22 @@
     byId("btn-change").hidden = open || !canChange;
     byId("choice").hidden = open || !selected;
     if (open) {
-      byId("names").checked = true;
+      captionStyle.value = currentCaptionStyle;
       budget.value = budget.max;
-      budgetHint();
-      byId("names").focus();
+      updatePreferences();
+      byId("caption-style").querySelector(":checked").focus();
     }
   }
 
-  function budgetHint() {
+  function canSavePreferences() {
+    return !busy && connected && canChange && !byId("feedback-form").hidden && captionStyle.value === "speakers";
+  }
+
+  function updatePreferences() {
+    byId("btn-feedback").disabled = !canSavePreferences();
+    byId("style-hint").hidden = captionStyle.value === "speakers";
+    byId("cap-hint").hidden = captionStyle.value !== "speakers";
+    if (byId("cap-hint").hidden) return;
     const tooLow = namedPrice !== null && budget.valueAsNumber < namedPrice;
     byId("cap-hint").classList.toggle("warning", tooLow);
     showText("cap-hint", tooLow
@@ -501,6 +511,7 @@
     for (const control of document.querySelectorAll("form input, button[id]")) control.disabled = busy;
     byId("btn-search").disabled = query.disabled = busy || !connected;
     byId("btn-buy").disabled = busy || !selected || !connected;
+    byId("btn-feedback").disabled = !canSavePreferences();
     build.disabled = busy || !connected;
     for (const radio of catalog.querySelectorAll("input")) {
       radio.disabled = busy || Boolean(radio.closest(".rejected, .unscored"));
@@ -558,10 +569,11 @@
     editPreferences(false);
     byId("btn-change").focus();
   });
-  budget.addEventListener("input", budgetHint);
+  byId("caption-style").addEventListener("change", updatePreferences);
+  budget.addEventListener("input", updatePreferences);
   byId("feedback-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    run("feedback", feedback);
+    if (canSavePreferences()) run("feedback", feedback);
   });
   byId("btn-restart").addEventListener("click", () => run("restart", restart));
   byId("btn-cutoff").addEventListener("click", () => run("cutoff", () => changeAccess(false)));
