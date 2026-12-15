@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import random
 import signal
 import socket
 import subprocess
@@ -29,12 +30,17 @@ from market.web import APP_ID, InProcessBuyerBackend, create_web_app
 from market.wire import WireError, init_run_crypto
 from tests.test_memory import FakeCogneeSDK
 
-LUXOR_ORIGIN = "https://onpc6orhoecjhrkcs26levhc6nbzw2fg--ednmwp.us.sb.luxor.sh"
+# Placeholder public origin; the real preview URL is never committed (the repo is public).
+LUXOR_ORIGIN = "https://caption-desk-demo.example"
 
 
 def _free_port_block(count: int = 4) -> int:
+    """A random free block below the ephemeral range. Several worktrees run this suite on the same host at
+    once, so a fixed start (29300) let concurrent runs race for the same block between check and bind."""
     sockets: list[socket.socket] = []
-    for base in range(29300, 39000, count + 1):
+    rng = random.Random()
+    for _ in range(400):
+        base = rng.randrange(20000, 48000 - count)
         try:
             for offset in range(count):
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -232,31 +238,48 @@ def test_buyer_worker_scrubs_demo_password_and_serve_sigterm(
             await worker.stop()
 
         # Subprocess smoke of `python -m market serve` under Luxor-shaped env vars + SIGTERM cleanup.
-        serve_env = dict(os.environ)
-        serve_env.update(env)
-        serve_env["HOST"] = "127.0.0.1"
-        serve_env["PORT"] = str(base)
-        serve_env["MARKET_BASE_PORT"] = str(base + 1)
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "market", "serve"],
-            cwd=str(repo_root),
-            env=serve_env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        try:
+        # A port block can still be taken between the free-port check and serve's own bind (another suite on
+        # the host), so an early exit retries on a fresh block; serve's stderr is kept for the failure message.
+        attempts: list[str] = []
+        proc: subprocess.Popen[bytes] | None = None
+        health: dict[str, Any] | None = None
+        for _attempt in range(3):
+            serve_env = dict(os.environ)
+            serve_env.update(env)
+            serve_env["HOST"] = "127.0.0.1"
+            serve_env["PORT"] = str(base)
+            serve_env["MARKET_BASE_PORT"] = str(base + 1)
+            err_path = tmp_path / f"serve_stderr_{_attempt}.log"
+            with open(err_path, "wb") as err_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "market", "serve"],
+                    cwd=str(repo_root),
+                    env=serve_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_file,
+                )
             health_url = f"http://127.0.0.1:{base}/health"
             deadline = time.monotonic() + 15.0
-            health: dict[str, Any] | None = None
-            while time.monotonic() < deadline:
-                assert proc.poll() is None, f"serve exited early with code {proc.returncode}"
+            while time.monotonic() < deadline and proc.poll() is None:
                 try:
                     with urlopen(health_url, timeout=1.5) as resp:
                         health = json.loads(resp.read().decode("utf-8"))
                         break
                 except Exception:
                     await asyncio.sleep(0.15)
-            assert health is not None
+            if health is not None:
+                break
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5.0)
+            attempts.append(
+                f"ports {base}-{base + 3}: exit {proc.returncode}; stderr tail: "
+                + err_path.read_text(errors="replace")[-1500:]
+            )
+            proc = None
+            base = _free_port_block(4)
+        assert proc is not None and health is not None, "serve never became healthy:\n" + "\n".join(attempts)
+        try:
             assert health["app"] == APP_ID
             assert health["run"] == "stage"
             assert isinstance(health["buyer_pid"], int) and health["buyer_pid"] > 0
@@ -274,7 +297,9 @@ def test_buyer_worker_scrubs_demo_password_and_serve_sigterm(
                 assert b"Caption Desk" in resp.read()
         finally:
             proc.send_signal(signal.SIGTERM)
-            exit_code = proc.wait(timeout=5.0)
-            assert exit_code == 0
+            exit_code = proc.wait(timeout=10.0)
+            assert exit_code == 0, f"serve SIGTERM exit {exit_code}; stderr tail: " + (
+                tmp_path / f"serve_stderr_{len(attempts)}.log"
+            ).read_text(errors="replace")[-1500:]
 
     asyncio.run(_run())

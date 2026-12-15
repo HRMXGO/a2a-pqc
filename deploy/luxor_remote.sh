@@ -10,10 +10,15 @@
 #                      models/fastembed, models/huggingface      embedding model cache (MiniLM, ~90 MB)
 #                    Survives app restarts, redeploys, rollbacks and pause/resume. Mount a Luxor volume here
 #                    to also survive sandbox termination.
-#   ~/.deploy        this script, app.conf (non-secret), app.env (secrets, 600), cognee.env (empty, 600),
+#   ~/.deploy (700)  this script, app.conf (non-secret), app.env (secrets, 600), cognee.env (empty, 600),
 #                    RELEASE, supervisor.pid, logs/app.log
 #
-# Subcommands: unpack | install | warm | start | stop | status | logs | run <cmd...> | rollback | verify
+# app.conf is the source of truth for what is served (START_CMD, APP_EXTRA_ENV with MARKET_RUN, EXPECT_APP...).
+# The local script only sends the keys an operator set explicitly (conf-merge), so a restart or rollback from a
+# fresh shell keeps the real app instead of falling back to the smoke app (P8 review I1).
+#
+# Subcommands: unpack | install | warm | start | stop | status | logs | run <cmd...> | rollback | verify |
+#              conf-merge | conf-commit | conf-show | reset-run <run>
 set -euo pipefail
 
 HOME_DIR=${HOME:-/home/tenki}
@@ -29,19 +34,86 @@ PYTHON_VERSION=${PYTHON_VERSION:-3.13}
 DEFAULT_EMBED_MODEL=sentence-transformers/all-MiniLM-L6-v2
 export PATH=$HOME_DIR/.local/bin:$PATH
 
-umask 077
+CONF_KEYS="APP_MODULE START_CMD APP_PORT HEALTH_PATH PUBLIC_ORIGIN APP_EXTRA_ENV EXPECT_APP PROTECTED_RUNS"
+
+umask 077   # everything this script creates (deploy dir, logs, state) is owner-only
 mkdir -p "$DEPLOY_DIR/logs" "$STATE/cognee/system" "$STATE/cognee/data" "$STATE/cognee/logs" \
          "$STATE/models/fastembed" "$STATE/models/huggingface"
+chmod 700 "$DEPLOY_DIR" "$DEPLOY_DIR/logs"
 [ -f "$DEPLOY_DIR/cognee.env" ] || : >"$DEPLOY_DIR/cognee.env"
-umask 022
+[ -f "$ENVFILE" ] && chmod 600 "$ENVFILE"
 
 log() { printf '[remote] %s\n' "$*"; }
 
 load_conf() {
   APP_MODULE=""; START_CMD=""; APP_PORT=8000; HEALTH_PATH=/health; PUBLIC_ORIGIN=""; APP_EXTRA_ENV=""
+  EXPECT_APP=""; PROTECTED_RUNS="demo"
   # shellcheck disable=SC1090
   [ -f "$CONF" ] && . "$CONF"
   : "${APP_PORT:=8000}" "${HEALTH_PATH:=/health}"
+}
+
+write_conf() { # $1 = path; current shell values of CONF_KEYS, shell-quoted
+  local k; for k in $CONF_KEYS; do printf '%s=%q\n' "$k" "${!k}"; done >"$1"
+}
+
+conf_run() { # the MARKET_RUN the server uses (app default: stage)
+  local kv r=stage; for kv in $APP_EXTRA_ENV; do case $kv in MARKET_RUN=*) r=${kv#MARKET_RUN=} ;; esac; done
+  printf '%s\n' "$r"
+}
+
+is_protected() { local r; for r in ${PROTECTED_RUNS//,/ }; do [ "$r" = "$1" ] && return 0; done; return 1; }
+
+valid_run() { [[ $1 =~ ^[a-z0-9]{1,24}$ ]]; }
+
+supervisor_running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+
+cmd_conf_merge() {
+  # Overlay ONLY the keys in app.conf.override (sent by the operator) on the current app.conf -> app.conf.new.
+  load_conf
+  # shellcheck disable=SC1090
+  [ -f "$CONF.override" ] && . "$CONF.override"
+  rm -f "$CONF.override"
+  write_conf "$CONF.new"
+  cat "$CONF.new"
+}
+
+cmd_conf_commit() { [ -f "$CONF.new" ] && mv "$CONF.new" "$CONF"; log "app.conf committed (served run: $(load_conf; conf_run))"; }
+
+cmd_conf_show() { load_conf; local k; for k in $CONF_KEYS; do printf '%s=%q\n' "$k" "${!k}"; done; }
+
+cmd_run() {
+  # One-off command with the app's exact env. `feedback` writes a permanent correction (F1) into a run, so it
+  # needs ALLOW_WRITES=1 and is always refused on PROTECTED_RUNS (default: demo) - P8 review B1.
+  app_env
+  local target=${MARKET_RUN:-stage} prev="" a writes=0
+  for a in "$@"; do
+    [ "$prev" = "--run" ] && target=$a
+    case $a in --run=*) target=${a#--run=} ;; feedback) writes=1 ;; esac
+    prev=$a
+  done
+  if [ "$writes" = 1 ]; then
+    if is_protected "$target"; then
+      log "refused: 'feedback' would write the correction into protected run '$target' (PROTECTED_RUNS=$PROTECTED_RUNS); the correction belongs to the live demo only"; exit 3
+    fi
+    [ "${ALLOW_WRITES:-}" = 1 ] || { log "refused: 'feedback' writes permanently into run '$target'; rerun with ALLOW_WRITES=1"; exit 3; }
+  fi
+  cd "$APP_DIR"; exec "$@"
+}
+
+cmd_reset_run() {
+  # Recovery for a run that a failed load/feedback left unusable (the app never reloads a dirty run, by design):
+  # move its state aside (nothing is deleted) so the name can be bootstrapped again. Prefer a NEW run name.
+  local name=${1:-}; load_conf
+  valid_run "$name" || { log "run name must be 1-24 lowercase letters/digits"; exit 2; }
+  if [ "$(conf_run)" = "$name" ] && supervisor_running; then
+    log "refused: '$name' is the served run and the app is running; switch-run to another run or stop first"; exit 3
+  fi
+  local sfx d moved=0; sfx=reset-$(date -u +%Y%m%dT%H%M%SZ)
+  for d in "$STATE/$name" "$STATE/cognee/system/$name" "$STATE/cognee/data/$name" "$STATE/cognee/cache/$name" "$STATE/cognee/logs/$name"; do
+    if [ -e "$d" ]; then mv "$d" "$d.$sfx"; moved=$((moved + 1)); fi
+  done
+  log "run '$name': moved $moved dir(s) aside with suffix .$sfx (nothing deleted)"
 }
 
 app_env() {
@@ -164,7 +236,9 @@ cmd_stop() {
   if [ -f "$PIDFILE" ]; then
     local pid; pid=$(cat "$PIDFILE")
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true  # whole setsid group
-    sleep 1; kill -KILL -- "-$pid" 2>/dev/null || true
+    # Give the app's clean shutdown (peers, buyer worker, an in-flight Cognee write) up to 10 s before SIGKILL.
+    for _ in $(seq 1 40); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.25; done
+    kill -KILL -- "-$pid" 2>/dev/null || true
     rm -f "$PIDFILE"
   fi
   pkill -f "luxor_remote.sh supervise" 2>/dev/null || true
@@ -188,11 +262,13 @@ cmd_start() {
     fi
     sleep 1
   done
-  log "app did not answer $HEALTH_PATH on :$APP_PORT within 120s; last log lines:"; tail -n 40 "$LOG"; exit 1
+  log "app did not answer $HEALTH_PATH on :$APP_PORT within 120s; last log lines:"; tail -n 40 "$LOG"
+  cmd_stop; log "supervisor stopped (no respawn loop left behind)"; exit 1
 }
 
 cmd_status() {
   load_conf
+  log "served run: $(conf_run); start: ${START_CMD:-uvicorn ${APP_MODULE:-deploy.smoke_app:app} (SMOKE)}; protected runs: $PROTECTED_RUNS"
   log "release $(cat "$DEPLOY_DIR/RELEASE" 2>/dev/null || echo '?') (previous: $(cat "$DEPLOY_DIR/RELEASE.prev" 2>/dev/null || echo none))"
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then log "supervisor pid $(cat "$PIDFILE") running"; else log "supervisor not running"; fi
   curl -fsS -m 3 "http://127.0.0.1:$APP_PORT$HEALTH_PATH" && echo || log "health check failed on :$APP_PORT"
@@ -225,7 +301,11 @@ case "${1:-}" in
   status) cmd_status ;;
   logs) tail -n "${LINES_N:-80}" "$LOG" ;;
   rollback) cmd_rollback ;;
-  run) shift; app_env; cd "$APP_DIR"; exec "$@" ;;
+  run) shift; cmd_run "$@" ;;
   verify) cmd_verify ;;
-  *) echo "usage: $0 unpack|install|warm|start|stop|status|logs|run <cmd...>|rollback|verify" >&2; exit 2 ;;
+  conf-merge) cmd_conf_merge ;;
+  conf-commit) cmd_conf_commit ;;
+  conf-show) cmd_conf_show ;;
+  reset-run) cmd_reset_run "${2:-}" ;;
+  *) echo "usage: $0 unpack|install|warm|start|stop|status|logs|run <cmd...>|rollback|verify|conf-merge|conf-commit|conf-show|reset-run <run>" >&2; exit 2 ;;
 esac

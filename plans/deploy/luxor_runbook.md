@@ -3,17 +3,18 @@
 Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. Implementer: AGYBLD (Caption Desk,
 `plans/codex/a2a_market_build_state_20261215_121457.md`, handoff `plans/codex/a2a_market_handoff_20261215_121457.md:195-205`).
 
-Status 14:32 PST, 2026-12-15: **P8 deployed and verified.** The sandbox serves the final frozen green SHA
-`4fb01392217850d374e5ba9fd12cdd437ac36224` (Trail #19, FIX5/6/7/11/12 included) as `python -m market serve`
-on `MARKET_RUN=stage`. Every public-URL check passed; see "P8 final results" below.
+Status 14:55 PST, 2026-12-15: **P8 review fixes (trail_13 B1/I1/I2, trail_1 I4, trail_8_9_10 I2).** The P8
+verification wrote the F1 correction into `stage`, so `stage` is now the *corrected rehearsal store* and the
+live demo moves to a fresh, never-corrected run `demo` (see "Runs" and "Demo procedure"). Until the demo run is
+loaded the sandbox still serves `4fb0139` on `stage`. The final state is in "Demo run log" below.
 
 ## Live deployment
 
 | Item | Value |
 |---|---|
-| Public URL | https://onpc6orhoecjhrkcs26levhc6nbzw2fg--ednmwp.us.sb.luxor.sh (`GET /health` is open; the page and API need demo Basic Auth) |
-| Release | `4fb01392217850d374e5ba9fd12cdd437ac36224` (final frozen green, Trail #19), `MARKET_RUN=stage` |
-| Sandbox | name `a2a-pqc`, id `01a27b66-4b4d-77e6-985c-061f3aafe62a`, 2 vCPU / 4096 MB / 10 GiB, created 12:30 PST |
+| Public URL | Not recorded in the repo. Print it with `deploy/luxor_deploy.sh url`. The coordinator has it. `GET /health` is open; everything else needs the demo Basic Auth. |
+| Release | See "Demo run log". `4fb01392217850d374e5ba9fd12cdd437ac36224` (Trail #19) served `stage` at P8. |
+| Sandbox | name `a2a-pqc` (id: `luxor sandbox get a2a-pqc`; not recorded here), 2 vCPU / 4096 MB / 10 GiB, created 12:30 PST |
 | Lifetime | `timeout_at` 2026-12-16 20:30 UTC (24h, not sticky). After that it pauses, keeping disk and memory. |
 | Credits | $100.00 in event credits and $0 paid at 12:30. Spend was $0.02 by 12:37. No payment, top-up or upgrade. |
 | Guest | Ubuntu 24.04.5 x86_64, user `tenki`, HOME `/home/tenki`, system Python 3.12.3, `uv` preinstalled. The venv uses uv Python 3.13.14. |
@@ -32,6 +33,9 @@ These hosts were verified from inside the sandbox:
 | api.openai.com | 401, reachable |
 | example.com | does not resolve |
 
+Inbound, the preview host answers HTTPS only: plain `http://` on the same host times out (no listener, no
+redirect), so Basic Auth credentials never cross a cleartext hop (checked 14:50 PST).
+
 A host that is not on the allowlist fails DNS. Test a new host before relying on it:
 `luxor sandbox exec --session a2a-pqc -c 'curl -sS -o /dev/null -w %{http_code} https://HOST'`.
 Full network access needs a credit purchase, which is the coordinator's decision, not ours.
@@ -40,16 +44,33 @@ Full network access needs a credit purchase, which is the coordinator's decision
 
 ```bash
 deploy/luxor_deploy.sh                 # deploy: release HEAD, install, inject .env, warm model, start, check, print PUBLIC_URL
-deploy/luxor_deploy.sh status          # release SHA, supervisor, local health, state/model/disk sizes, preview URL
+deploy/luxor_deploy.sh status          # release SHA, served run, supervisor, local health, sizes, preview URL
+deploy/luxor_deploy.sh config          # show the saved app.conf (changes only keys you set explicitly)
 deploy/luxor_deploy.sh logs            # tail ~/.deploy/logs/app.log (LINES_N=200 for more)
-deploy/luxor_deploy.sh restart         # rewrite app.conf from current env vars and restart; no sync, no .env refresh
+deploy/luxor_deploy.sh restart         # restart with the SAVED app.conf; no sync, no .env refresh
 deploy/luxor_deploy.sh stop            # stop the app (before CLI init/load: single Cognee owner)
 deploy/luxor_deploy.sh run CMD...      # one-off command in ~/app with the app's exact env
-deploy/luxor_deploy.sh rollback        # previous release back + restart; ~/state untouched
+deploy/luxor_deploy.sh bootstrap-run R # check-config + init + load + load-build for a NEW run R; never feedback
+deploy/luxor_deploy.sh switch-run R    # serve run R (MARKET_RUN in app.conf), restart, /health must say run=R
+deploy/luxor_deploy.sh reset-run R     # move a broken run's state aside (nothing deleted)
+deploy/luxor_deploy.sh rollback        # previous release back + restart with the same app.conf; ~/state untouched
 deploy/luxor_deploy.sh warm            # re-download/load MiniLM into ~/state/models (0.1 s when cached)
 deploy/luxor_deploy.sh verify          # Python, egress (pypi/anthropic/huggingface/github), cognee import, warmup
 deploy/luxor_deploy.sh url | ssh
 ```
+
+**The served app's config lives in the sandbox** (`~/.deploy/app.conf`: `START_CMD`, `APP_EXTRA_ENV` with
+`MARKET_RUN`, `EXPECT_APP`, `PROTECTED_RUNS`, port, health path). `deploy`, `restart`, `rollback` and
+`switch-run` change only the keys set explicitly in the calling shell, so a restart or rollback from a fresh
+terminal keeps `market serve` on the same run (trail_13 I1: it used to swap in the smoke app). A config with
+no `START_CMD`/`APP_MODULE` is refused unless `SMOKE=1`, and the public health check must match the saved
+`EXPECT_APP` and `MARKET_RUN`.
+
+**Write guards (trail_13 B1).** `run ... feedback` (the permanent F1 correction) needs `ALLOW_WRITES=1` and is
+always refused on a protected run (`PROTECTED_RUNS`, default `demo`), whether the run comes from `MARKET_RUN`
+or `--run`. The verifier reads the served run from `/health` before any step; its write steps (`feedback`,
+`cut`, `restore`) need `--allow-writes` and are always refused when the served run is protected. On the demo
+run only `anon page health ask buy build` are possible.
 
 Each run of `deploy` does the following, in about 10 s once the venv is warm:
 
@@ -77,10 +98,10 @@ Uncommitted changes are not deployed. Commit first, or set `DEPLOY_REF=<sha>`.
 | Health check | `EXPECT_APP=caption-market`. Any non-smoke deploy also fails if `/health` still says `app=deploy-smoke`. |
 | Python | `PYTHON_VERSION=3.13` |
 | Supervisor exports | `HOST=0.0.0.0`, `PORT`, `APP_STATE_DIR=/home/tenki/state`, `SYSTEM_ROOT_DIRECTORY`, `DATA_ROOT_DIRECTORY`, `COGNEE_LOGS_DIR`, `FASTEMBED_CACHE_PATH`, `HF_HOME`, `PUBLIC_ORIGIN` and `MARKET_ORIGIN` (both set to the public URL) |
-| Non-secret extras | `APP_EXTRA_ENV='MARKET_RUN=stage'` |
+| Non-secret extras | `APP_EXTRA_ENV='MARKET_RUN=demo'` (live demo); `stage` is the corrected rehearsal store |
 | Secrets | The local `.env` (provider keys and the coordinator's `LLM_*`/`EMBEDDING_*` settings) is parsed with python-dotenv and exported into the app process. Values are never printed. Keys that are local paths are stripped from the copy: the Cognee roots, `COGNEE_ENV_FILE`, `FASTEMBED_CACHE_PATH`, `HF_HOME` and `APP_STATE_DIR`. |
 | `COGNEE_ENV_FILE` | Points at the empty `~/.deploy/cognee.env` (mode 600). Cognee 1.6.13 loads a dotenv with override=True, so no dotenv may override the roots. `~/app/.env` does not exist. |
-| Exposure | Only :8000 is exposed. The preview URL is public, though unguessable: an anonymous GET answered 200 and Luxor adds no auth layer. So the app must enforce its own auth. Per v2.1, only `GET /health` is unauthenticated. |
+| Exposure | Only :8000 is exposed, over HTTPS. **Access control is the demo Basic Auth password, not the URL.** Treat the preview URL as public: Luxor adds no auth layer, the repo goes public, and commits before trail_1 I4 named the host. Per v2.1 only `GET /health` (status, app id, run name, buyer pid) is anonymous; every page and API call needs the password. Rotate it (new `deploy/.env.luxor`, redeploy) if it ever leaks. |
 
 ### Demo login (HTTP Basic Auth)
 
@@ -92,23 +113,64 @@ any log, run `grep MARKET_DEMO_PASSWORD deploy/.env.luxor` yourself. Through the
 anonymous request gets `401` with `www-authenticate: Basic realm="Caption Desk"`, so browsers show a login
 prompt.
 
-### P8 switch procedure (the app needs `init` before `serve`: `not_initialized: Missing trust leaf`)
+## Runs (one sandbox, separate Cognee stores per `MARKET_RUN`)
+
+| Run | State | Use |
+|---|---|---|
+| `demo` | Loaded and built, **never corrected**. Protected: tooling refuses feedback/cut/restore. | Served for the live demo, which opens on Mint and learns Pine live. |
+| `stage` | Loaded at P8 on `4fb0139`, then **corrected** (F1 written by the P8 verifier), so it picks Pine. | Rehearsal of writing steps only (`--allow-writes`). Never serve it for the demo. |
+| `rehearsal` | Initialized, never loaded. | Spare name for a bootstrap. |
+| `*.aborted-*`, `*.reset-*` | Moved-aside state. | Evidence only; delete after the demo. |
+
+F1 is permanent per run: re-applying it is a no-op and a different correction is `conflicting_correction`,
+so a corrected run can never show the learning moment again. A new run name is the only reset.
+
+## Demo procedure (fresh uncorrected run; replaces the P8 switch procedure)
 
 ```bash
-export START_CMD='exec python -m market serve' EXPECT_APP=caption-market APP_EXTRA_ENV='MARKET_RUN=stage'
-export DEPLOY_REF=<frozen green sha>
-NO_START=1 deploy/luxor_deploy.sh            # release + deps + .env/.env.luxor + MiniLM warm; app left stopped
-deploy/luxor_deploy.sh run python -m market --json check-config   # booleans only
-deploy/luxor_deploy.sh run python -m market init                  # keys + TLS leaves for broker/mint/pine
-deploy/luxor_deploy.sh run python -m market load                  # ONCE: live Cognee writes (Anthropic)
-deploy/luxor_deploy.sh run python -m market load-build            # reviewed build excerpt
-deploy/luxor_deploy.sh restart               # serve; public /health must say app=caption-market
-python3 -I deploy/luxor_verify_app.py "$(deploy/luxor_deploy.sh url)" anon page buy feedback buy:Pine \
-  restart-buyer buy:Pine cut restore buy:Pine build:01M9XPYBVCY5ZFYDPGT8AR18EP
+DEPLOY_REF=<main sha> NO_START=1 START_CMD='exec python -m market serve' EXPECT_APP=caption-market \
+  deploy/luxor_deploy.sh                  # release + deps + .env/.env.luxor + MiniLM warm; app left stopped
+deploy/luxor_deploy.sh bootstrap-run demo # check-config, init, load (ONCE, live Anthropic), load-build. No feedback.
+deploy/luxor_deploy.sh switch-run demo    # serve demo; public /health must say app=caption-market run=demo
+python3 -I deploy/luxor_verify_app.py --expect-run=demo "$(deploy/luxor_deploy.sh url)" \
+  anon page buy:Mint build:<checkpoint from data/build_decision.txt>
 ```
 
-The `cut` step expects fail-closed `HTTP 503`, `status=error`, `reason_code=memory_disconnected`; `409/refused`
-is reserved for `no_eligible_seller` (v2.1:150; corrected with AGYBLD at P8).
+Read-only verification only: `buy:Mint` asserts the pre-correction winner. The demo itself performs the
+correction, the restart and the cut in front of the audience. Never run `feedback`, `cut` or `restore`
+against `demo` before the demo; the tooling refuses all three.
+
+## Recovery: a load or feedback failed on a run
+
+The app never reloads a dirty run (a failed load leaves `store_not_clean`, a failed feedback leaves the run
+refusing reads until rebuilt), by design. Recover by moving to a fresh run name; never edit the store.
+
+```bash
+deploy/luxor_deploy.sh status                       # which run is served, is the app up
+deploy/luxor_deploy.sh logs                         # the failure (no secrets are logged)
+deploy/luxor_deploy.sh bootstrap-run demo2          # fresh name: init, load, load-build (about 1 min)
+deploy/luxor_deploy.sh switch-run demo2             # serve it; /health must say run=demo2
+python3 -I deploy/luxor_verify_app.py --expect-run=demo2 --protected-runs=demo,demo2 "$(deploy/luxor_deploy.sh url)" \
+  anon page buy:Mint build:<checkpoint>
+deploy/luxor_deploy.sh reset-run demo               # optional: move the broken run aside (nothing deleted)
+```
+
+Add the new name to the protected list before verifying (`PROTECTED_RUNS='demo demo2' deploy/luxor_deploy.sh
+config`). If the failure is the release, not the run: `deploy/luxor_deploy.sh rollback` (same app.conf,
+same run), or `DEPLOY_REF=<last green sha> NO_START=1 deploy/luxor_deploy.sh` then `restart`. A load costs
+one round of live Anthropic calls; stay within the coordinator's go.
+
+## Demo run log
+
+Pending: the `demo` run is bootstrapped from the main SHA that carries FIXF's new decision checkpoint
+(`data/build_decision.txt`, checkpoint `01M9XVCCJDESHFF8V6NTQWWMRK`) and these deploy fixes. Results are
+recorded here after the deploy.
+
+### P8 procedure as run at 14:29 (historical; it caused trail_13 B1)
+
+The P8 verifier ran `anon page buy feedback buy:Pine restart-buyer buy:Pine cut restore buy:Pine build:...`
+against the run that was also meant for the demo, so the F1 correction landed in `stage`. The verifier and
+`run` now refuse that sequence on protected runs, and the demo uses its own run.
 
 `deploy/luxor_verify_app.py` reads the Basic Auth credentials from `deploy/.env.luxor`, never prints them,
 and sends `Origin: <public URL>` and `X-Caption-Desk: 1` on API writes, as the browser does. If anything
@@ -129,10 +191,10 @@ breaks, `deploy/luxor_deploy.sh rollback` returns to the previous release, and
 | 14:30:35 | `restart`: public `/health` returned `app=caption-market`, `run=stage`, `buyer_pid 5502`. |
 | 14:30-14:32 | Public-URL verifier: every step PASS (table below). |
 
-### P8 final results (public URL, release `4fb0139`, `MARKET_RUN=stage`)
+### P8 final results (public URL, release `4fb0139`, `MARKET_RUN=stage`, now the corrected rehearsal store)
 
-Verifier: `python3 -I deploy/luxor_verify_app.py <url> ...`. It ran locally against
-https://onpc6orhoecjhrkcs26levhc6nbzw2fg--ednmwp.us.sb.luxor.sh, and every step passed.
+Verifier: `python3 -I deploy/luxor_verify_app.py <url> ...`, run locally against the public preview URL;
+every step passed.
 
 | Check | Result |
 |---|---|
@@ -158,7 +220,7 @@ Dec 17, after the sandbox's 24 h timeout. If they ever need rotating:
 
 **Leftovers, kept on purpose and safe to delete after the demo:**
 - `~/state/*/stage.aborted-fa6f4c8-221612`, the load aborted on hold
-- the `rehearsal` run (never loaded)
+- the `stage` run (corrected at P8) and the `rehearsal` run (never loaded)
 - `~/.deploy/auditvenv`, the SCA tooling, kept out of the app venv
 
 ### App compatibility with the supervisor env (checked against `market/memory.py` and `market/web.py`)
@@ -195,6 +257,8 @@ All runtime data lives in one folder, `/home/tenki/state`, which is outside the 
 ~/state/models/huggingface HF_HOME
 ~/state/<app files>       APP_STATE_DIR for the app (e.g. per-MARKET_RUN roots)
 ```
+
+`~/.deploy` is mode 700, `app.env` 600, and everything the helper creates is owner-only (umask 077).
 
 The probe `deploy/cognee_persistence_check.py write|read` uses `cognee.add` and `list_datasets` and needs
 no LLM key. Results:

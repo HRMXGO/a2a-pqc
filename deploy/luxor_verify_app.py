@@ -1,6 +1,13 @@
 """Public-URL checks for Caption Desk on Luxor (stdlib only; run locally with python3 -I).
 
-Usage: python3 -I deploy/luxor_verify_app.py URL STEP [STEP ...]
+Usage: python3 -I deploy/luxor_verify_app.py [--expect-run=RUN] [--allow-writes] [--protected-runs=demo] URL STEP...
+
+Read-only steps (safe on the demo run): anon, page, health, ask, buy[:SELLER], restart-buyer, build[:ID].
+Write steps change the run's Cognee store or persisted state: feedback (permanent F1 correction), cut and
+restore (persisted memory cutoff). They need --allow-writes and are ALWAYS refused when /health reports a
+protected run (default: demo), because a corrected demo store opens on Pine and loses the live learning
+moment (P8 review B1). The run is read from the anonymous /health before any step runs.
+
   anon            GET /health is open and says app=caption-market; GET / and POST /api/buy without auth -> 401
   page            authenticated GET / (HTML + CSP) and its static assets -> 200
   health          print run, buyer_pid, memory_connected
@@ -28,6 +35,7 @@ import urllib.request
 from pathlib import Path
 
 TIMEOUT_S = 300
+WRITE_STEPS = {"feedback", "cut", "restore"}
 
 
 def load_creds(path: Path) -> tuple[str, str]:
@@ -95,13 +103,32 @@ def badges_of(p) -> str:
 
 
 def main(argv: list[str]) -> int:
-    args = [a for a in argv if not a.startswith("--env-file=")]
-    env_file = next((a.split("=", 1)[1] for a in argv if a.startswith("--env-file=")), "deploy/.env.luxor")
+    opts = {a.split("=", 1)[0]: (a.split("=", 1)[1] if "=" in a else "1") for a in argv if a.startswith("--")}
+    args = [a for a in argv if not a.startswith("--")]
+    env_file = opts.get("--env-file", "deploy/.env.luxor")
+    protected = {r for r in opts.get("--protected-runs", "demo").split(",") if r}
     if len(args) < 2:
         print(__doc__)
         return 2
     url, steps = args[0], args[1:]
+    if not url.startswith("https://"):
+        print("refused: URL must be https:// (Basic Auth credentials are sent)")
+        return 2
     c = Client(url, *load_creds(Path(env_file)))
+    s0, _, h0, _ = c.req("GET", "/health", auth=False)
+    run = h0.get("run") if isinstance(h0, dict) else None
+    print(f"target: /health {s0} app={h0.get('app') if isinstance(h0, dict) else '?'} run={run}", flush=True)
+    if "--expect-run" in opts and run != opts["--expect-run"]:
+        print(f"refused: served run is {run!r}, expected {opts['--expect-run']!r}; no step was run")
+        return 1
+    writes = [st for st in steps if st.partition(":")[0] in WRITE_STEPS]
+    if writes and run in protected:
+        print(f"refused: {writes} would write into protected run {run!r} (protected: {sorted(protected)}); "
+              "no step was run")
+        return 3
+    if writes and "--allow-writes" not in opts:
+        print(f"refused: {writes} write into run {run!r}; pass --allow-writes on a rehearsal run; no step was run")
+        return 3
     ok_all = True
 
     def report(step: str, ok: bool, msg: str) -> None:

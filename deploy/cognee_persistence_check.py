@@ -1,9 +1,10 @@
 """Cognee persistence probe for the Luxor sandbox (no LLM key needed: add + list only, no cognify).
 
-Run from ~/app in the sandbox (Cognee reads ~/app/.env, which the deploy points at ~/state/cognee):
-  ~/venv/bin/python deploy/cognee_persistence_check.py write   # process 1: add a sample text
-  ~/venv/bin/python deploy/cognee_persistence_check.py read    # process 2 (after restart/redeploy): still there?
-Exit 0 when the probe dataset is present.
+Run it through the deploy helper so it gets the server's exact env (Cognee roots under ~/state/cognee,
+an empty COGNEE_ENV_FILE; there is no ~/app/.env):
+  deploy/luxor_deploy.sh run python deploy/cognee_persistence_check.py write   # process 1: add a sample text
+  deploy/luxor_deploy.sh run python deploy/cognee_persistence_check.py read    # process 2: still there?
+Exit 0 when the probe dataset is present. It uses the base Cognee roots, never an app run (stage/demo).
 """
 
 import asyncio
