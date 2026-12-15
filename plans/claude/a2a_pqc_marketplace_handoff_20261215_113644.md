@@ -54,3 +54,8 @@ handoff index, and tell the coordinator; a fresh session continues from these fi
 - antigravity v2 (`plans/antigravity/a2a_pqc_20261215_114945_v2.md`): 7.75 → `plans/claude/score_antigravity_v2_0_20261215_115547.md`
 Scores were computed by two forks of this session with one shared weight scale; the top deductions were spot-checked
 against the cited plan lines, problem statement line 296 and the installed cognee `remember.py`.
+
+## Revision v2.1 (2026-12-15 12:01–12:05 PST)
+- Round-1 scores of claude v2: antigravity 8.45, codex 8.00 (under the bar).
+- v2.1: `plans/claude/a2a_pqc_marketplace_20261215_120129_v2.1.md` answers every deduction (R1–R14) and folds in the
+  coordinator update: hard finish 16:10, our own web page, Luxor sandbox via LUXTR (R15).
