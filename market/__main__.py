@@ -15,6 +15,7 @@ from market.memory import (
     check_provider_config,
     resolve_run_paths,
 )
+from market.wire import WireError, init_run_crypto
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -114,6 +115,9 @@ async def _dispatch_async(
     adapter = adapter_factory(args.run)
     service = BuyerService(adapter)
 
+    if args.command == "init":
+        res = init_run_crypto(adapter.paths)
+        return 0, res
     if args.command == "load":
         res = await service.load(Path(args.offers), Path(args.brief))
         return 0, res
@@ -146,7 +150,7 @@ def run_cli(
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         code, payload = asyncio.run(_dispatch_async(args, adapter_factory))
-    except MemoryError as exc:
+    except (MemoryError, WireError) as exc:
         payload = error_payload(exc.code, exc.message, pid=os.getpid())
         _print_result(payload, as_json=args.as_json)
         return 1
