@@ -27,10 +27,10 @@ Everything else in these artifacts is the planner's **proposal**, marked as such
 | Step | Path | Status |
 |---|---|---|
 | Handoff (this file) | `plans/claude/a2a_pqc_marketplace_handoff_20261215_113644.md` | done |
-| Audit pass 1: requirements, platform, Entire | `plans/claude/a2a_pqc_marketplace_platform_audit_*.md` | pending |
-| Audit pass 2: two encryption layers | `plans/claude/a2a_pqc_marketplace_crypto_audit_*.md` | pending |
-| Audit pass 3: Cognee memory | `plans/claude/a2a_pqc_marketplace_memory_audit_*.md` | pending |
-| v1 plan | `plans/claude/a2a_pqc_marketplace_*_v1.md` | pending |
+| Audit pass 1: requirements, platform, Entire | `plans/claude/a2a_pqc_marketplace_platform_audit_20261215_113659.md` | done |
+| Audit pass 2: two encryption layers | `plans/claude/a2a_pqc_marketplace_crypto_audit_20261215_113951.md` | done |
+| Audit pass 3: Cognee memory | `plans/claude/a2a_pqc_marketplace_memory_audit_20261215_114223.md` | done |
+| v1 plan | `plans/claude/a2a_pqc_marketplace_20261215_114359_v1.md` | done |
 | Second audit | `plans/claude/a2a_pqc_marketplace_second_audit_*.md` | pending |
 | v2 plan | `plans/claude/a2a_pqc_marketplace_*_v2.md` | pending |
 
