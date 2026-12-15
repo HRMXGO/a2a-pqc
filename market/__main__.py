@@ -240,6 +240,11 @@ def run_cli(
         payload = error_payload(exc.code, exc.message, pid=os.getpid())
         _print_result(payload, as_json=args.as_json)
         return 1
+    except Exception:
+        # Never print a traceback, path or exception text (v2.1:150).
+        payload = error_payload("internal_error", "Unexpected internal error.", pid=os.getpid())
+        _print_result(payload, as_json=args.as_json)
+        return 1
     _print_result(payload, as_json=args.as_json)
     return code
 

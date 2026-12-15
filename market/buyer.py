@@ -432,6 +432,7 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "memory_timeout": 504,
     "peer_timeout": 504,
     # Internal.
+    "internal_error": 500,
     "not_implemented": 501,
 }
 

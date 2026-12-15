@@ -715,16 +715,22 @@ class MemoryAdapter:
                     "already_loaded",
                     f"Run '{self.paths.run}' is already loaded. Choose a fresh run name to reload.",
                 )
-            offer_lines = [
-                line.strip()
-                for line in offers_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
-            brief_lines = [
-                line.strip()
-                for line in brief_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
+            try:
+                offer_lines = [
+                    line.strip()
+                    for line in offers_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                brief_lines = [
+                    line.strip()
+                    for line in brief_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            except (OSError, UnicodeDecodeError) as exc:
+                raise MemoryError(
+                    "invalid_seed_files",
+                    "Seed files could not be read as UTF-8 text files.",
+                ) from exc
             try:
                 parsed_offers = [parse_offer_record(line) for line in offer_lines]
                 parsed_rules = [parse_rule_record(line) for line in brief_lines]
@@ -946,9 +952,14 @@ class MemoryAdapter:
                     "missing_build_excerpt",
                     "Reviewed build excerpt file was not found.",
                 )
-            checkpoint_id, normalized = parse_build_excerpt(
-                excerpt_path.read_text(encoding="utf-8")
-            )
+            try:
+                raw_excerpt = excerpt_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise MemoryError(
+                    "invalid_build_excerpt",
+                    "Reviewed build excerpt could not be read as UTF-8 text.",
+                ) from exc
+            checkpoint_id, normalized = parse_build_excerpt(raw_excerpt)
             sdk = self._get_sdk()
             t0 = time.perf_counter()
             build_uuid = await self._remember_one(

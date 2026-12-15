@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import asyncio
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,7 @@ INTENDED_STATUS: dict[str, int] = {
     "memory_timeout": 504,
     "peer_timeout": 504,
     # Internal.
+    "internal_error": 500,
     "not_implemented": 501,
 }
 
@@ -249,3 +251,133 @@ def test_web_peer_output_errors_are_502(tmp_path: Path) -> None:
     status, payload, _text = results[0]
     assert status == 502
     assert payload["reason_code"] == "invalid_vtt"
+
+
+# --- I2: no tracebacks, paths or exception text; safe codes and exit 1 -------
+
+
+def _cli(argv: list[str], factory: Any, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    from market.__main__ import run_cli
+
+    code = run_cli(argv, adapter_factory=factory)
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
+
+
+def _assert_safe(output: str, *leaks: str) -> None:
+    assert "Traceback" not in output
+    for leak in leaks:
+        assert leak not in output
+
+
+def test_cli_unreadable_seed_files_give_safe_invalid_seed_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from market.memory import MemoryAdapter
+    from tests.test_memory import FakeCogneeSDK, _write_seed_files
+
+    offers, brief = _write_seed_files(tmp_path)
+    missing = tmp_path / "secret-dir" / "nope.txt"
+    a_dir = tmp_path / "a-directory"
+    a_dir.mkdir()
+    not_utf8 = tmp_path / "latin1.txt"
+    not_utf8.write_bytes(b"M1 Mint offers basic WebVTT for 2 credits.\xff\n")
+
+    for i, bad in enumerate((missing, a_dir, not_utf8)):
+        paths = resolve_run_paths(run=f"seed{i}", env={"APP_STATE_DIR": str(tmp_path / f"st{i}")})
+        sdk = FakeCogneeSDK()
+        adapter = MemoryAdapter(paths, sdk=sdk)
+        code, out = _cli(
+            ["--json", "load", "--offers", str(bad), "--brief", str(brief)],
+            lambda _r: adapter,
+            capsys,
+        )
+        assert code == 1
+        _assert_safe(out, str(bad), str(tmp_path))
+        payload = json.loads(out)
+        assert payload["reason_code"] == "invalid_seed_files"
+        assert payload["http_status"] == 400
+        assert sdk.remember_calls == []
+        assert not paths.ready_file.exists()
+
+    # Human output is safe too.
+    paths = resolve_run_paths(run="seedh", env={"APP_STATE_DIR": str(tmp_path / "sth")})
+    adapter = MemoryAdapter(paths, sdk=FakeCogneeSDK())
+    code, out = _cli(["load", "--offers", str(missing), "--brief", str(brief)], lambda _r: adapter, capsys)
+    assert code == 1 and "invalid_seed_files" in out
+    _assert_safe(out, str(missing))
+    assert offers.is_file()
+
+
+def test_cli_unreadable_build_excerpt_gives_safe_code(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from market.memory import MemoryAdapter
+    from tests.test_memory import FakeCogneeSDK, _write_seed_files
+
+    offers, brief = _write_seed_files(tmp_path)
+    not_utf8 = tmp_path / "build-latin1.txt"
+    not_utf8.write_bytes(b"CHECKPOINT 01M9XPYBVCY5ZFYDPGT8AR18EP: caf\xe9 decision text\n")
+    a_dir = tmp_path / "build-dir"
+    a_dir.mkdir()
+
+    for i, (excerpt, want) in enumerate(
+        ((not_utf8, "invalid_build_excerpt"), (a_dir, "missing_build_excerpt"))
+    ):
+        paths = resolve_run_paths(run=f"bx{i}", env={"APP_STATE_DIR": str(tmp_path / f"bst{i}")})
+        sdk = FakeCogneeSDK()
+        adapter = MemoryAdapter(paths, sdk=sdk, build_excerpt_path=excerpt)
+        asyncio.run(adapter.load_seeds(offers, brief))
+        remembered = len(sdk.remember_calls)
+        code, out = _cli(["--json", "load-build"], lambda _r: adapter, capsys)
+        assert code == 1
+        _assert_safe(out, str(excerpt))
+        payload = json.loads(out)
+        assert payload["reason_code"] == want and payload["http_status"] == 400
+        assert len(sdk.remember_calls) == remembered
+
+
+class _BrokenAdapter:
+    """Adapter stand-in whose recall fails in ways the CLI does not expect."""
+
+    def __init__(self, tmp_path: Path, mode: str) -> None:
+        self.paths = resolve_run_paths(run="broken", env={"APP_STATE_DIR": str(tmp_path / "bst")})
+        self.mode = mode
+
+    async def recall_evidence(self, *, include_graph: bool = True) -> dict[str, Any]:
+        if self.mode == "raise":
+            raise RuntimeError("leaked detail /Users/someone/.env sk-ant-not-a-key")
+        # Missing "decision": format_decision_response raises KeyError.
+        return {"run": "broken", "pid": 1, "timing_ms": {}, "evidence": {}, "readiness": {}}
+
+
+def test_cli_unexpected_exception_prints_generic_internal_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for mode in ("raise", "keyerror"):
+        adapter = _BrokenAdapter(tmp_path, mode)
+        code, out = _cli(["--json", "ask"], lambda _r, a=adapter: a, capsys)
+        assert code == 1
+        _assert_safe(out, "leaked detail", "/Users/someone", "sk-ant-", "decision")
+        payload = json.loads(out)
+        assert payload["status"] == "error"
+        assert payload["reason_code"] == "internal_error"
+        assert payload["http_status"] == 500
+
+        code, out = _cli(["ask"], lambda _r, a=adapter: a, capsys)
+        assert code == 1 and "internal_error" in out
+        _assert_safe(out, "leaked detail", "sk-ant-")
+
+
+def test_web_unexpected_exception_is_generic_500(tmp_path: Path) -> None:
+    backend = _StubBackend(RuntimeError("leaked detail /Users/someone/.env sk-ant-not-a-key"))
+    results = _post_all(
+        tmp_path,
+        backend,
+        [("/api/ask", b"{}"), ("/api/buy", b"{}"), ("/api/restart-buyer", b"{}")],
+    )
+    for status, payload, text in results:
+        assert status == 500
+        assert payload["reason_code"] == "internal_error"
+        assert payload["http_status"] == 500
+        _assert_safe(text, "leaked detail", "/Users/someone", "sk-ant-")
