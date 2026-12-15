@@ -3,15 +3,16 @@
 Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. Implementer: AGYBLD (Caption Desk,
 `plans/codex/a2a_market_build_state_20261215_121457.md`, handoff `plans/codex/a2a_market_handoff_20261215_121457.md:195-205`).
 
-Status 12:38 PST, 2026-12-15: steps 1-4 done. A public HTTPS `/health` has worked since 12:33. The
-sandbox runs the deploy smoke app on release `0b9affd`. The switch to `python -m market serve` is
-waiting for AGYBLD's P8 integration (15:30-15:50).
+Status 14:32 PST, 2026-12-15: **P8 deployed and verified.** The sandbox serves the final frozen green SHA
+`4fb01392217850d374e5ba9fd12cdd437ac36224` (Trail #19, FIX5/6/7/11/12 included) as `python -m market serve`
+on `MARKET_RUN=stage`. Every public-URL check passed; see "P8 final results" below.
 
 ## Live deployment
 
 | Item | Value |
 |---|---|
-| Public URL | https://onpc6orhoecjhrkcs26levhc6nbzw2fg--ednmwp.us.sb.luxor.sh (`GET /health`) |
+| Public URL | https://onpc6orhoecjhrkcs26levhc6nbzw2fg--ednmwp.us.sb.luxor.sh (`GET /health` is open; the page and API need demo Basic Auth) |
+| Release | `4fb01392217850d374e5ba9fd12cdd437ac36224` (final frozen green, Trail #19), `MARKET_RUN=stage` |
 | Sandbox | name `a2a-pqc`, id `01a27b66-4b4d-77e6-985c-061f3aafe62a`, 2 vCPU / 4096 MB / 10 GiB, created 12:30 PST |
 | Lifetime | `timeout_at` 2026-12-16 20:30 UTC (24h, not sticky). After that it pauses, keeping disk and memory. |
 | Credits | $100.00 in event credits and $0 paid at 12:30. Spend was $0.02 by 12:37. No payment, top-up or upgrade. |
@@ -122,6 +123,43 @@ breaks, `deploy/luxor_deploy.sh rollback` returns to the previous release, and
 | 14:15:05 | `market load` started on `stage`. |
 | 14:15:32 | HOLD from AGYBLD, relaying the coordinator: FIX5/6/7/11/12 merge around 14:50 and the final SHA must wait for them. |
 | ~14:16 | Load killed before it finished; `load-build` never ran. The partial `stage` state was moved aside, not deleted, as `~/state/stage.aborted-fa6f4c8-221612` and `~/state/cognee/{system,data,cache,logs}/stage.aborted-fa6f4c8-221612`. The URL serves `fa6f4c8` on `MARKET_RUN=rehearsal` (never loaded) until the final SHA. |
+| 14:28 | AGYBLD named the final frozen green SHA `4fb0139` (Trail #19). `NO_START=1` deploy: 39 files, deps unchanged, MiniLM warm in 0.3 s. `stage` was confirmed empty before `init`. |
+| 14:29 | `check-config` OK, with all booleans true and no values printed. `init` gave `stage` initialized (broker/mint/pine). |
+| 14:29-14:30 | The single live `load` took 38 s, exit 0 (`status loaded`, offers `c1ce90bf…`, rules `9714f544…`, verified evidence edges). `load-build` took 21 s: `caption_build_v1` `53a6a2e7…`, checkpoint `01M9XPYBVCY5ZFYDPGT8AR18EP`. |
+| 14:30:35 | `restart`: public `/health` returned `app=caption-market`, `run=stage`, `buyer_pid 5502`. |
+| 14:30-14:32 | Public-URL verifier: every step PASS (table below). |
+
+### P8 final results (public URL, release `4fb0139`, `MARKET_RUN=stage`)
+
+Verifier: `python3 -I deploy/luxor_verify_app.py <url> ...`. It ran locally against
+https://onpc6orhoecjhrkcs26levhc6nbzw2fg--ednmwp.us.sb.luxor.sh, and every step passed.
+
+| Check | Result |
+|---|---|
+| Anonymous access | `/health` 200 `app=caption-market`; `GET /` 401 with a Basic challenge; `POST /api/buy` 401 |
+| HTTPS page | Authenticated `GET /` 200 in 104-139 ms, title "Caption Desk", CSP present, `style.css` and `app.js` 200 |
+| Purchase before the correction | `POST /api/buy` hired **Mint**, 200 in 14.4 s (first, cold recall). Badges `hop1_group=X25519MLKEM768`, `hop2_group=X25519MLKEM768`, `group_source=handshake_probe`. |
+| Producer correction | `POST /api/feedback {"mode":"speakers","cap":5}` returned 200 in 8.5 s (live F1 write) |
+| Purchase after the correction | Hired **Pine**, 200 in 0.9 s, both hops X25519MLKEM768 |
+| Restart buyer (button API) | Buyer PID **5502 -> 5834**; the fresh recall picks Pine; the next purchase hired **Pine** in 1.0 s |
+| Real full-server restart | The supervisor process group was killed and respawned: server PID **5495 -> 6052**, buyer 6059. No `load` was run. `/health` was OK within seconds and the page loads. The purchase hired **Pine** (14.6 s, cold), so memory survived. |
+| Cut Cognee | `cognee-access {connected:false}` returned 200, then the purchase returned **HTTP 503 `memory_disconnected`** in 111 ms (fails closed, no order) |
+| Restore Cognee | `cognee-access {connected:true}` returned 200; the purchase hired **Pine** in 1.0 s |
+| Ask about our build | `POST /api/build-answer` returned 200 in 2.9 s with `checkpoint_id=01M9XPYBVCY5ZFYDPGT8AR18EP` |
+| No orphaned processes (FIX7) | After the restart, every app process is in the supervisor's single process group 6042: serve, three peers, buyer-worker and multiprocessing helpers |
+| SCA gate (Python 3.13, sandbox) | `uv pip freeze` of the app venv gave 170 packages. `pip-audit 2.10.1 -r frozen --no-deps --disable-pip` with the documented 4 `--ignore-vuln` returned "No known vulnerabilities found, 4 ignored", exit 0. The control run without the flags finds only `orjson 3.13.0` PYSEC-2026-4403/4404/4405/4406. `uv pip check`: all compatible. |
+| dlt JSON backend (Linux) | The app memory path imports `dlt.common.json._orjson` 0 times and `_simplejson` once |
+| Footprint | Disk 4.4 of 9.8 GB used; Cognee `stage` 9.7 MB; models 88 MB. Credits $99.66 left, $0 paid, $0.33 spent. |
+
+**TLS leaf rotation (FIX5).** TLS leaves live 48 h. `serve` refuses to start, with `tls_leaf_expired`, once
+any leaf has less than 1 h left. The `stage` leaves were issued at 14:29 PST and expire around 14:29 PST on
+Dec 17, after the sandbox's 24 h timeout. If they ever need rotating:
+`deploy/luxor_deploy.sh stop && deploy/luxor_deploy.sh run python -m market init --rotate-tls && deploy/luxor_deploy.sh restart`.
+
+**Leftovers, kept on purpose and safe to delete after the demo:**
+- `~/state/*/stage.aborted-fa6f4c8-221612`, the load aborted on hold
+- the `rehearsal` run (never loaded)
+- `~/.deploy/auditvenv`, the SCA tooling, kept out of the app venv
 
 ### App compatibility with the supervisor env (checked against `market/memory.py` and `market/web.py`)
 
