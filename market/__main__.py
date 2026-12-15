@@ -8,12 +8,19 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from market.buyer import BuyerService, error_payload
+from market.buyer import BuyerService, EvidenceError, error_payload
 from market.memory import (
     MemoryAdapter,
     MemoryError,
     check_provider_config,
     resolve_run_paths,
+)
+from market.peers import (
+    DEFAULT_BASE_PORT,
+    MarketplaceClient,
+    PeerCluster,
+    run_buyer_worker_loop,
+    run_peer_server,
 )
 from market.wire import WireError, init_run_crypto
 
@@ -52,11 +59,29 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("ask-build", help="Ask Cognee about the recorded build decision.")
     sub.add_parser("check-config", help="Report boolean provider configuration readiness.")
     sub.add_parser("init", help="Provision per-run keys and TLS certificates.")
-    sub.add_parser("buy", help="Recall memory and execute an encrypted caption purchase.")
+    p_buy = sub.add_parser("buy", help="Recall memory and execute an encrypted caption purchase.")
+    p_buy.add_argument(
+        "--broker-port",
+        type=int,
+        default=int(os.environ.get("MARKET_BASE_PORT", str(DEFAULT_BASE_PORT))),
+    )
+    p_buy.add_argument(
+        "--launch-peers",
+        action="store_true",
+        help="Start temporary local peers for this CLI purchase if not already running.",
+    )
 
     p_peer = sub.add_parser("peer", help="Run a persistent local peer service.")
     p_peer.add_argument("role", choices=("broker", "mint", "pine"))
     p_peer.add_argument("--port", type=int, default=None)
+    p_peer.add_argument("--broker-port", type=int, default=None)
+    p_peer.add_argument("--mint-port", type=int, default=None)
+    p_peer.add_argument("--pine-port", type=int, default=None)
+
+    p_worker = sub.add_parser("buyer-worker", help="Internal restartable buyer worker loop.")
+    p_worker.add_argument("--broker-port", type=int, required=True)
+    p_worker.add_argument("--req-fd", type=int, required=True)
+    p_worker.add_argument("--resp-fd", type=int, required=True)
 
     sub.add_parser("serve", help="Run the Caption Desk web server and local peers.")
     return parser
@@ -92,6 +117,13 @@ def _print_result(payload: dict[str, Any], *, as_json: bool) -> None:
             f"graph={evidence.get('graph_status')} ({len(evidence.get('graph_links', []))} links), "
             f"elapsed={elapsed} ms"
         )
+        order = payload.get("order")
+        if isinstance(order, dict) and order.get("vtt"):
+            print(
+                f"order={order['order_id']} tls={order['badges']['connection']['label']} "
+                f"sealed={order['badges']['sealed_message']['order_ciphertext_bytes']}B"
+            )
+            print(order["vtt"], end="")
         return
     if "checkpoint_id" in payload and "answer" in payload:
         print(f"checkpoint={payload['checkpoint_id']} pid={payload.get('pid')}")
@@ -127,6 +159,44 @@ async def _dispatch_async(
     if args.command == "feedback":
         res = await service.feedback(args.mode, args.cap)
         return (0 if res["status"] == "selected" else 2), res
+    if args.command == "peer":
+        base_port = int(os.environ.get("MARKET_BASE_PORT", str(DEFAULT_BASE_PORT)))
+        offsets = {"broker": 0, "mint": 1, "pine": 2}
+        port = args.port if args.port is not None else (base_port + offsets[args.role])
+        await run_peer_server(
+            adapter.paths,
+            args.role,
+            port=port,
+            broker_port=args.broker_port,
+            mint_port=args.mint_port,
+            pine_port=args.pine_port,
+        )
+        return 0, {"status": "stopped", "role": args.role}
+
+    if args.command == "buyer-worker":
+        client = MarketplaceClient(adapter.paths, broker_port=args.broker_port)
+        worker_service = BuyerService(adapter, client=client)
+        try:
+            await run_buyer_worker_loop(args.req_fd, args.resp_fd, worker_service)
+        finally:
+            await client.close()
+        return 0, {"status": "stopped"}
+
+    if args.command == "buy":
+        cluster: PeerCluster | None = None
+        broker_port = args.broker_port
+        if args.launch_peers:
+            cluster = PeerCluster(adapter.paths, base_port=broker_port, repo_root=REPO_ROOT)
+            await cluster.start()
+        client = MarketplaceClient(adapter.paths, broker_port=broker_port)
+        try:
+            res = await service.buy(client=client)
+        finally:
+            await client.close()
+            if cluster is not None:
+                await cluster.stop()
+        return (0 if res["status"] == "selected" else 2), res
+
     if args.command == "load-build":
         res = await service.load_build(Path(args.file))
         return 0, res
@@ -150,7 +220,7 @@ def run_cli(
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         code, payload = asyncio.run(_dispatch_async(args, adapter_factory))
-    except (MemoryError, WireError) as exc:
+    except (MemoryError, WireError, EvidenceError) as exc:
         payload = error_payload(exc.code, exc.message, pid=os.getpid())
         _print_result(payload, as_json=args.as_json)
         return 1

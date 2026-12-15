@@ -556,8 +556,9 @@ def format_decision_response(
 class BuyerService:
     """Shared buyer controller used by both CLI commands and the web API."""
 
-    def __init__(self, adapter: Any) -> None:
+    def __init__(self, adapter: Any, *, client: Any | None = None) -> None:
         self.adapter = adapter
+        self.client = client
 
     async def load(self, offers_path: Any, brief_path: Any) -> dict[str, Any]:
         return await self.adapter.load_seeds(offers_path, brief_path)
@@ -565,6 +566,29 @@ class BuyerService:
     async def ask(self) -> dict[str, Any]:
         recalled = await self.adapter.recall_evidence(include_graph=True)
         return format_decision_response(recalled, action="ask")
+
+    async def buy(self, *, client: Any | None = None) -> dict[str, Any]:
+        recalled = await self.adapter.recall_evidence(include_graph=True)
+        decision = recalled["decision"]
+        if decision["status"] != "selected" or decision["selected"] is None:
+            return format_decision_response(recalled, action="buy")
+        active_client = client if client is not None else self.client
+        if active_client is None:
+            raise EvidenceError(
+                "peer_error",
+                "Marketplace client is not configured for order dispatch.",
+            )
+        order = await active_client.execute_order(
+            decision["selected"],
+            required_mode=decision["effective_rule"]["mode"],
+        )
+        response = format_decision_response(
+            recalled,
+            action="buy",
+            order_elapsed_ms=order["order_elapsed_ms"],
+        )
+        response["order"] = order
+        return response
 
     async def feedback(self, mode: str, cap: int) -> dict[str, Any]:
         updated = await self.adapter.record_feedback(mode, cap)
