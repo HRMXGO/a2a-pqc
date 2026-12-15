@@ -39,6 +39,8 @@ Update after every phase, interruption or change of owner. Replace “pending”
 
 P2L stays visible if the key is late. Independent offline work may proceed. A fake backend, skipped live test or smoke service cannot turn P2L, integration or delivery green.
 
+**P1 checkpoint attribution (Trail #2 review I3, recorded 2026-12-15 by FIX2, no history rewrite).** The P1 code commit `64a6ff0` carries `Entire-Checkpoint: 01M9XPKVBZFQ3X44MTYQ3BN7W9`, but `entire checkpoint explain --commit 64a6ff0 --json` lists one session only: `535d52ed-fe4f-46bd-9424-ca89da9c8b64` (Claude Code, claude-opus-5-5, files `.gitignore`, `market/buyer.py`). That is a concurrent session in the shared lane, not the P1 implementer. The checkpoint that holds the P1 implementer's session is **`01M9XPNY00540EGR83MF82XYBN`** on `067382d`: `entire checkpoint explain --commit 067382d --json` lists session `449c68f2-fb71-4dfb-ae8e-53869b911dd9` (Antigravity, gemini-4-neon-xhigh). Its `files_touched` names only the P1 report and this file, because the code had already been committed under `64a6ff0`. Cite `01M9XPNY…` as P1 evidence and disclose this misattribution. Never cite `01M9XPKV…` as Antigravity's P1 work in the README or demo. Before every later code commit, confirm `git status` holds only the implementer's paths and that no other agent's turn is mid-commit in a shared worktree.
+
 ## Evidence and outstanding work
 
 | Item / owner | Initial evidence | Next evidence to record |
