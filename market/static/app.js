@@ -109,6 +109,42 @@
     el.timelineElapsed.textContent = "—";
   }
 
+  function syncMemoryFromError(data) {
+    if (data && data.reason_code === "memory_disconnected") {
+      updateMemoryPill(false);
+    }
+  }
+
+  async function loadState() {
+    try {
+      const resp = await fetch("/api/state", {
+        method: "GET",
+        credentials: "same-origin",
+        redirect: "error",
+        cache: "no-store",
+      });
+      const data = await resp.json();
+      if (resp.ok && typeof data.memory_connected === "boolean") {
+        if (data.run) {
+          el.pillRun.textContent = `Run: ${data.run}`;
+        }
+        if (data.pid != null) {
+          el.pillPid.textContent = `Buyer process: PID ${data.pid}`;
+        }
+        updateMemoryPill(data.memory_connected);
+      }
+    } catch (_err) {
+      // Fall through: the first recall reports memory_disconnected and syncs the pill.
+    }
+    if (!memoryConnected) {
+      clearEvidenceAndDecision("Memory disconnected");
+      setStatus("Memory is disconnected. Use Restore Cognee to reconnect.", "error");
+      el.btnBuy.disabled = false;
+      return;
+    }
+    await runAsk();
+  }
+
   async function apiPost(path, payload) {
     const resp = await fetch(path, {
       method: "POST",
@@ -210,7 +246,7 @@
       const conn = ord.badges.connection;
       const sealed = ord.badges.sealed_message;
       el.badgeTls.textContent = conn.label;
-      el.badgeTlsSub.textContent = `Hop 1: ${conn.hop1_tls} (${conn.hop1_group}) · Hop 2: ${conn.hop2_tls} (${conn.hop2_group})`;
+      el.badgeTlsSub.textContent = `This order: Hop 1 ${conn.hop1_tls} · Hop 2 ${conn.hop2_tls}. Key-exchange group from a same-context handshake probe: ${conn.hop1_group} / ${conn.hop2_group}`;
       el.badgeSealed.textContent = `${sealed.order_prefix_b64} (${sealed.order_ciphertext_bytes} B)`;
       el.badgeSealedSub.textContent = `AES-256-GCM sealed order & receipt (${sealed.receipt_ciphertext_bytes} B); relay holds no message keys`;
       el.orderBadges.classList.remove("hidden");
@@ -305,6 +341,7 @@
     try {
       const res = await apiPost("/api/ask", {});
       if (!res.ok) {
+        syncMemoryFromError(res.data);
         clearEvidenceAndDecision(res.data.message || "Memory unavailable.");
         setStatus(res.data.message || "Could not recall memory.", "error");
         el.btnBuy.disabled = false;
@@ -332,6 +369,7 @@
       }
       if (!res.ok) {
         clearOrderOutput();
+        syncMemoryFromError(res.data);
         if (res.data.reason_code === "memory_disconnected") {
           clearEvidenceAndDecision("Memory disconnected — order refused with zero seller contact.");
         }
@@ -364,6 +402,7 @@
     try {
       const res = await apiPost("/api/feedback", { mode: "speakers", cap });
       if (!res.ok) {
+        syncMemoryFromError(res.data);
         clearOrderOutput();
         setStatus(res.data.message || "Could not save correction.", "error");
         el.btnBuy.disabled = false;
@@ -453,6 +492,7 @@
     try {
       const res = await apiPost("/api/build-answer", {});
       if (!res.ok) {
+        syncMemoryFromError(res.data);
         el.buildPanel.classList.add("hidden");
         setStatus(res.data.message || "Build memory unavailable.", "error");
         el.btnBuy.disabled = false;
@@ -494,5 +534,5 @@
   el.btnDownload.addEventListener("click", downloadVtt);
   el.feedbackForm.addEventListener("submit", (e) => { if (!busy) runFeedback(e); });
 
-  runAsk();
+  loadState();
 })();
