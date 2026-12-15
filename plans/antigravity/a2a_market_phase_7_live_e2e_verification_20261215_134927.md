@@ -4,7 +4,7 @@
 - **Lane / Branch:** `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC` on `cd/p7-live-e2e`
 - **Plan used:** `plans/codex/a2a_market_20261215_120859_v2.1.md` (`71da73c`) + `plans/codex/a2a_market_handoff_20261215_121457.md` (`9bb6ece`)
 - **User Authorization (verbatim):** `"please tell AGYBLD to proceed"`
-- **Entire Trail:** pending creation
+- **Entire Trail:** https://entire.com/et/a2a-pqc/-/trails/11 (`a2a-pqc/11`, commit `ef9b6f4`)
 
 ## Implementation & Integration Summary
 
