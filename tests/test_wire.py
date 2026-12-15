@@ -72,12 +72,15 @@ def test_init_run_crypto_role_separation_and_no_overwrite(tmp_path: Path) -> Non
         "buyer_keys.json",
         "mint_keys.json",
         "pine_keys.json",
+        "oak_keys.json",
         "broker.key.pem",
         "broker.cert.pem",
         "mint.key.pem",
         "mint.cert.pem",
         "pine.key.pem",
         "pine.cert.pem",
+        "oak.key.pem",
+        "oak.cert.pem",
     ):
         p = crypto_dir / name
         assert p.is_file()
@@ -89,21 +92,23 @@ def test_init_run_crypto_role_separation_and_no_overwrite(tmp_path: Path) -> Non
     buyer_keys = load_role_keys(paths, "buyer")
     mint_keys = load_role_keys(paths, "mint")
     pine_keys = load_role_keys(paths, "pine")
+    oak_keys = load_role_keys(paths, "oak")
 
     assert buyer_keys["mint"]["order"] == mint_keys["mint"]["order"]
     assert buyer_keys["mint"]["receipt"] == mint_keys["mint"]["receipt"]
     assert buyer_keys["pine"]["order"] == pine_keys["pine"]["order"]
     assert buyer_keys["pine"]["receipt"] == pine_keys["pine"]["receipt"]
-    # Mint has no Pine keys; Pine has no Mint keys; all 4 directional keys distinct
-    assert "pine" not in mint_keys
-    assert "mint" not in pine_keys
+    assert oak_keys == {"oak": buyer_keys["oak"]}
+    assert set(mint_keys) == {"mint"} and set(pine_keys) == {"pine"}
     all_keys = {
         buyer_keys["mint"]["order"],
         buyer_keys["mint"]["receipt"],
         buyer_keys["pine"]["order"],
         buyer_keys["pine"]["receipt"],
+        buyer_keys["oak"]["order"],
+        buyer_keys["oak"]["receipt"],
     }
-    assert len(all_keys) == 4
+    assert len(all_keys) == 6
     assert all(len(k) == 32 for k in all_keys)
 
     # Second init refuses to overwrite
@@ -490,7 +495,7 @@ def test_wire_schema_validation_negatives_and_cli_init(
         {"v": 2},
         {"v": True},
         {"buyer": "other"},
-        {"seller": "oak"},
+        {"seller": "unknown-seller"},
         {"epoch": "short"},
         {"order_id": "not-uuid"},
         {"order_id": "00000000-0000-1000-8000-000000000000"},

@@ -206,7 +206,9 @@ def test_connection_badge_discloses_group_is_from_handshake_probe() -> None:
     assert badge["group_source"] == "handshake_probe"
     assert "probe" in badge["label"]
     js = (STATIC / "app.js").read_text(encoding="utf-8")
-    assert "probe" in js.split("badgeTlsSub.textContent", 1)[1].split(";", 1)[0]
+    group_text = js.split('showText("probe",', 1)[1].split(";", 1)[0]
+    assert "handshake probe" in group_text
+    assert "hop1_group" in group_text and "hop2_group" in group_text
 
 
 # ---------------------------------------------------------------- I3
@@ -278,12 +280,16 @@ def test_api_state_reports_persisted_cutoff_after_reload(tmp_path: Path) -> None
     asyncio.run(_run())
 
 
-def test_page_syncs_memory_pill_from_server_state_and_errors() -> None:
+def test_page_syncs_cutoff_and_waits_for_an_explicit_search() -> None:
     js = (STATIC / "app.js").read_text(encoding="utf-8")
-    assert 'fetch("/api/state"' in js
-    # Every API error carrying memory_disconnected must flip the pill, not only the toggle.
-    assert "function syncMemoryFromError" in js
-    assert js.count("syncMemoryFromError(res.data)") >= 4
-    # The page must not trigger a recall before it knows the server's cutoff state.
-    assert not js.rstrip().endswith("runAsk();\n})();")
-    assert "loadState()" in js
+    startup = js.split("async function loadState()", 1)[1].split("async function search()", 1)[0]
+    assert 'fetch("/api/state"' in startup and "state.memory_connected" in startup
+    assert "disconnected()" in startup and "apiPost(" not in startup
+    # All commands use a single error handler, including a failed recall after restart.
+    assert "showFailure(action, error)" in js
+    failure = js.split("function showFailure(action, error)", 1)[1].split("function controls()", 1)[0]
+    assert 'code === "memory_disconnected"' in failure and "disconnected(" in failure
+    assert 'run("search", search)' in js
+    assert 'apiPost("/api/ask", { query:' in js
+    assert 'apiPost("/api/buy", { query: searched, offer_id: selected.record_id }' in js
+    assert 'apiPost("/api/buy", { test_cutoff: true }' in js

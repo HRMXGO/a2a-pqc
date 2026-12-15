@@ -18,6 +18,7 @@ from market.buyer import SAMPLE_CUES, BuyerService
 from market.memory import MemoryAdapter, resolve_run_paths
 from market.peers import (
     EPOCH_KEY,
+    PUBLISHED_KEY,
     STATS_KEY,
     TELEMETRY_KEY,
     BuyerWorkerController,
@@ -61,7 +62,7 @@ def _free_port_block(count: int = 3) -> int:
             try:
                 s.bind(("127.0.0.1", base + offset))
                 socks.append(s)
-            except OSError:
+            except (OSError, OverflowError):
                 s.close()
                 ok = False
                 break
@@ -72,36 +73,41 @@ def _free_port_block(count: int = 3) -> int:
     raise RuntimeError("Could not allocate contiguous free loopback ports.")
 
 
-async def _start_inprocess_cluster(paths: Any, base_port: int) -> dict[str, Any]:
-    broker_port, mint_port, pine_port = base_port, base_port + 1, base_port + 2
-    mint_app = create_seller_app(paths, "mint", broker_port=broker_port)
-    pine_app = create_seller_app(paths, "pine", broker_port=broker_port)
-    broker_app = create_broker_app(paths, seller_ports={"mint": mint_port, "pine": pine_port})
+async def _start_inprocess_cluster(
+    paths: Any, base_port: int, *, include_oak: bool = False
+) -> dict[str, Any]:
+    sellers = {"mint": base_port + 1, "pine": base_port + 2}
+    if include_oak:
+        sellers["oak"] = base_port + 3
+    ports = {**sellers, "broker": base_port}
+    apps = {sid: create_seller_app(paths, sid, broker_port=base_port) for sid in sellers}
+    apps["broker"] = create_broker_app(paths, seller_ports=sellers)
+    runners = {role: web.AppRunner(app, access_log=None) for role, app in apps.items()}
 
-    runners: list[web.AppRunner] = []
-    for role, app, port in (
-        ("mint", mint_app, mint_port),
-        ("pine", pine_app, pine_port),
-        ("broker", broker_app, broker_port),
-    ):
-        runner = web.AppRunner(app, access_log=None)
+    async def start(role: str) -> None:
+        runner = runners[role]
         await runner.setup()
         site = web.TCPSite(
             runner,
             "127.0.0.1",
-            port,
+            ports[role],
             ssl_context=build_server_ssl_context(paths, role),
         )
         await site.start()
-        runners.append(runner)
+
+    try:
+        await start("broker")
+        await asyncio.gather(*(start(sid) for sid in sellers))
+        async with asyncio.timeout(5):
+            await asyncio.gather(*(apps[sid][PUBLISHED_KEY].wait() for sid in sellers))
+    except BaseException:
+        for runner in runners.values():
+            await runner.cleanup()
+        raise
     return {
-        "broker_port": broker_port,
-        "mint_port": mint_port,
-        "pine_port": pine_port,
-        "mint_app": mint_app,
-        "pine_app": pine_app,
-        "broker_app": broker_app,
-        "runners": runners,
+        **{f"{role}_port": port for role, port in ports.items()},
+        **{f"{role}_app": app for role, app in apps.items()},
+        "runners": list(runners.values()),
     }
 
 
@@ -308,6 +314,14 @@ def test_worker_loop_inprocess_over_private_pipes(tmp_path: Path) -> None:
                 a = await asyncio.to_thread(_send, {"op": "ask"})
                 assert a["ok"] is True and a["payload"]["decision"]["selected"]["seller_id"] == "mint"
 
+                query = {"query": "captions for a workshop"}
+                search = await asyncio.to_thread(_send, {"op": "search", **query})
+                assert search["ok"] and search["payload"]["decision"]["selected"]["record_id"] == "M1"
+                other = await asyncio.to_thread(_send, {"op": "search", "query": "boba tea nearby"})
+                assert other["ok"] and other["payload"]["offers"] == []
+                choice = await asyncio.to_thread(_send, {"op": "purchase", **query, "offer_id": "P1"})
+                assert choice["ok"] and choice["payload"]["order"]["mode"] == "speakers"
+
                 b = await asyncio.to_thread(_send, {"op": "buy"})
                 assert b["ok"] is True and b["payload"]["order"]["seller_id"] == "mint"
 
@@ -337,8 +351,8 @@ def test_worker_loop_inprocess_over_private_pipes(tmp_path: Path) -> None:
 
 def test_real_subprocess_peer_cluster_and_restartable_buyer_worker(tmp_path: Path) -> None:
     paths = resolve_run_paths(run="subproc1", env={"APP_STATE_DIR": str(tmp_path / "st")})
-    init_run_crypto(paths)
-    base_port = _free_port_block(3)
+    roles = init_run_crypto(paths)["roles"]
+    base_port = _free_port_block(4)
 
     # Verify minimal peer env excludes LLM_API_KEY and provider secrets
     peer_env = minimal_peer_env(paths)
@@ -350,8 +364,15 @@ def test_real_subprocess_peer_cluster_and_restartable_buyer_worker(tmp_path: Pat
         client = MarketplaceClient(paths, broker_port=base_port)
         try:
             info = await cluster.start(timeout_s=15.0)
-            assert len(set(info["pids"].values())) == 3
+            assert set(info["pids"]) == set(roles)
+            assert len(set(info["pids"].values())) == len(roles)
+            if "oak" in roles:
+                assert info["oak_port"] == base_port + 3
+            else:
+                assert "oak_port" not in info
             assert os.getpid() not in info["pids"].values()
+            expected = ["M1", "P2", "P1"] + (["O1"] if "oak" in roles else [])
+            assert [row["record_id"] for row in await client.discover()] == expected
 
             # Execute real multi-process TLS 1.3 + AES-256-GCM order against Pine
             order = await client.execute_order(
@@ -520,7 +541,7 @@ def test_cli_buy_card_negatives_and_peer_server_lifecycle(
                     "mint",
                 )
             with pytest.raises(WireError):
-                create_seller_app(paths, "oak", broker_port=base_port)
+                create_seller_app(paths, "unknown", broker_port=base_port)
 
             # BuyerWorkerController disallowed op check
             worker = BuyerWorkerController(paths, broker_port=base_port)
@@ -541,7 +562,7 @@ def test_cli_buy_card_negatives_and_peer_server_lifecycle(
     init_run_crypto(paths2)
     adapter2 = MemoryAdapter(paths2, sdk=sdk2)
     asyncio.run(adapter2.load_seeds(offers, brief))
-    cli_port = _free_port_block(3)
+    cli_port = _free_port_block(4)
     rc = run_cli(
         ["buy", "--broker-port", str(cli_port), "--launch-peers"],
         adapter_factory=lambda _r: adapter2,

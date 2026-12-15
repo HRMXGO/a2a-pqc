@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -90,20 +91,44 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert hd["app"] == APP_ID
                     assert hd["buyer_pid"] == 4100
 
-                # 2. Static allowlist serves HTML/CSS/JS with exact required button labels & rejects traversal
+                # 2. Search, selection and memory controls ship as CSP-safe static assets.
                 async with sess.get(f"{base_url}/") as r:
                     assert r.status == 200
                     html = await r.text()
-                    assert "Restart buyer" in html
-                    assert "Cut Cognee" in html
-                    assert "Ask about our build" in html
-                    assert "Buy captions" in html
+                    assert "You are the buyer. Harbor is your AI buying agent." in html
+                    assert 'value="captions for a workshop"' in html
+                    assert 'maxlength="120"' in html
+                    for control, label in {
+                        "search": "Search",
+                        "buy": "Buy selected tier",
+                        "change": "Change my preferences",
+                        "feedback": "Save to Harbor’s memory",
+                        "restart": "Restart Harbor",
+                        "cutoff": "Cut memory",
+                        "restore": "Reconnect memory",
+                        "build": "Ask about our build",
+                    }.items():
+                        assert re.search(rf'<button [^>]*id="btn-{control}"[^>]*>{label}</button>', html)
+                    assert 'id="btn-download"' in html and "Download .vtt" in html
+                    assert 'id="search-form"' in html and 'id="feedback-form"' in html
+                    assert 'id="cap-input"' in html and 'value="5"' in html
+                    assert "Speaker names required" in html
+                    assert 'id="catalog" role="radiogroup"' in html
+                    assert 'src="/static/app.js"' in html
+                    assert not re.search(r"<style\b|\s(?:style|on\w+)=|<script(?![^>]*\bsrc=)", html, re.I)
                 async with sess.get(f"{base_url}/static/style.css") as r:
                     assert r.status == 200
                 async with sess.get(f"{base_url}/static/app.js") as r:
                     assert r.status == 200
                     js = await r.text()
                     assert "localStorage" not in js and "innerHTML" not in js
+                    for action in ("ask", "buy", "feedback", "restart-buyer", "cognee-access", "build-answer"):
+                        assert f'apiPost("/api/{action}"' in js
+                    assert "conflicting_correction" in js and "not_loaded" in js
+                    assert "No selling agents are available" in js
+                    assert 'radio.type = "radio"' in js and "tier.breakdown" in js
+                    for company in ("Mint", "Pine", "Oak"):
+                        assert company not in html and company not in js
                 async with sess.get(f"{base_url}/static/../web.py") as r:
                     assert r.status == 404
 
@@ -135,13 +160,20 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                 ) as r:
                     assert r.status == 400
 
-                # 4. Initial ask -> Mint at 2 with graph links & no-store header
+                # 4. Find sellers uses recalled offers, without fetching any seller card or ordering.
+                before_discovery = cluster["broker_app"][TELEMETRY_KEY]["request_count"]
                 async with sess.post(f"{base_url}/api/ask", data=b"{}", headers=ok_headers) as r:
                     assert r.status == 200
                     assert r.headers.get("Cache-Control") == "no-store"
                     d = await r.json()
                     assert d["decision"]["selected"]["seller_id"] == "mint"
+                    assert d["decision"]["effective_rule"] == {"mode": "basic", "cap": 5}
+                    assert [
+                        (offer["record_id"], offer["credits"], offer["eligible"])
+                        for offer in d["decision"]["offers"]
+                    ] == [("M1", 2, True), ("P1", 4, True)]
                     assert len(d["evidence"]["graph_links"]) >= 2
+                assert cluster["broker_app"][TELEMETRY_KEY]["request_count"] == before_discovery
 
                 # 5. Buy Mint -> basic WebVTT + both encryption badges
                 async with sess.post(f"{base_url}/api/buy", data=b"{}", headers=ok_headers) as r:
@@ -163,11 +195,27 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     fb = await r.json()
                     assert fb["decision"]["selected"]["seller_id"] == "pine"
 
+                async with sess.post(
+                    f"{base_url}/api/feedback", json={"mode": "speakers", "cap": 4}, headers=ok_headers
+                ) as r:
+                    assert r.status == 409
+                    assert (await r.json())["reason_code"] == "conflicting_correction"
+
+                before_restart = cluster["broker_app"][TELEMETRY_KEY]["request_count"]
                 async with sess.post(f"{base_url}/api/restart-buyer", data=b"{}", headers=ok_headers) as r:
                     assert r.status == 200
                     rst = await r.json()
                     assert rst["old_pid"] == 4100 and rst["new_pid"] == 4101
                     assert rst["recalled"]["decision"]["selected"]["seller_id"] == "pine"
+
+                async with sess.post(f"{base_url}/api/ask", json={}, headers=ok_headers) as r:
+                    assert r.status == 200
+                    again = (await r.json())["decision"]
+                    assert again["effective_rule"] == {"mode": "speakers", "cap": 5}
+                    assert [rule["record_id"] for rule in again["rules"]] == ["B1", "F1"]
+                    assert again["offers"][0]["status_label"] == "Missing speaker names"
+                    assert again["selected"]["seller_id"] == "pine"
+                assert cluster["broker_app"][TELEMETRY_KEY]["request_count"] == before_restart
 
                 # 7. Buy Pine -> speaker-labeled WebVTT ("Ana: Doors open.")
                 async with sess.post(f"{base_url}/api/buy", data=b"{}", headers=ok_headers) as r:
@@ -339,8 +387,8 @@ def test_serve_app_starts_real_peers_and_buyer_worker_cleanly(tmp_path: Path) ->
 
     paths = resolve_run_paths(run="serve1", env={"APP_STATE_DIR": str(tmp_path / "st")})
     init_run_crypto(paths)
-    base_port = _free_port_block(4)
-    web_port = base_port + 3
+    base_port = _free_port_block(5)
+    web_port = base_port + 4
 
     async def _run() -> None:
         task = asyncio.create_task(
@@ -363,12 +411,27 @@ def test_serve_app_starts_real_peers_and_buyer_worker_cleanly(tmp_path: Path) ->
                 assert healthy["app"] == APP_ID
                 assert isinstance(healthy["buyer_pid"], int)
 
-                # Restart real buyer worker via HTTP and confirm changed PID
                 hdrs = {
                     "Origin": base_url,
                     CSRF_HEADER: CSRF_VALUE,
                     "Content-Type": "application/json",
                 }
+                # Search the real peer processes through the buyer pipe. This
+                # run has no ready memory store, so the SDK must stay unloaded.
+                async with sess.post(
+                    f"{base_url}/api/ask", json={"query": "captions for a workshop"}, headers=hdrs
+                ) as r:
+                    assert r.status == 200
+                    directory = await r.json()
+                    assert directory["status"] == "unscored"
+                    assert [o["record_id"] for o in directory["offers"]] == ["M1", "P2", "P1", "O1"]
+                async with sess.post(
+                    f"{base_url}/api/ask", json={"query": "boba tea nearby"}, headers=hdrs
+                ) as r:
+                    assert r.status == 200
+                    assert (await r.json())["offers"] == []
+
+                # Restart the real buyer worker via HTTP and confirm the changed PID.
                 async with sess.post(f"{base_url}/api/restart-buyer", data=b"{}", headers=hdrs) as r:
                     assert r.status == 200
                     rst = await r.json()
@@ -428,5 +491,99 @@ def test_web_unexpected_exception_returns_safe_500_no_traceback(tmp_path: Path) 
                         assert "secret-internal-path" not in json.dumps(body)
         finally:
             await runner.cleanup()
+
+    asyncio.run(_run())
+
+
+def test_web_live_search_explicit_purchase_and_memory_boundaries(tmp_path: Path) -> None:
+    """Real loopback HTTP, directory, sealed order and selection. Only Cognee is a fake."""
+    offers, brief, _ = _write_demo_files(tmp_path)
+    paths = resolve_run_paths(run="shop", env={"APP_STATE_DIR": str(tmp_path / "st")})
+    init_run_crypto(paths)
+    base = _free_port_block(5)
+    origin = f"http://127.0.0.1:{base + 4}"
+    headers = {"Origin": origin, CSRF_HEADER: CSRF_VALUE}
+    query = {"query": "captions for a workshop"}
+
+    async def _run() -> None:
+        cluster = await _start_inprocess_cluster(paths, base, include_oak=True)
+        client = MarketplaceClient(paths, broker_port=base)
+        sdk = FakeCogneeSDK()
+        adapter = MemoryAdapter(paths, sdk=sdk)
+        service = BuyerService(adapter, client=client)
+        backend = InProcessBuyerBackend(service, initial_pid=1234)
+        runner = await _start_web(create_web_app(paths, backend, port=base + 4, env={}), base + 4)
+        stats = cluster["broker_app"][TELEMETRY_KEY]
+        try:
+            async with aiohttp.ClientSession(trust_env=False, headers=headers) as session:
+                async def post(op: str, body: dict[str, Any], expected: int = 200) -> dict[str, Any]:
+                    async with session.post(f"{origin}/api/{op}", json=body) as response:
+                        payload = await response.json()
+                        assert response.status == expected, payload
+                        return payload
+
+                for bad in ["", " ", "a" * 121, True, None, ["captions"]]:
+                    await post("ask", {"query": bad}, 400)
+                for bad_id in ["", "A/1", 2, True, "X" * 17]:
+                    await post("buy", {**query, "offer_id": bad_id}, 400)
+                await post("buy", {**query, "offer_id": "M1", "credits": 1}, 400)
+                await post("buy", query, 400)
+                await post("buy", {"test_cutoff": True}, 400)
+                assert stats["request_count"] == 0
+
+                # Published prices can be read before seeding. No guessed scores or decision.
+                setup = await post("ask", query)
+                assert setup["status"] == "unscored" and "decision" not in setup
+                assert len(setup["offers"]) == 4
+                assert all("score" not in tier for tier in setup["offers"])
+                unseeded = await post("buy", {**query, "offer_id": "M1"}, 503)
+                assert unseeded["reason_code"] == "not_loaded"
+                assert not sdk.recall_calls
+
+                await adapter.load_seeds(offers, brief)
+                result = await post("ask", query)
+                assert result["decision"]["selected"]["record_id"] == "M1"
+                assert [o["score"] for o in result["decision"]["offers"]] == [100, 98, 96, 94]
+                before = len(sdk.recall_calls)
+                other = {"query": "boba tea nearby"}
+                empty = await post("ask", other)
+                assert empty["status"] == "empty" and empty["offers"] == []
+                assert empty["query"] == other["query"] and len(sdk.recall_calls) == before
+                declined = await post("buy", {**other, "offer_id": "M1"}, 409)
+                assert declined["status"] == "refused" and "order" not in declined
+                assert not any(stats["seller_hits"].values())
+
+                # Producer can choose a valid tier other than Harbor's recommendation.
+                basic = await post("buy", {**query, "offer_id": "P2"})
+                assert basic["order"]["seller_id"] == "pine" and basic["order"]["credits"] == 3
+                assert "Ana:" not in basic["order"]["vtt"]
+                await post("feedback", {"mode": "speakers", "cap": 5})
+                restart = await post("restart-buyer", {})
+                assert restart["new_pid"] != restart["old_pid"]
+                updated = await post("ask", query)
+                assert updated["decision"]["selected"]["record_id"] == "P1"
+                hits = stats["seller_hits"].copy()
+                for offer_id in ("P2", "M1", "XX"):
+                    blocked = await post("buy", {**query, "offer_id": offer_id}, 409)
+                    assert blocked["status"] == "refused" and "order" not in blocked
+                assert stats["seller_hits"] == hits
+                named = await post("buy", {**query, "offer_id": "O1"})
+                assert named["order"]["credits"] == 5
+                assert "Ana: Doors open." in named["order"]["vtt"]
+                assert named["order"]["badges"]["connection"]["hop2_tls"] == "TLSv1.3"
+
+                await post("cognee-access", {"connected": False})
+                before_cut = stats["request_count"]
+                for op, body in (("ask", query), ("buy", {**query, "offer_id": "O1"}), ("buy", {"test_cutoff": True})):
+                    refused = await post(op, body, 503)
+                    assert refused["reason_code"] == "memory_disconnected"
+                assert stats["request_count"] == before_cut
+                await post("cognee-access", {"connected": True})
+                await post("buy", {"test_cutoff": True}, 400)
+                assert stats["request_count"] == before_cut
+        finally:
+            await runner.cleanup()
+            await client.close()
+            await _stop_inprocess_cluster(cluster)
 
     asyncio.run(_run())

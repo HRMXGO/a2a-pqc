@@ -132,7 +132,7 @@ def test_live_restart_m1_to_m5_and_paired_recall_latency(tmp_path: Path) -> None
 
     # 4. Launch persistent TLS 1.3 peers and run fresh-process `buy` -> Mint basic VTT
     paths = resolve_run_paths(run=run_name, env=base_env, repo_root=REPO_ROOT)
-    base_port = _free_port_block(3)
+    base_port = _free_port_block(4)
 
     async def _run_with_peers() -> dict[str, Any]:
         cluster = PeerCluster(paths, base_port=base_port, repo_root=REPO_ROOT)

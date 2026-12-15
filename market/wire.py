@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from market.buyer import BUYER_ID, VALID_SELLERS
+from market.buyer import BUYER_ID, VALID_OFFER_IDS, VALID_SELLERS
 from market.memory import RunPaths
 
 WIRE_VERSION = 1
@@ -29,7 +29,7 @@ A2A_VERSION = "1.0"
 SUITE_ID = "A256GCM"
 MAX_WIRE_BYTES = 16 * 1024
 MAX_EPOCH_ORDERS = 10_000
-TLS_LEAF_ROLES = ("broker", "mint", "pine")
+TLS_LEAF_ROLES = ("broker", *VALID_SELLERS)
 TLS_LEAF_LIFETIME = dt.timedelta(hours=48)
 # `serve` refuses to start when any leaf has less than this left (rotate with `init --rotate-tls`).
 TLS_SERVE_MIN_REMAINING = dt.timedelta(hours=1)
@@ -174,7 +174,7 @@ def init_run_crypto(paths: RunPaths) -> dict[str, Any]:
     manifest = {
         "v": WIRE_VERSION,
         "run": paths.run,
-        "roles": ["broker", "mint", "pine"],
+        "roles": list(TLS_LEAF_ROLES),
         "suite": SUITE_ID,
     }
     _write_private_bytes(
@@ -185,7 +185,7 @@ def init_run_crypto(paths: RunPaths) -> dict[str, Any]:
 
 
 def rotate_run_tls(paths: RunPaths) -> dict[str, Any]:
-    """Replace only the three TLS leaves (fresh key pair each); AEAD key bundles stay untouched.
+    """Replace only the TLS leaves (fresh key pair each); AEAD key bundles stay untouched.
 
     Every new key and certificate is staged with O_EXCL and mode 0600 before any live file
     changes; a failure while staging removes the staged files and leaves the old leaves in place.
@@ -255,7 +255,7 @@ def check_tls_leaves(paths: RunPaths, *, min_remaining: dt.timedelta = dt.timede
 
 
 def load_role_keys(paths: RunPaths, role: str) -> dict[str, dict[str, bytes]]:
-    if role not in ("buyer", "mint", "pine"):
+    if role != "buyer" and role not in VALID_SELLERS:
         raise WireError("invalid_role", f"Role '{role}' has no application keys.")
     key_file = crypto_dir(paths) / f"{role}_keys.json"
     if not key_file.is_file():
@@ -279,7 +279,7 @@ def load_role_keys(paths: RunPaths, role: str) -> dict[str, dict[str, bytes]]:
 
 
 def build_server_ssl_context(paths: RunPaths, role: str) -> ssl.SSLContext:
-    if role not in ("broker", "mint", "pine"):
+    if role not in TLS_LEAF_ROLES:
         raise WireError("invalid_role", f"Unknown TLS server role '{role}'.")
     cdir = crypto_dir(paths)
     cert_path = cdir / f"{role}.cert.pem"
@@ -295,7 +295,7 @@ def build_server_ssl_context(paths: RunPaths, role: str) -> ssl.SSLContext:
 
 
 def build_client_ssl_context(paths: RunPaths, peer_role: str) -> ssl.SSLContext:
-    if peer_role not in ("broker", "mint", "pine"):
+    if peer_role not in TLS_LEAF_ROLES:
         raise WireError("invalid_role", f"Unknown TLS peer role '{peer_role}'.")
     cert_path = crypto_dir(paths) / f"{peer_role}.cert.pem"
     if not cert_path.is_file():
@@ -491,7 +491,7 @@ def validate_order_body(body: Any) -> dict[str, Any]:
     expected = {"offer_id", "revision", "credits", "mode", "format", "cues"}
     if not isinstance(body, dict) or set(body.keys()) != expected:
         raise WireError("invalid_order_body", "Order body has missing or unknown fields.")
-    if body["offer_id"] not in ("M1", "P1"):
+    if body["offer_id"] not in VALID_OFFER_IDS:
         raise WireError("invalid_order_body", "Unknown offer_id in order.")
     if not _is_strict_int(body["revision"]) or body["revision"] != 1:
         raise WireError("invalid_order_body", "Unsupported offer revision.")
@@ -564,7 +564,7 @@ def validate_receipt_body(body: Any) -> dict[str, Any]:
         UUID(str(body["order_id"]))
     except ValueError as exc:
         raise WireError("invalid_receipt", "Invalid order_id in receipt.") from exc
-    if body["offer_id"] not in ("M1", "P1"):
+    if body["offer_id"] not in VALID_OFFER_IDS:
         raise WireError("invalid_receipt", "Invalid offer_id in receipt.")
     if not _is_strict_int(body["revision"]) or body["revision"] != 1:
         raise WireError("invalid_receipt", "Invalid revision in receipt.")

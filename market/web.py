@@ -97,11 +97,17 @@ class InProcessBuyerBackend:
     async def call(self, op: str, **kwargs: Any) -> dict[str, Any]:
         if self.cutoff:
             raise MemoryError("memory_disconnected", "Memory disconnected")
+        if op == "buy" and kwargs.get("test_cutoff"):
+            raise WireError("bad_request", "Memory has been restored. Search again before ordering.")
         if self._lock.locked():
             raise MemoryError("memory_busy", "Another operation is already in progress.")
         async with self._lock:
             if op == "ask":
                 res = await self._service.ask()
+            elif op == "search":
+                res = await self._service.search(kwargs["query"])
+            elif op == "purchase":
+                res = await self._service.purchase(kwargs["query"], kwargs["offer_id"])
             elif op == "buy":
                 res = await self._service.buy()
             elif op == "feedback":
@@ -192,6 +198,18 @@ async def _parse_api_body(request: web.Request) -> dict[str, Any]:
     except WireError as exc:
         # JSON codes map to 502 for peer output; a bad client body is a 400.
         raise WireError("bad_request", "Request body must be one UTF-8 JSON object.") from exc
+
+
+def _search_query(body: dict[str, Any], *, purchase: bool = False) -> str:
+    keys = {"query", "offer_id"} if purchase else {"query"}
+    query = body.get("query")
+    if set(body) != keys or not isinstance(query, str) or not query.strip() or len(query) > 120:
+        raise WireError("bad_request", "Enter a search of 1 to 120 characters.")
+    if purchase:
+        offer_id = body["offer_id"]
+        if not isinstance(offer_id, str) or not offer_id.isascii() or not offer_id.isalnum() or len(offer_id) > 16:
+            raise WireError("bad_request", "Choose a valid seller tier.")
+    return query.strip()
 
 
 def create_web_app(
@@ -334,9 +352,11 @@ def create_web_app(
     async def handle_ask(request: web.Request) -> web.Response:
         try:
             body = await _parse_api_body(request)
+            # Keep the original empty-body recall for existing clients.
             if body:
-                raise WireError("bad_request", "/api/ask expects an empty JSON object.")
-            data = await backend.call("ask")
+                data = await backend.call("search", query=_search_query(body))
+            else:
+                data = await backend.call("ask")
             return web.json_response(data)
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
@@ -352,9 +372,13 @@ def create_web_app(
     async def handle_buy(request: web.Request) -> web.Response:
         try:
             body = await _parse_api_body(request)
-            if body:
-                raise WireError("bad_request", "/api/buy expects an empty JSON object.")
-            data = await backend.call("buy")
+            if set(body) == {"test_cutoff"} and body["test_cutoff"] is True:
+                data = await backend.call("buy", test_cutoff=True)
+            elif body:
+                query = _search_query(body, purchase=True)
+                data = await backend.call("purchase", query=query, offer_id=body["offer_id"])
+            else:
+                data = await backend.call("buy")
             if data.get("status") == "refused":
                 return web.json_response(data, status=409)
             return web.json_response(data)

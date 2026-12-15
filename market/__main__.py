@@ -17,6 +17,7 @@ from market.memory import (
 )
 from market.peers import (
     DEFAULT_BASE_PORT,
+    SELLER_OFFSETS,
     MarketplaceClient,
     PeerCluster,
     run_buyer_worker_loop,
@@ -87,11 +88,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     p_peer = sub.add_parser("peer", help="Run a persistent local peer service.")
-    p_peer.add_argument("role", choices=("broker", "mint", "pine"))
+    p_peer.add_argument("role", choices=("broker", *SELLER_OFFSETS))
     p_peer.add_argument("--port", type=int, default=None)
     p_peer.add_argument("--broker-port", type=int, default=None)
-    p_peer.add_argument("--mint-port", type=int, default=None)
-    p_peer.add_argument("--pine-port", type=int, default=None)
+    for seller_id in SELLER_OFFSETS:
+        p_peer.add_argument(f"--{seller_id}-port", type=int, default=None)
     p_peer.add_argument("--parent-pid", type=int, default=None, help=argparse.SUPPRESS)
 
     p_worker = sub.add_parser("buyer-worker", help="Internal restartable buyer worker loop.")
@@ -193,7 +194,7 @@ async def _dispatch_async(
         return (0 if res["status"] == "selected" else 2), res
     if args.command == "peer":
         base_port = int(os.environ.get("MARKET_BASE_PORT", str(DEFAULT_BASE_PORT)))
-        offsets = {"broker": 0, "mint": 1, "pine": 2}
+        offsets = {"broker": 0, **SELLER_OFFSETS}
         port = args.port if args.port is not None else (base_port + offsets[args.role])
         await run_peer_server(
             adapter.paths,
@@ -202,8 +203,11 @@ async def _dispatch_async(
             # Sellers advertise the broker's URL in their card: default to the base port,
             # never to port - 1 (that is Mint's port when Pine is started by hand).
             broker_port=args.broker_port if args.broker_port is not None else base_port,
-            mint_port=args.mint_port,
-            pine_port=args.pine_port,
+            seller_ports={
+                sid: port_override
+                for sid in SELLER_OFFSETS
+                if (port_override := getattr(args, f"{sid}_port")) is not None
+            },
             parent_pid=args.parent_pid,
         )
         return 0, {"status": "stopped", "role": args.role}
