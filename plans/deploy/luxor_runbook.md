@@ -114,6 +114,15 @@ and sends `Origin: <public URL>` and `X-Caption-Desk: 1` on API writes, as the b
 breaks, `deploy/luxor_deploy.sh rollback` returns to the previous release, and
 `DEPLOY_REF=<last green sha> deploy/luxor_deploy.sh` redeploys a known-good commit.
 
+### P8 log
+
+| PST | Event |
+|---|---|
+| 14:14 | AGYBLD named `fa6f4c8` (Trail #13) as the frozen green SHA. `NO_START=1` deploy of `fa6f4c8`: 33 files, MiniLM warm from cache in 0.3 s. `check-config` OK; `init` gave `stage` initialized. |
+| 14:15:05 | `market load` started on `stage`. |
+| 14:15:32 | HOLD from AGYBLD, relaying the coordinator: FIX5/6/7/11/12 merge around 14:50 and the final SHA must wait for them. |
+| ~14:16 | Load killed before it finished; `load-build` never ran. The partial `stage` state was moved aside, not deleted, as `~/state/stage.aborted-fa6f4c8-221612` and `~/state/cognee/{system,data,cache,logs}/stage.aborted-fa6f4c8-221612`. The URL serves `fa6f4c8` on `MARKET_RUN=rehearsal` (never loaded) until the final SHA. |
+
 ### App compatibility with the supervisor env (checked against `market/memory.py` and `market/web.py`)
 
 - `resolve_run_paths` appends `MARKET_RUN` once to our roots. With `MARKET_RUN=stage`, Cognee lands in
