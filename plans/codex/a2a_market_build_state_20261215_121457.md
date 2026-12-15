@@ -14,10 +14,10 @@ Lane base `0831f3287e403e3a15baa3a5ea87c6789cbbf375` (main) · audit baseline `7
 
 ## Resume here
 
-- **Current state** — **P1 (Trail #2 merged), P2 offline (Trail #3 merged), and P3 offline GREEN** (`7c161a2`, checkpoint `01M9XQ6XW2CWKAF21HM58BFR6C` on `cd/p3-buyer-cli`). 21 passed in 0.59s, **92.10% total cov** (`__main__.py` 95%, `buyer.py` 98%, `memory.py` 89%), 0 Bandit findings. Entire remote `origin` (`et/a2a-pqc/a2a-pqc`) active with Trail-per-phase workflow. LUXTR sandbox `a2a-pqc` live on smoke `/health` with MiniLM warmed.
-- **Next step** — merge P3 Trail into `main`, branch `cd/p4-crypto-wire` (or run **P2L** live Anthropic probe immediately upon coordinator go).
-- **Clock** — Dec 15 PST (12:45 PST). Build 12:40–15:30, hard finish 16:10, demo 16:30. Preserve the web page, Cognee proof, two encryption layers, deployment and decision story.
-- **Last green application SHA / report / checkpoint** — `7c161a2` / `plans/antigravity/a2a_market_phase_3_buyer_cli_20261215_124455.md` / `01M9XQ6XW2CWKAF21HM58BFR6C`. Last integration run — offline suite (21 passed, 92.10% cov).
+- **Current state** — **P1–P4 (offline) GREEN** (Trails #2, #3, #4 merged; P4 `85c338d`, checkpoint `01M9XRBFVPNAFKNTDAZNKKFD8N` on `cd/p4-crypto-wire`). 29 passed in 0.69s, **92.69% total cov** (`__main__.py` 95%, `buyer.py` 98%, `memory.py` 89%, `wire.py` 94%), 0 Bandit findings. Pure-Python MemoryBIO TLS 1.3 probe observed `TLSv1.3 / TLS_AES_256_GCM_SHA384 / X25519MLKEM768` with verified leaf certs. Coordinator ruling recorded: keep TLS 1.3 + AES-256-GCM unchanged, add nothing PQC, Cognee memory demo has priority.
+- **Next step** — merge P4 Trail #5 into `main`, branch `cd/p5-peers-a2a` for **P5** (persistent peers, A2A, restartable buyer worker, paired latency). Run **P2L** live Anthropic probe immediately upon coordinator paid-call authorization.
+- **Clock** — Dec 15 PST (13:05 PST). Build 12:40–15:30, hard finish 16:10, demo 16:30.
+- **Last green application SHA / report / checkpoint** — `85c338d` / `plans/antigravity/a2a_market_phase_4_crypto_wire_20261215_130455.md` / `01M9XRBFVPNAFKNTDAZNKKFD8N`. Last integration run — offline + local loopback TLS suite (29 passed, 92.69% cov).
 
 ## Phase ledger
 
@@ -29,7 +29,7 @@ Update after every phase, interruption or change of owner. Replace “pending”
 | 13:15 | P2 · SDK adapter, safe evidence view, separate build dataset and readiness checks offline | **done (merged Trail #3)** | `plans/antigravity/a2a_market_phase_2_memory_adapter_20261215_124014.md` · `aaa3e37` · `01M9XPZNB47866NTK3HW3EGTJF` · [Trail #3](https://entire.com/et/a2a-pqc/-/trails/3) | 19 passed (0.57s), 91.17% total cov (`buyer.py` 98%, `memory.py` 89%), 0 Bandit findings |
 | Earliest approved slot, aim 13:15 | P2L · live write/read, graph proof, exit and fresh ask with seeds unavailable | **awaiting paid-call go** | — | ready to run once authorized |
 | 13:30 | P3 · joined facts, ranking, cap and omission refusals, CLI and actual build decision candidate | **done (merged Trail #4)** | `plans/antigravity/a2a_market_phase_3_buyer_cli_20261215_124455.md` · `7c161a2` · `01M9XQ6XW2CWKAF21HM58BFR6C` · [Trail #4](https://entire.com/et/a2a-pqc/-/trails/4) | 21 passed (0.59s), 92.10% total cov (`__main__.py` 95%, `buyer.py` 98%, `memory.py` 89%), 0 Bandit, `check-config` OK |
-| 13:55 | P4 · keys, verified TLS with group evidence, sealed orders, safe preview and negatives | pending | — | not run |
+| 13:55 | P4 · keys, verified TLS with group evidence, sealed orders, safe preview and negatives | **done (Trail pending)** | `plans/antigravity/a2a_market_phase_4_crypto_wire_20261215_130455.md` · `85c338d` · `01M9XRBFVPNAFKNTDAZNKKFD8N` | 29 passed (0.69s, 210 Hypothesis ex), 92.69% cov (`wire.py` 94%), 0 Bandit, observed `TLSv1.3 / X25519MLKEM768` |
 | 14:25 | P5 · persistent peers, restartable buyer, A2A, correct VTT, paired latency runs | pending | — | not run |
 | 14:50 | P6 · three-column app page, three required controls, two badges, changed hire or disclosed feedback cut | pending | — | not run |
 | 15:10 | P7 · live restart, ablations, browser, security, coverage, README and decision evidence | pending | — | not run |
