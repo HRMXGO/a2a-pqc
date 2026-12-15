@@ -22,16 +22,13 @@ SAMPLE_NOTICE = "SAMPLE DATA ONLY. Automated demo review, not legal advice."
 TIERS: dict[str, str] = {"scan": "Quick risk scan", "full": "Full clause review"}
 RISK_LEVELS: tuple[str, ...] = ("high", "medium", "low")
 
-MAX_CONTRACT_CHARS = 20_000
+MAX_CONTRACT_CHARS = 8_000  # the sealed order must fit the 16 KiB wire limit
 MAX_FIELD_CHARS = 600
 MAX_FINDINGS = 20
 MISSING_CLAUSE = "Missing clause"
 
 # seller id -> {offer id: (tier, credits, description)}; same shape as the caption tiers.
 CONTRACT_SELLERS: dict[str, dict[str, tuple[str, int, str]]] = {
-    "hazel": {
-        "H1": ("scan", 2, "Quick risk scan of the four clauses that most often hurt a small company."),
-    },
     "cedar": {
         "C1": ("scan", 3, "Quick risk scan with a suggested fix for each risky clause."),
         "C2": ("full", 6, "Full clause review: every check, plus a sign-or-negotiate summary."),
@@ -41,7 +38,6 @@ CONTRACT_SELLERS: dict[str, dict[str, tuple[str, int, str]]] = {
     },
 }
 CONTRACT_COMPANIES: dict[str, str] = {
-    "hazel": "Hazel Clause Check",
     "cedar": "Cedar Contract Review",
     "willow": "Willow Legal Review",
 }

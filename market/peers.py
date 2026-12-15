@@ -20,7 +20,9 @@ from uuid import uuid4
 import aiohttp
 from aiohttp import web
 
+from market import contract_review
 from market.buyer import SELLER_REGISTRY, SAMPLE_CUES, EvidenceError, render_webvtt, validate_webvtt
+from market.contract_review import ReviewError, load_sample_contract, render_review_text, review_contract
 from market.memory import (
     READ_TIMEOUT_S,
     WRITE_TIMEOUT_S,
@@ -303,7 +305,14 @@ def create_seller_app(
                 decline_code = "price_mismatch"
             elif order["mode"] != tier.mode:
                 decline_code = "capability_unsupported"
-            elif tuple(order["cues"]) != SAMPLE_CUES:
+            elif order["format"] == "webvtt" and tuple(order["cues"]) != SAMPLE_CUES:
+                decline_code = "invalid_terms"
+
+        review: dict[str, Any] | None = None
+        if decline_code is None and order["format"] == "contract_review":
+            try:
+                review = review_contract(order["contract"], order["mode"])
+            except ReviewError:
                 decline_code = "invalid_terms"
 
         if decline_code is not None:
@@ -318,14 +327,14 @@ def create_seller_app(
             )
         else:
             stats["orders_ok"] += 1
-            vtt = render_webvtt(order["mode"], order["cues"])
             receipt_body = make_receipt_body(
                 status="ok",
                 order_id=order_id,
                 offer_id=order["offer_id"],
                 credits=order["credits"],
                 mode=order["mode"],
-                vtt=vtt,
+                vtt=render_webvtt(order["mode"], order["cues"]) if review is None else None,
+                review=review,
             )
 
         receipt_header = {
@@ -684,11 +693,14 @@ class MarketplaceClient:
             "suite": SUITE_ID,
             "extension": EXTENSION_URI,
         }
+        kind = SELLER_REGISTRY[seller_id].deliverable_kind
+        contract_text = load_sample_contract() if kind == "contract_review" else None
         order_body = make_order_body(
             offer_id=offer_id,
             credits=credits,
             mode=required_mode,
-            cues=SAMPLE_CUES,
+            cues=SAMPLE_CUES if contract_text is None else None,
+            contract=contract_text,
         )
         sealed_order = seal_envelope(order_header, order_body, self._keys[seller_id]["order"])
         local_preview = ciphertext_preview(sealed_order)
@@ -762,10 +774,23 @@ class MarketplaceClient:
         ):
             raise WireError("invalid_receipt", "Seller receipt terms do not match the ordered terms.")
 
-        try:
-            cue_previews = validate_webvtt(receipt["vtt"], required_mode, SAMPLE_CUES)
-        except EvidenceError as exc:
-            raise WireError("invalid_receipt", exc.message) from exc
+        if contract_text is not None:
+            # The review is deterministic, so Harbor can check every finding it paid for.
+            if receipt["review"] != contract_review.review_contract(contract_text, required_mode):
+                raise WireError("invalid_receipt", "Delivered review does not match the contract sent.")
+            deliverable: dict[str, Any] = {
+                "deliverable_kind": kind,
+                "review": receipt["review"],
+                "review_text": render_review_text(
+                    receipt["review"], seller=SELLER_REGISTRY[seller_id].company
+                ),
+            }
+        else:
+            try:
+                cue_previews = validate_webvtt(receipt["vtt"], required_mode, SAMPLE_CUES)
+            except EvidenceError as exc:
+                raise WireError("invalid_receipt", exc.message) from exc
+            deliverable = {"vtt": receipt["vtt"], "cue_previews": cue_previews}
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         hop1_group = self._hop1_group or "Group unavailable"
@@ -778,8 +803,7 @@ class MarketplaceClient:
             "credits": credits,
             "mode": required_mode,
             "epoch": epoch,
-            "vtt": receipt["vtt"],
-            "cue_previews": cue_previews,
+            **deliverable,
             "order_elapsed_ms": elapsed_ms,
             "badges": {
                 "connection": connection_badge(hop1_tls, hop1_group, relay_diag["hop2_tls"], hop2_group),

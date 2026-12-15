@@ -44,7 +44,7 @@ from market.wire import (
     wrap_a2a_response,
 )
 
-ROLES = ("broker", "mint", "pine", "oak")
+ROLES = ("broker", "mint", "pine", "oak", "cedar", "willow")
 
 
 def _paths(tmp_path: Path, run: str = "t5fix") -> RunPaths:
@@ -133,7 +133,7 @@ def test_rotate_tls_replaces_only_leaves_and_keeps_aead_keys(tmp_path: Path) -> 
     assert res["status"] == "rotated"
     assert res["roles"] == list(ROLES)
     # AEAD key bundles and manifest are byte-identical: rotation never touches them.
-    assert key_files == ["buyer_keys.json", "mint_keys.json", "oak_keys.json", "pine_keys.json"]
+    assert key_files == sorted(f"{role}_keys.json" for role in ("buyer", *ROLES[1:]))
     assert {name: (cdir / name).read_bytes() for name in key_files} == before_keys
     assert (cdir / "crypto_manifest.json").read_bytes() == manifest_before
     for role in ROLES:
@@ -143,7 +143,7 @@ def test_rotate_tls_replaces_only_leaves_and_keeps_aead_keys(tmp_path: Path) -> 
         for suffix in (".cert.pem", ".key.pem"):
             assert stat.S_IMODE((cdir / f"{role}{suffix}").stat().st_mode) == 0o600
     privs = [(cdir / f"{role}.key.pem").read_bytes() for role in ROLES]
-    assert len(set(privs)) == 4
+    assert len(set(privs)) == len(ROLES)
     assert stat.S_IMODE(cdir.stat().st_mode) == 0o700
     # No staged leftovers.
     assert not list(cdir.glob("*.rotate"))

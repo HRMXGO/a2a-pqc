@@ -4,6 +4,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Sequence
 
+from market.contract_review import CONTRACT_COMPANIES, CONTRACT_SELLERS, CONTRACT_SERVICE
+from market.contract_review import TIERS as REVIEW_TIERS
+
 OFFERS_DATASET = "caption_offers_v1"
 RULES_DATASET = "harbor_rules_v1"
 BUILD_DATASET = "caption_build_v1"
@@ -48,7 +51,22 @@ SELLER_REGISTRY = {
         ),
     }),
 }
+# The second product: contract review sellers on the same marketplace. Appended after the
+# caption sellers so the caption sellers keep their loopback port offsets.
+SELLER_REGISTRY.update({
+    sid: Seller(CONTRACT_COMPANIES[sid], CONTRACT_SERVICE, "contract_review", {
+        offer_id: Tier(REVIEW_TIERS[mode], mode, credits, description, ("contract", "review", "nda", mode))
+        for offer_id, (mode, credits, description) in tiers.items()
+    })
+    for sid, tiers in CONTRACT_SELLERS.items()
+})
 VALID_SELLERS = tuple(SELLER_REGISTRY)
+OFFER_KINDS = {
+    offer_id: seller.deliverable_kind for seller in SELLER_REGISTRY.values() for offer_id in seller.tiers
+}
+# Harbor's contract-review brief is budget-only and fixed here, not recalled from Cognee:
+# the memory grammar (_OFFER_RE, _BRIEF_RE, _FEEDBACK_RE) is caption-specific and stays unchanged.
+CONTRACT_BRIEF_CAP = 6
 VALID_OFFER_IDS = tuple(offer_id for seller in SELLER_REGISTRY.values() for offer_id in seller.tiers)
 if len(set(VALID_OFFER_IDS)) != len(VALID_OFFER_IDS):
     raise ValueError("Tier IDs must be unique across sellers.")
@@ -428,6 +446,7 @@ _SEARCH_ALIASES = {
     "captions": "caption", "captioning": "caption",
     "subtitle": "caption", "subtitles": "caption", "subtitling": "caption",
     "workshops": "workshop", "vtt": "webvtt", "speaker": "speakers",
+    "contracts": "contract", "ndas": "nda", "reviews": "review", "clauses": "clause",
 }
 
 
@@ -449,6 +468,24 @@ def _matches_query(offer: dict[str, Any], terms: set[str]) -> bool:
     return bool(terms) and terms <= _search_terms(" ".join(fields))
 
 
+def _kind(tier: dict[str, Any]) -> str:
+    return str(tier.get("deliverable_kind", "webvtt"))
+
+
+def _assess_review_offer(credits: int, cap: int, lowest_price: int) -> dict[str, Any]:
+    """Harbor's budget-only contract brief: any review tier is acceptable within the cap."""
+    within_budget = credits <= cap
+    breakdown = {"style": 40, "budget": 40 if within_budget else 0, "price": max(0, 20 - 2 * (credits - lowest_price))}
+    return {
+        "eligible": within_budget,
+        "selected": False,
+        "status_label": "Available" if within_budget else "Over budget",
+        "exclusion_reason": None if within_budget else f"Costs {credits} credits, above the {cap}-credit budget.",
+        "breakdown": breakdown,
+        "score": sum(breakdown.values()),
+    }
+
+
 def _rank_matches(
     memory: dict[str, Any],
     matches: list[dict[str, Any]],
@@ -458,7 +495,11 @@ def _rank_matches(
     """Rank verified live tiers under the freshly recalled workshop policy."""
     rule = memory["effective_rule"]
     bulletin = {row["record_id"]: row for row in memory["offers"]}
-    lowest = min((tier["credits"] for tier in matches), default=0)
+    lowest: dict[str, int] = {}
+    for tier in matches:
+        kind = _kind(tier)
+        lowest[kind] = min(lowest.get(kind, tier["credits"]), tier["credits"])
+    product = "contract_review" if matches and all(_kind(t) == "contract_review" for t in matches) else "captions"
     offers: list[dict[str, Any]] = []
     for tier in matches:
         # Only M1 and P1 have original bulletin records. Other live tiers
@@ -468,9 +509,12 @@ def _rank_matches(
             raise EvidenceError(
                 "conflicting_evidence", "Live offer conflicts with the recalled seller bulletin."
             )
-        assessment = _assess_offer(
-            tier["mode"], tier["credits"], rule["mode"], rule["cap"], lowest_price=lowest
-        )
+        if _kind(tier) == "contract_review":
+            assessment = _assess_review_offer(tier["credits"], CONTRACT_BRIEF_CAP, lowest["contract_review"])
+        else:
+            assessment = _assess_offer(
+                tier["mode"], tier["credits"], rule["mode"], rule["cap"], lowest_price=lowest[_kind(tier)]
+            )
         offers.append({
             **tier,
             **assessment,
@@ -487,10 +531,20 @@ def _rank_matches(
     )
     if selected:
         selected["selected"] = True
-        summary = (
-            f"Selected {selected['seller_name']} at {selected['credits']} credits "
-            f"for {selected['mode']} WebVTT."
-        )
+        if _kind(selected) == "contract_review":
+            summary = (
+                f"Selected {selected['seller_name']} at {selected['credits']} credits "
+                f"for a {REVIEW_TIERS[selected['mode']]}."
+            )
+        else:
+            summary = (
+                f"Selected {selected['seller_name']} at {selected['credits']} credits "
+                f"for {selected['mode']} WebVTT."
+            )
+    elif offer_id is not None and product == "contract_review":
+        summary = "The chosen review is unavailable or over Harbor's contract budget. No order placed."
+    elif product == "contract_review":
+        summary = f"No contract review fits Harbor's {CONTRACT_BRIEF_CAP}-credit budget."
     elif offer_id is not None:
         summary = "The chosen offer is unavailable or outside the workshop rules. No order placed."
     else:
@@ -501,6 +555,7 @@ def _rank_matches(
         "reason_code": None if selected else "no_eligible_seller",
         "summary": summary,
         "effective_rule": rule,
+        "product": product,
         "rules": memory["rules"],
         "offers": offers,
         "selected": selected,
@@ -684,11 +739,12 @@ def build_decision_timeline(
     order_elapsed_ms: float | None = None,
 ) -> list[dict[str, Any]]:
     rule = decision["effective_rule"]
-    rule_detail = (
-        f"Speaker names needed, budget cap {rule['cap']} credits."
-        if rule["mode"] == "speakers"
-        else f"Basic captions allowed, budget cap {rule['cap']} credits."
-    )
+    if decision.get("product") == "contract_review":
+        rule_detail = f"Contract review brief: any tier, budget cap {CONTRACT_BRIEF_CAP} credits."
+    elif rule["mode"] == "speakers":
+        rule_detail = f"Speaker names needed, budget cap {rule['cap']} credits."
+    else:
+        rule_detail = f"Basic captions allowed, budget cap {rule['cap']} credits."
     recall_ms = float(timing_ms.get("recall_ms", 0.0))
     total_ms = float(timing_ms.get("total_ms", recall_ms))
 
@@ -738,6 +794,27 @@ def build_decision_timeline(
     return steps
 
 
+def _job(decision: dict[str, Any]) -> dict[str, Any]:
+    if decision.get("product") == "contract_review":
+        return {
+            "title": "Harbor contract review",
+            "format": "Contract review",
+            "document": "Sample mutual NDA (fictional)",
+            "required_mode": "any",
+            "required_label": "Any review tier",
+            "budget_cap": CONTRACT_BRIEF_CAP,
+        }
+    rule = decision["effective_rule"]
+    return {
+        "title": "Harbor Workshop Captions",
+        "format": "WebVTT",
+        "cue_count": len(SAMPLE_CUES),
+        "required_mode": rule["mode"],
+        "required_label": "Speaker names needed" if rule["mode"] == "speakers" else "Basic captions",
+        "budget_cap": rule["cap"],
+    }
+
+
 def format_decision_response(
     recalled: dict[str, Any],
     *,
@@ -758,16 +835,7 @@ def format_decision_response(
         "action": action,
         "run": recalled["run"],
         "pid": recalled["pid"],
-        "job": {
-            "title": "Harbor Workshop Captions",
-            "format": "WebVTT",
-            "cue_count": len(SAMPLE_CUES),
-            "required_mode": rule["mode"],
-            "required_label": (
-                "Speaker names needed" if rule["mode"] == "speakers" else "Basic captions"
-            ),
-            "budget_cap": rule["cap"],
-        },
+        "job": _job(decision),
         "decision": decision,
         "timeline": timeline,
         "evidence": recalled["evidence"],

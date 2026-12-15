@@ -387,8 +387,11 @@ def test_serve_app_starts_real_peers_and_buyer_worker_cleanly(tmp_path: Path) ->
 
     paths = resolve_run_paths(run="serve1", env={"APP_STATE_DIR": str(tmp_path / "st")})
     init_run_crypto(paths)
-    base_port = _free_port_block(5)
-    web_port = base_port + 4
+    from market.wire import TLS_LEAF_ROLES
+
+    # Broker and every seller, then the web port after them.
+    base_port = _free_port_block(len(TLS_LEAF_ROLES) + 1)
+    web_port = base_port + len(TLS_LEAF_ROLES)
 
     async def _run() -> None:
         task = asyncio.create_task(

@@ -352,7 +352,7 @@ def test_worker_loop_inprocess_over_private_pipes(tmp_path: Path) -> None:
 def test_real_subprocess_peer_cluster_and_restartable_buyer_worker(tmp_path: Path) -> None:
     paths = resolve_run_paths(run="subproc1", env={"APP_STATE_DIR": str(tmp_path / "st")})
     roles = init_run_crypto(paths)["roles"]
-    base_port = _free_port_block(4)
+    base_port = _free_port_block(len(roles))
 
     # Verify minimal peer env excludes LLM_API_KEY and provider secrets
     peer_env = minimal_peer_env(paths)
@@ -371,7 +371,8 @@ def test_real_subprocess_peer_cluster_and_restartable_buyer_worker(tmp_path: Pat
             else:
                 assert "oak_port" not in info
             assert os.getpid() not in info["pids"].values()
-            expected = ["M1", "P2", "P1"] + (["O1"] if "oak" in roles else [])
+            # Cheapest first; equal prices keep registry order (captions, then contract review).
+            expected = ["M1", "P2", "C1", "P1", "O1", "W1", "C2"]
             assert [row["record_id"] for row in await client.discover()] == expected
 
             # Execute real multi-process TLS 1.3 + AES-256-GCM order against Pine

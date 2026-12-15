@@ -20,7 +20,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from market.buyer import BUYER_ID, VALID_OFFER_IDS, VALID_SELLERS
+from market.buyer import BUYER_ID, OFFER_KINDS, VALID_OFFER_IDS, VALID_SELLERS
+from market.contract_review import MAX_CONTRACT_CHARS, ReviewError, validate_review
+from market.contract_review import TIERS as REVIEW_TIERS
 from market.memory import RunPaths
 
 WIRE_VERSION = 1
@@ -469,38 +471,58 @@ def canonical_aad(header: Mapping[str, Any]) -> bytes:
     ).encode("ascii")
 
 
+# Each product has its own exact order and receipt shape; the offer ID fixes which one applies.
+_KIND_MODES = {"webvtt": ("basic", "speakers"), "contract_review": tuple(REVIEW_TIERS)}
+_ORDER_PAYLOAD = {"webvtt": "cues", "contract_review": "contract"}
+_RECEIPT_PAYLOAD = {"webvtt": "vtt", "contract_review": "review"}
+
+
+def _offer_kind(body: Any, code: str) -> str:
+    offer_id = body.get("offer_id") if isinstance(body, dict) else None
+    if not isinstance(offer_id, str) or offer_id not in VALID_OFFER_IDS:
+        raise WireError(code, "Unknown offer_id.")
+    return OFFER_KINDS[offer_id]
+
+
 def make_order_body(
     *,
     offer_id: str,
     credits: int,
     mode: str,
-    cues: Sequence[Mapping[str, Any]],
+    cues: Sequence[Mapping[str, Any]] | None = None,
+    contract: str | None = None,
 ) -> dict[str, Any]:
-    body = {
+    body: dict[str, Any] = {
         "offer_id": offer_id,
         "revision": 1,
         "credits": credits,
         "mode": mode,
-        "format": "webvtt",
-        "cues": [dict(c) for c in cues],
     }
+    if _offer_kind(body, "invalid_order_body") == "contract_review":
+        body.update(format="contract_review", contract=contract)
+    else:
+        body.update(format="webvtt", cues=[dict(c) for c in cues or ()])
     return validate_order_body(body)
 
 
 def validate_order_body(body: Any) -> dict[str, Any]:
-    expected = {"offer_id", "revision", "credits", "mode", "format", "cues"}
-    if not isinstance(body, dict) or set(body.keys()) != expected:
+    kind = _offer_kind(body, "invalid_order_body")
+    expected = {"offer_id", "revision", "credits", "mode", "format", _ORDER_PAYLOAD[kind]}
+    if set(body.keys()) != expected:
         raise WireError("invalid_order_body", "Order body has missing or unknown fields.")
-    if body["offer_id"] not in VALID_OFFER_IDS:
-        raise WireError("invalid_order_body", "Unknown offer_id in order.")
     if not _is_strict_int(body["revision"]) or body["revision"] != 1:
         raise WireError("invalid_order_body", "Unsupported offer revision.")
     if not _is_strict_int(body["credits"]) or not (1 <= body["credits"] <= 99):
         raise WireError("invalid_order_body", "Order credits must be an integer 1..99.")
-    if body["mode"] not in ("basic", "speakers"):
-        raise WireError("invalid_order_body", "Order mode must be 'basic' or 'speakers'.")
-    if body["format"] != "webvtt":
-        raise WireError("invalid_order_body", "Order format must be 'webvtt'.")
+    if body["mode"] not in _KIND_MODES[kind]:
+        raise WireError("invalid_order_body", "Order mode is not offered for this product.")
+    if body["format"] != kind:
+        raise WireError("invalid_order_body", "Order format does not match the offer.")
+    if kind == "contract_review":
+        contract = body["contract"]
+        if not isinstance(contract, str) or not contract.strip() or len(contract) > MAX_CONTRACT_CHARS:
+            raise WireError("invalid_order_body", "Contract text is empty or too long.")
+        return body
     cues = body["cues"]
     if not isinstance(cues, list) or len(cues) != 2:
         raise WireError("invalid_order_body", "Order must contain exactly two sample cues.")
@@ -528,6 +550,7 @@ def make_receipt_body(
     credits: int,
     mode: str,
     vtt: str | None = None,
+    review: dict[str, Any] | None = None,
     decline_code: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
@@ -537,14 +560,16 @@ def make_receipt_body(
         "revision": 1,
         "credits": credits,
         "mode": mode,
-        "format": "webvtt",
-        "vtt": vtt,
         "decline_code": decline_code,
     }
+    kind = _offer_kind(body, "invalid_receipt")
+    body.update({"format": kind, _RECEIPT_PAYLOAD[kind]: review if kind == "contract_review" else vtt})
     return validate_receipt_body(body)
 
 
 def validate_receipt_body(body: Any) -> dict[str, Any]:
+    kind = _offer_kind(body, "invalid_receipt")
+    payload = _RECEIPT_PAYLOAD[kind]
     expected = {
         "status",
         "order_id",
@@ -553,10 +578,10 @@ def validate_receipt_body(body: Any) -> dict[str, Any]:
         "credits",
         "mode",
         "format",
-        "vtt",
+        payload,
         "decline_code",
     }
-    if not isinstance(body, dict) or set(body.keys()) != expected:
+    if set(body.keys()) != expected:
         raise WireError("invalid_receipt", "Receipt body has missing or unknown fields.")
     if body["status"] not in ("ok", "declined"):
         raise WireError("invalid_receipt", "Receipt status must be 'ok' or 'declined'.")
@@ -570,10 +595,24 @@ def validate_receipt_body(body: Any) -> dict[str, Any]:
         raise WireError("invalid_receipt", "Invalid revision in receipt.")
     if not _is_strict_int(body["credits"]) or not (1 <= body["credits"] <= 99):
         raise WireError("invalid_receipt", "Invalid credits in receipt.")
-    if body["mode"] not in ("basic", "speakers"):
+    if body["mode"] not in _KIND_MODES[kind]:
         raise WireError("invalid_receipt", "Invalid mode in receipt.")
-    if body["format"] != "webvtt":
+    if body["format"] != kind:
         raise WireError("invalid_receipt", "Invalid format in receipt.")
+    if kind == "contract_review":
+        if body["status"] == "declined":
+            if body["review"] is not None or body["decline_code"] not in _DECLINE_CODES:
+                raise WireError("invalid_receipt", "Declined receipt must include a valid decline_code and no review.")
+            return body
+        if body["decline_code"] is not None:
+            raise WireError("invalid_receipt", "Approved receipt must have no decline_code.")
+        try:
+            validate_review(body["review"])
+        except ReviewError as exc:
+            raise WireError("invalid_receipt", f"Delivered review is invalid: {exc}") from exc
+        if body["review"]["tier"] != body["mode"]:
+            raise WireError("invalid_receipt", "Delivered review tier does not match the order.")
+        return body
     if body["status"] == "ok":
         if not isinstance(body["vtt"], str) or not body["vtt"].strip() or body["decline_code"] is not None:
             raise WireError("invalid_receipt", "Approved receipt must include VTT and no decline_code.")
