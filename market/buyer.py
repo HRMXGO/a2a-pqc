@@ -578,6 +578,9 @@ class BuyerService:
                 "peer_error",
                 "Marketplace client is not configured for order dispatch.",
             )
+        # Recheck the persisted cutoff immediately before any seller contact.
+        if self.cutoff:
+            raise EvidenceError("memory_disconnected", "Memory disconnected")
         order = await active_client.execute_order(
             decision["selected"],
             required_mode=decision["effective_rule"]["mode"],
@@ -602,6 +605,10 @@ class BuyerService:
 
     async def ask_build(self) -> dict[str, Any]:
         return await self.adapter.ask_build_decision()
+
+    @property
+    def cutoff(self) -> bool:
+        return bool(getattr(self.adapter, "cutoff", False))
 
     def set_cutoff(self, enabled: bool) -> dict[str, Any]:
         return self.adapter.set_cutoff(enabled)
