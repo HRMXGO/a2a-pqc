@@ -58,7 +58,7 @@ Coverage gate (threshold `>= 85%` per file and overall): **PASS (90.50% overall;
 
 1. **Keyless relay & plaintext confidentiality:** Broker telemetry confirms `has_application_keys: False`, exposes only ciphertext prefix + byte count, and contains zero plaintext canaries (`"Doors open"`, `"Welcome"`).
 2. **Selected-only dispatch & cutoff isolation:** Hiring Mint contacts Mint only (`pine == 0`); hiring Pine contacts Pine only; cutting memory or refusing at cap 3 produces **zero** relay requests.
-3. **Seller autonomy & replay rejection:** Wrong price (`price_mismatch`), unsupported speaker mode on Mint (`capability_unsupported`), and duplicate `order_id` (`duplicate_order`) are declined cleanly without switching sellers; replayed nonce is rejected at authentication.
+3. **Seller autonomy & replay rejection:** Wrong price (`price_mismatch`), unsupported speaker mode on Mint (`capability_unsupported`), and duplicate `order_id` (`duplicate_order`) are declined cleanly without switching sellers; replayed nonce is rejected at authentication. *(Trail #6 review fix: the duplicate's receipt is now decrypted and asserted as `declined`/`duplicate_order` with an exact stats delta in `tests/test_peers.py`; epoch capacity, wrong offer, cue tampering and a stale epoch after a seller restart are covered in `tests/test_peers_review_t6.py`.)*
 4. **Real process restart & cutoff retention:** Multi-process `BuyerWorkerController.restart()` cleanly replaces the buyer child process (`new_pid != old_pid`), retains `cutoff=True` across restart, and blocks `buy` with zero relay traffic.
 5. **Minimal peer env:** `minimal_peer_env` strips `LLM_API_KEY` and `ANTHROPIC_API_KEY` from all peer subprocesses.
 

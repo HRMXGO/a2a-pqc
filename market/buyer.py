@@ -383,6 +383,7 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     # Invalid peer: seller, relay, A2A, envelope or receipt content.
     "peer_error": 502,
     "peer_exited": 502,
+    "port_busy": 502,
     "invalid_receipt": 502,
     "seller_declined": 502,
     "invalid_vtt": 502,

@@ -39,7 +39,9 @@ from market.wire import (
     init_run_crypto,
     load_role_keys,
     make_order_body,
+    open_envelope,
     seal_envelope,
+    unwrap_a2a_response,
     wrap_a2a_request,
 )
 from tests.test_memory import FakeCogneeSDK
@@ -231,10 +233,23 @@ def test_inprocess_e2e_mint_pine_isolation_and_negatives(tmp_path: Path) -> None
                 async with raw_sess.post(f"{base_url}/agents/mint/a2a", json=req1, headers=a2a_hdrs) as r:
                     assert r.status == 200
                 # Same order_id with new nonce -> Mint declines with duplicate_order
+                declined_before = cluster["mint_app"][STATS_KEY]["orders_declined"]
                 req2 = wrap_a2a_request(seal_envelope(hdr, body, keys["mint"]["order"]))
                 async with raw_sess.post(f"{base_url}/agents/mint/a2a", json=req2, headers=a2a_hdrs) as r:
                     assert r.status == 200
-                    assert cluster["mint_app"][STATS_KEY]["orders_declined"] >= 1
+                    dup_payload = await r.json()
+                dup_env, _meta = unwrap_a2a_response(dup_payload, expected_seller="mint", expected_order_id=oid)
+                _dup_hdr, dup_receipt = open_envelope(
+                    dup_env,
+                    keys["mint"]["receipt"],
+                    expected_seller="mint",
+                    expected_direction="receipt",
+                    expected_epoch=epoch,
+                    expected_order_id=oid,
+                )
+                assert dup_receipt["status"] == "declined"
+                assert dup_receipt["decline_code"] == "duplicate_order"
+                assert cluster["mint_app"][STATS_KEY]["orders_declined"] == declined_before + 1
                 # Replaying exact req1 (reused nonce) -> Mint rejects with 400 -> broker returns 502
                 async with raw_sess.post(f"{base_url}/agents/mint/a2a", json=req1, headers=a2a_hdrs) as r:
                     assert r.status == 502

@@ -654,7 +654,9 @@ async def run_peer_server(
             },
         )
     else:
-        app = create_seller_app(paths, role, broker_port=broker_port or (port - 1))
+        # Sellers sit at broker+1 (mint) and broker+2 (pine); derive the broker from the role.
+        offset = {"mint": 1, "pine": 2}.get(role, 1)
+        app = create_seller_app(paths, role, broker_port=broker_port or (port - offset))
 
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
@@ -705,26 +707,50 @@ class PeerCluster:
         self.repo_root = repo_root or Path(__file__).resolve().parent.parent
         self._procs: dict[str, subprocess.Popen[bytes]] = {}
 
-    async def _wait_healthy(self, role: str, port: int, timeout_s: float = 15.0) -> dict[str, Any]:
+    async def _wait_healthy(
+        self,
+        role: str,
+        port: int,
+        timeout_s: float = 15.0,
+        *,
+        expected_pid: int | None = None,
+    ) -> dict[str, Any]:
         ssl_ctx = build_client_ssl_context(self.paths, role)
         deadline = time.monotonic() + timeout_s
         url = f"https://127.0.0.1:{port}/health"
+        health: dict[str, Any] | None = None
         async with aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(ssl=ssl_ctx),
             timeout=aiohttp.ClientTimeout(total=2.0),
             trust_env=False,
         ) as sess:
             while time.monotonic() < deadline:
-                proc = self._procs.get(role)
-                if proc is not None and proc.poll() is not None:
-                    raise WireError("peer_exited", f"Peer '{role}' exited prematurely (code {proc.returncode}).")
+                self._raise_if_exited(role)
                 try:
                     async with sess.get(url, allow_redirects=False) as resp:
                         if resp.status == 200:
-                            return await resp.json()
+                            health = await resp.json()
+                            break
                 except (aiohttp.ClientError, TimeoutError, OSError):
-                    await asyncio.sleep(0.08)
-        raise WireError("peer_timeout", f"Peer '{role}' did not become ready within {timeout_s}s.")
+                    pass
+                await asyncio.sleep(0.08)
+        if health is None:
+            raise WireError("peer_timeout", f"Peer '{role}' did not become ready within {timeout_s}s.")
+        if expected_pid is not None:
+            # Fail closed: the answer must come from the child we spawned, still running,
+            # never from a stale peer of the same run that still holds the port.
+            self._raise_if_exited(role)
+            if health.get("pid") != expected_pid or health.get("role") != role:
+                raise WireError(
+                    "port_busy",
+                    f"Port {port} is served by another process, not the '{role}' peer just started.",
+                )
+        return health
+
+    def _raise_if_exited(self, role: str) -> None:
+        proc = self._procs.get(role)
+        if proc is not None and proc.poll() is not None:
+            raise WireError("peer_exited", f"Peer '{role}' exited prematurely (code {proc.returncode}).")
 
     async def start(self, timeout_s: float = 15.0) -> dict[str, Any]:
         if self._procs:
@@ -796,7 +822,7 @@ class PeerCluster:
                     stderr=subprocess.DEVNULL,
                 )
                 self._procs[role] = proc
-                await self._wait_healthy(role, port, timeout_s=timeout_s)
+                await self._wait_healthy(role, port, timeout_s=timeout_s, expected_pid=proc.pid)
         except Exception:
             await self.stop()
             raise
@@ -811,7 +837,13 @@ class PeerCluster:
         }
 
     async def broker_health(self) -> dict[str, Any]:
-        return await self._wait_healthy("broker", self.broker_port, timeout_s=3.0)
+        broker = self._procs.get("broker")
+        return await self._wait_healthy(
+            "broker",
+            self.broker_port,
+            timeout_s=3.0,
+            expected_pid=broker.pid if broker is not None else None,
+        )
 
     async def stop(self) -> None:
         for role in ("broker", "pine", "mint"):
@@ -893,11 +925,13 @@ class BuyerWorkerController:
         broker_port: int,
         repo_root: Path | None = None,
         extra_env: Mapping[str, str] | None = None,
+        rpc_timeout_s: float = 95.0,
     ) -> None:
         self.paths = paths
         self.broker_port = int(broker_port)
         self.repo_root = repo_root or Path(__file__).resolve().parent.parent
         self._extra_env = dict(extra_env or {})
+        self._rpc_timeout_s = float(rpc_timeout_s)
         self._lock = asyncio.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._req_w: Any = None
@@ -931,20 +965,7 @@ class BuyerWorkerController:
         env["MARKET_RUN"] = self.paths.run
         env["PYTHONUNBUFFERED"] = "1"
         env.update(self._extra_env)
-        argv = [
-            sys.executable,
-            "-m",
-            "market",
-            "--run",
-            self.paths.run,
-            "buyer-worker",
-            "--broker-port",
-            str(self.broker_port),
-            "--req-fd",
-            str(req_r),
-            "--resp-fd",
-            str(resp_w),
-        ]
+        argv = self._worker_argv(req_r, resp_w)
         try:
             proc = subprocess.Popen(  # nosec B603
                 argv,
@@ -973,20 +994,88 @@ class BuyerWorkerController:
         self._pid = int(res["payload"]["pid"])
         return self._pid
 
-    async def _rpc_unlocked(self, request: Mapping[str, Any], *, timeout_s: float = 95.0) -> dict[str, Any]:
+    def _worker_argv(self, req_fd: int, resp_fd: int) -> list[str]:
+        return [
+            sys.executable,
+            "-m",
+            "market",
+            "--run",
+            self.paths.run,
+            "buyer-worker",
+            "--broker-port",
+            str(self.broker_port),
+            "--req-fd",
+            str(req_fd),
+            "--resp-fd",
+            str(resp_fd),
+        ]
+
+    def _abandon_worker_unlocked(self, pending: asyncio.Future[str]) -> subprocess.Popen[bytes] | None:
+        """Kill the worker after a timeout, EOF or cancellation, and mark it for respawn.
+
+        Responses carry no request id, and the reader thread of the abandoned request
+        may still be blocked on the pipe, so the pipes are never reused: they are
+        closed only once that thread has returned (EOF after the kill).
+        """
+        proc, req_w, resp_r = self._proc, self._req_w, self._resp_r
+        self._proc = None
+        self._req_w = None
+        self._resp_r = None
+        self._pid = None
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+
+        def _close_streams(fut: asyncio.Future[str]) -> None:
+            if not fut.cancelled():
+                fut.exception()  # consume: a write may fail with EPIPE after the kill
+            for stream in (req_w, resp_r):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+        pending.add_done_callback(_close_streams)
+        return proc
+
+    async def _discard_worker_unlocked(self, pending: asyncio.Future[str]) -> None:
+        proc = self._abandon_worker_unlocked(pending)
+        if proc is not None:
+            try:
+                await asyncio.to_thread(proc.wait, 3.0)
+            except subprocess.TimeoutExpired:  # pragma: no cover - SIGKILL already sent
+                pass
+        await asyncio.wait({pending}, timeout=3.0)
+
+    async def _rpc_unlocked(
+        self, request: Mapping[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
         if self._proc is None or self._proc.poll() is not None:
             raise WireError("worker_unavailable", "Buyer worker process is not running.")
+        req_w, resp_r = self._req_w, self._resp_r
 
         def _roundtrip() -> str:
-            self._req_w.write(json.dumps(request) + "\n")
-            self._req_w.flush()
-            return self._resp_r.readline()
+            req_w.write(json.dumps(request) + "\n")
+            req_w.flush()
+            return resp_r.readline()
 
+        limit = self._rpc_timeout_s if timeout_s is None else timeout_s
+        pending: asyncio.Future[str] = asyncio.ensure_future(asyncio.to_thread(_roundtrip))
         try:
-            line = await asyncio.wait_for(asyncio.to_thread(_roundtrip), timeout=timeout_s)
-        except TimeoutError as exc:
-            raise WireError("memory_timeout", "Buyer worker request timed out.") from exc
+            done, _ = await asyncio.wait({pending}, timeout=limit)
+        except asyncio.CancelledError:
+            self._abandon_worker_unlocked(pending)
+            raise
+        if not done:
+            await self._discard_worker_unlocked(pending)
+            raise WireError("memory_timeout", "Buyer worker request timed out.")
+        try:
+            line = pending.result()
+        except (OSError, ValueError) as exc:
+            await self._discard_worker_unlocked(pending)
+            raise WireError("worker_unavailable", "Buyer worker pipe failed.") from exc
         if not line:
+            await self._discard_worker_unlocked(pending)
             raise WireError("worker_unavailable", "Buyer worker closed unexpectedly.")
         return strict_loads_json(line.encode("utf-8"), max_bytes=256 * 1024)
 

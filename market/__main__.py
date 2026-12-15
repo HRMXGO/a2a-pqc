@@ -186,7 +186,9 @@ async def _dispatch_async(
             adapter.paths,
             args.role,
             port=port,
-            broker_port=args.broker_port,
+            # Sellers advertise the broker's URL in their card: default to the base port,
+            # never to port - 1 (that is Mint's port when Pine is started by hand).
+            broker_port=args.broker_port if args.broker_port is not None else base_port,
             mint_port=args.mint_port,
             pine_port=args.pine_port,
         )
