@@ -2,8 +2,8 @@
 
 ## Repository profile
 
-**2026-12-15 11:37:34 PST -0800 · A2A_PQC · Codex · planning only**  
-Lane `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC` on `A2A_PQC`  
+**2026-12-15 11:37:34 PST -0800 · A2A_PQC · Codex · planning only**
+Lane `/Users/pmendez_hrmxgo/orca/workspaces/A2A_PQC/A2A_PQC` on `A2A_PQC`
 Lane base `0831f3287e403e3a15baa3a5ea87c6789cbbf375` (main) · audit baseline `7fb75b8a694c4dee3a28c30ca0e7e845308e7805` · HEAD at writing `859c8d9cd16a4fb20f11d91edd252bbafcda157a`.
 
 | Item | Observed evidence and boundary |
