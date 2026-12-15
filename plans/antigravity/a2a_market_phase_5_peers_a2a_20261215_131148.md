@@ -5,7 +5,7 @@
 - **Plan used:** `plans/codex/a2a_market_20261215_120859_v2.1.md` (`71da73c`) + `plans/codex/a2a_market_handoff_20261215_121457.md` (`9bb6ece`)
 - **Approved scope:** P5 · persistent Mint/Pine/broker HTTPS TLS 1.3 services, A2A 1.0 Agent Cards and `SendMessage`, keyless relay telemetry, validated WebVTT receipt acceptance, restartable buyer child-process boundary over private OS pipes, CLI `buy`/`peer`/`buyer-worker`, and 20-iteration paired latency measurements.
 - **Code Commit / Entire Checkpoint:** `d359fe89b406bab569dc3db0660b1bc75d2bb7a1` · `01M9XRR4RZXB6WYJSEY8N85BMT`
-- **Entire Trail:** pending creation
+- **Entire Trail:** https://entire.com/et/a2a-pqc/-/trails/6 (`a2a-pqc/6`)
 
 ## Implementation Summary
 
