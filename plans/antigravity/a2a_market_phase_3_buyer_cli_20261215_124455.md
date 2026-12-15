@@ -5,7 +5,7 @@
 - **Plan used:** `plans/codex/a2a_market_20261215_120859_v2.1.md` (`71da73c`) + `plans/codex/a2a_market_handoff_20261215_121457.md` (`9bb6ece`)
 - **Approved scope:** P3 · shared `BuyerService` & canonical UI/CLI response shape, decision timeline, WebVTT renderer/validator, `python -m market` CLI (`load`, `ask`, `feedback`, `load-build`, `ask-build`, `check-config`), reviewed build decision excerpt, and offline CLI/service tests.
 - **Code Commit / Entire Checkpoint:** `7c161a2f6e63e8bb6a8ae768ee58d5099840c5ee` · `01M9XQ6XW2CWKAF21HM58BFR6C` (Antigravity `gemini-4-neon-xhigh`)
-- **Entire Trail:** pending creation
+- **Entire Trail:** https://entire.com/et/a2a-pqc/-/trails/4 (`a2a-pqc/4`)
 
 ## Implementation Summary
 
