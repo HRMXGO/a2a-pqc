@@ -14,10 +14,10 @@ Lane base `0831f3287e403e3a15baa3a5ea87c6789cbbf375` (main) · audit baseline `7
 
 ## Resume here
 
-- **Current state** — **P1–P5 (offline + multi-process loopback TLS 1.3) GREEN** (Trails #2–#5 merged; P5 `d359fe8`, checkpoint `01M9XRR4RZXB6WYJSEY8N85BMT` on `cd/p5-peers-a2a`). 34 passed in 2.57s, **90.50% total cov** (every module >= 86%), 0 Bandit issues. Measured 20-iter paired encrypted order latency: `5.626 ms -> 0.844 ms` (**6.67×** persistent vs fresh server), `2.179 ms -> 0.844 ms` (**2.58×** reuse vs reconnect).
-- **Next step** — merge P5 Trail #6 into `main`, branch `cd/p6-web-console` for **P6** (one-page three-column web app, three big controls, two badges per order, `python -m market serve`, HTTP Basic + origin/header/CSP security). Run **P2L** live Anthropic probe immediately upon coordinator paid-call authorization.
-- **Clock** — Dec 15 PST (13:12 PST). Build 12:40–15:30, hard finish 16:10, demo 16:30.
-- **Last green application SHA / report / checkpoint** — `d359fe8` / `plans/antigravity/a2a_market_phase_5_peers_a2a_20261215_131148.md` / `01M9XRR4RZXB6WYJSEY8N85BMT`. Last integration run — 34 passed (incl. real subprocess `PeerCluster` + `BuyerWorkerController` PID restart + 20-iter paired latency), 90.50% cov.
+- **Current state** — **P1–P6 (offline + multi-process loopback TLS 1.3 + live `serve_app`) GREEN** (Trails #2–#6 merged; P6 `82ffa47`, checkpoint `01M9XS06WYKNYV52TH6NJZ0G9K` on `cd/p6-web-console`). **37 passed in 3.39s, 0 warnings, 90.90% total cov** (every single module `>= 87%`), **0 Bandit findings**. Full one-page three-column Caption Desk UI (`market/static/`) with exact buttons (**Restart buyer**, **Cut Cognee**, **Ask about our build**), both encryption badges, clickable graph links, Blob download, and exposed-mode HTTP Basic Auth ready for Luxor.
+- **Next step** — merge P6 Trail #7 into `main`, branch `cd/p7-live-e2e`, and **request coordinator go for P2L + P7 live Anthropic Opus 5.5 calls** (real Cognee `load`, fresh-process `ask`/`buy`/`feedback`/`load-build`/`ask-build`, `tests/test_restart.py`, Orca browser check at desktop & mobile widths, README, and `core ready: <commit>`).
+- **Clock** — Dec 15 PST (13:16 PST — over 2 hours ahead of 15:30 feature freeze!). Build 12:40–15:30, hard finish 16:10, demo 16:30.
+- **Last green application SHA / report / checkpoint** — `82ffa47` / `plans/antigravity/a2a_market_phase_6_web_console_20261215_131612.md` / `01M9XS06WYKNYV52TH6NJZ0G9K`. Last integration run — 37 passed, 90.90% cov, 0 Bandit.
 
 ## Phase ledger
 
@@ -31,7 +31,7 @@ Update after every phase, interruption or change of owner. Replace “pending”
 | 13:30 | P3 · joined facts, ranking, cap and omission refusals, CLI and actual build decision candidate | **done (merged Trail #4)** | `plans/antigravity/a2a_market_phase_3_buyer_cli_20261215_124455.md` · `7c161a2` · `01M9XQ6XW2CWKAF21HM58BFR6C` · [Trail #4](https://entire.com/et/a2a-pqc/-/trails/4) | 21 passed (0.59s), 92.10% total cov (`__main__.py` 95%, `buyer.py` 98%, `memory.py` 89%), 0 Bandit, `check-config` OK |
 | 13:55 | P4 · keys, verified TLS with group evidence, sealed orders, safe preview and negatives | **done (merged Trail #5)** | `plans/antigravity/a2a_market_phase_4_crypto_wire_20261215_130455.md` · `85c338d` · `01M9XRBFVPNAFKNTDAZNKKFD8N` · [Trail #5](https://entire.com/et/a2a-pqc/-/trails/5) | 29 passed (0.69s, 210 Hypothesis ex), 92.69% cov (`wire.py` 94%), 0 Bandit, observed `TLSv1.3 / X25519MLKEM768` |
 | 14:25 | P5 · persistent peers, restartable buyer, A2A, correct VTT, paired latency runs | **done (merged Trail #6)** | `plans/antigravity/a2a_market_phase_5_peers_a2a_20261215_131148.md` · `d359fe8` · `01M9XRR4RZXB6WYJSEY8N85BMT` · [Trail #6](https://entire.com/et/a2a-pqc/-/trails/6) | 34 passed (2.57s), 90.50% cov (`peers.py` 86%, `__main__.py` 89%), 0 Bandit, 6.67× persistent & 2.58× reuse latency |
-| 14:50 | P6 · three-column app page, three required controls, two badges, changed hire or disclosed feedback cut | pending | — | not run |
+| 14:50 | P6 · three-column app page, three required controls, two badges, changed hire or disclosed feedback cut | **done (Trail pending)** | `plans/antigravity/a2a_market_phase_6_web_console_20261215_131612.md` · `82ffa47` · `01M9XS06WYKNYV52TH6NJZ0G9K` | 37 passed (3.39s), 90.90% cov (`web.py` 93%, all >=87%), 0 Bandit, full feedback + 3 controls + 2 badges + live `serve_app` |
 | 15:10 | P7 · live restart, ablations, browser, security, coverage, README and decision evidence | pending | — | not run |
 | 15:30 | P8 · integration with LUXTR and frozen green SHA | pending | — | not run |
 | 15:50 | Delivery · authorized sandbox, HTTPS, persistence, buyer restart and separate remote reader | pending | — | not run |
