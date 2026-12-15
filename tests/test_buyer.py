@@ -311,6 +311,132 @@ def test_modified_prices_and_tie_break_and_exhaustive_eligibility() -> None:
     assert by_seller["pine"]["status_label"] == "Over budget"
 
 
+def _by_seller(decision: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {o["seller_id"]: o for o in decision["offers"]}
+
+
+def test_price_exactly_at_cap_is_eligible_and_one_over_is_not_on_b1() -> None:
+    brief = ["B1 Harbor needs basic WebVTT within 5 credits."]
+    at_cap = decide_from_records(
+        [
+            "M1 Mint offers basic WebVTT for 5 credits.",
+            "P1 Pine offers speakers WebVTT for 9 credits.",
+        ],
+        brief,
+        expected_rule_count=1,
+    )
+    assert at_cap["status"] == "selected"
+    assert at_cap["selected"]["seller_id"] == "mint"
+    assert at_cap["selected"]["credits"] == 5
+    assert _by_seller(at_cap)["mint"]["eligible"] is True
+
+    over_cap = decide_from_records(
+        [
+            "M1 Mint offers basic WebVTT for 6 credits.",
+            "P1 Pine offers speakers WebVTT for 9 credits.",
+        ],
+        brief,
+        expected_rule_count=1,
+    )
+    assert over_cap["status"] == "refused"
+    assert over_cap["reason_code"] == "no_eligible_seller"
+    assert _by_seller(over_cap)["mint"]["eligible"] is False
+    assert _by_seller(over_cap)["mint"]["status_label"] == "Over budget"
+
+
+def test_price_exactly_at_cap_is_eligible_and_one_over_is_not_on_f1() -> None:
+    # F1 lowers the cap below B1; Pine priced exactly at the F1 cap must be hired.
+    rules = [
+        "B1 Harbor needs basic WebVTT within 5 credits.",
+        format_feedback_sentence("speakers", 4, max_cap=5),
+    ]
+    at_cap = decide_from_records(
+        [
+            "M1 Mint offers basic WebVTT for 2 credits.",
+            "P1 Pine offers speakers WebVTT for 4 credits.",
+        ],
+        rules,
+        expected_rule_count=2,
+    )
+    assert at_cap["effective_rule"] == {"mode": "speakers", "cap": 4}
+    assert at_cap["status"] == "selected"
+    assert at_cap["selected"]["seller_id"] == "pine"
+    assert at_cap["selected"]["credits"] == 4
+    assert _by_seller(at_cap)["pine"]["eligible"] is True
+
+    over_cap = decide_from_records(
+        [
+            "M1 Mint offers basic WebVTT for 2 credits.",
+            "P1 Pine offers speakers WebVTT for 5 credits.",
+        ],
+        rules,
+        expected_rule_count=2,
+    )
+    assert over_cap["status"] == "refused"
+    assert over_cap["reason_code"] == "no_eligible_seller"
+    assert _by_seller(over_cap)["pine"]["eligible"] is False
+    assert _by_seller(over_cap)["pine"]["status_label"] == "Over budget"
+
+
+def test_speaker_required_brief_without_f1_hires_pine_and_excludes_mint() -> None:
+    decision = decide_from_records(
+        offer_texts=_sample_offer_lines(),
+        rule_texts=["B1 Harbor needs speakers WebVTT within 5 credits."],
+        expected_rule_count=1,
+    )
+    assert decision["effective_rule"] == {"mode": "speakers", "cap": 5}
+    assert decision["status"] == "selected"
+    assert decision["selected"]["seller_id"] == "pine"
+    assert decision["selected"]["credits"] == 4
+    by_seller = _by_seller(decision)
+    assert by_seller["mint"]["eligible"] is False
+    assert by_seller["mint"]["status_label"] == "Missing speaker names"
+    assert by_seller["pine"]["eligible"] is True
+
+
+def test_speaker_required_brief_with_f1_hires_pine_and_excludes_mint() -> None:
+    decision = decide_from_records(
+        offer_texts=_sample_offer_lines(),
+        rule_texts=[
+            "B1 Harbor needs speakers WebVTT within 5 credits.",
+            format_feedback_sentence("speakers", 5, max_cap=5),
+        ],
+        expected_rule_count=2,
+    )
+    assert decision["effective_rule"] == {"mode": "speakers", "cap": 5}
+    assert decision["status"] == "selected"
+    assert decision["selected"]["seller_id"] == "pine"
+    assert _by_seller(decision)["mint"]["status_label"] == "Missing speaker names"
+
+
+def test_speaker_required_brief_refuses_when_pine_is_over_the_cap() -> None:
+    # On B1 alone.
+    b1_only = decide_from_records(
+        offer_texts=_sample_offer_lines(),
+        rule_texts=["B1 Harbor needs speakers WebVTT within 3 credits."],
+        expected_rule_count=1,
+    )
+    # On B1 tightened by F1.
+    with_f1 = decide_from_records(
+        offer_texts=_sample_offer_lines(),
+        rule_texts=[
+            "B1 Harbor needs speakers WebVTT within 5 credits.",
+            format_feedback_sentence("speakers", 3, max_cap=5),
+        ],
+        expected_rule_count=2,
+    )
+    for decision in (b1_only, with_f1):
+        assert decision["effective_rule"] == {"mode": "speakers", "cap": 3}
+        assert decision["status"] == "refused"
+        assert decision["reason_code"] == "no_eligible_seller"
+        assert decision["selected"] is None
+        by_seller = _by_seller(decision)
+        assert by_seller["mint"]["eligible"] is False
+        assert by_seller["mint"]["status_label"] == "Missing speaker names"
+        assert by_seller["pine"]["eligible"] is False
+        assert by_seller["pine"]["status_label"] == "Over budget"
+
+
 def test_dataset_constants_and_invalid_expected_count() -> None:
     assert OFFERS_DATASET == "caption_offers_v1"
     assert RULES_DATASET == "harbor_rules_v1"
@@ -322,29 +448,27 @@ def test_dataset_constants_and_invalid_expected_count() -> None:
 
 @settings(max_examples=120)
 @given(
-    m_price=st.integers(min_value=1, max_value=99),
-    p_price=st.integers(min_value=1, max_value=99),
+    data=st.data(),
     m_mode=st.sampled_from(["basic", "speakers"]),
     p_mode=st.sampled_from(["basic", "speakers"]),
+    b_mode=st.sampled_from(["basic", "speakers"]),
     b_cap=st.integers(min_value=1, max_value=99),
     use_f1=st.booleans(),
     f_cap_delta=st.integers(min_value=0, max_value=98),
 )
 def test_property_order_invariance_and_optimality(
-    m_price: int,
-    p_price: int,
+    data: st.DataObject,
     m_mode: str,
     p_mode: str,
+    b_mode: str,
     b_cap: int,
     use_f1: bool,
     f_cap_delta: int,
 ) -> None:
-    m_text = f"M1 Mint offers {m_mode} WebVTT for {m_price} credits."
-    p_text = f"P1 Pine offers {p_mode} WebVTT for {p_price} credits."
-    b_text = f"B1 Harbor needs basic WebVTT within {b_cap} credits."
+    b_text = f"B1 Harbor needs {b_mode} WebVTT within {b_cap} credits."
     rules = [b_text]
     expected_count = 1
-    req_mode = "basic"
+    req_mode = b_mode
     eff_cap = b_cap
     if use_f1:
         f_cap = max(1, b_cap - (f_cap_delta % b_cap))
@@ -353,6 +477,14 @@ def test_property_order_invariance_and_optimality(
         req_mode = "speakers"
         eff_cap = min(b_cap, f_cap)
 
+    # Bias prices onto the cap boundary so every run probes cap-1, cap and cap+1.
+    near_cap = sorted({max(1, eff_cap - 1), eff_cap, min(99, eff_cap + 1)})
+    price = st.one_of(st.sampled_from(near_cap), st.integers(min_value=1, max_value=99))
+    m_price = data.draw(price, label="m_price")
+    p_price = data.draw(price, label="p_price")
+    m_text = f"M1 Mint offers {m_mode} WebVTT for {m_price} credits."
+    p_text = f"P1 Pine offers {p_mode} WebVTT for {p_price} credits."
+
     d_forward = decide_from_records([m_text, p_text], rules, expected_rule_count=expected_count)
     d_reverse = decide_from_records([p_text, m_text], list(reversed(rules)), expected_rule_count=expected_count)
 
@@ -360,23 +492,30 @@ def test_property_order_invariance_and_optimality(
     assert d_forward["selected"] == d_reverse["selected"]
     assert d_forward["offers"] == d_reverse["offers"]
 
-    # Check optimality & soundness invariant
+    # Independent oracle: eligibility computed from the generated inputs, never
+    # from the implementation's own flags.
+    assert d_forward["effective_rule"] == {"mode": req_mode, "cap": eff_cap}
+    inputs = {"mint": (m_mode, m_price), "pine": (p_mode, p_price)}
+    expected_eligible = {
+        seller_id
+        for seller_id, (mode, credits) in inputs.items()
+        if (mode == "speakers" or req_mode == "basic") and credits <= eff_cap
+    }
+    by_seller = _by_seller(d_forward)
+    for seller_id in inputs:
+        assert by_seller[seller_id]["eligible"] is (seller_id in expected_eligible)
+
     selected: dict[str, Any] | None = d_forward["selected"]
-    eligible = [o for o in d_forward["offers"] if o["eligible"]]
-    if not eligible:
+    if not expected_eligible:
         assert d_forward["status"] == "refused"
+        assert d_forward["reason_code"] == "no_eligible_seller"
         assert selected is None
     else:
+        expected_winner = min(expected_eligible, key=lambda s: (inputs[s][1], s))
         assert d_forward["status"] == "selected"
         assert selected is not None
-        assert selected["credits"] <= eff_cap
-        if req_mode == "speakers":
-            assert selected["mode"] == "speakers"
-        for other in eligible:
-            assert (selected["credits"], selected["seller_id"]) <= (
-                other["credits"],
-                other["seller_id"],
-            )
+        assert selected["seller_id"] == expected_winner
+        assert selected["credits"] == inputs[expected_winner][1]
 
 
 def test_webvtt_rendering_and_strict_validation() -> None:
