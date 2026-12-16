@@ -425,7 +425,7 @@ def test_worker_pipe_passes_the_contract_product(tmp_path: Path) -> None:
         replies = [json.loads(line) for line in stream]
     assert [r["ok"] for r in replies] == [True, True]
     assert [c.args for c in service.feedback.call_args_list] == [
-        ("full", 6, "contract_review"), ("speakers", 4, "captions"),
+        ("full", 6, "contract_review"), ("speakers", 4),
     ]
 
 

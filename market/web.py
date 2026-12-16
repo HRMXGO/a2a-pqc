@@ -112,7 +112,9 @@ class InProcessBuyerBackend:
                 res = await self._service.buy()
             elif op == "feedback":
                 res = await self._service.feedback(
-                    str(kwargs["mode"]), kwargs["cap"], str(kwargs.get("product", "captions"))
+                    str(kwargs["mode"]),
+                    kwargs["cap"],
+                    *((str(kwargs["product"]),) if "product" in kwargs else ()),
                 )
             elif op == "ask_build":
                 res = await self._service.ask_build()
