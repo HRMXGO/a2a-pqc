@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from market.buyer import (
-    CONTRACT_BRIEF_CAP,
+    EvidenceError,
     OFFER_KINDS,
     SELLER_REGISTRY,
     BuyerService,
@@ -94,8 +94,10 @@ def _contract_tier(offer_id: str) -> dict[str, Any]:
     return next(r for r in _rows_from_registry() if r["record_id"] == offer_id)
 
 
-@pytest.fixture
-def market(tmp_path: Path) -> tuple[BuyerService, AsyncMock]:
+CONTRACTS_FILE = Path(__file__).resolve().parent.parent / "data" / "contracts.txt"
+
+
+def _market(tmp_path: Path, contracts: Path = CONTRACTS_FILE) -> tuple[BuyerService, AsyncMock]:
     sdk = FakeCogneeSDK()
     paths = resolve_run_paths(run="contracts", env={"APP_STATE_DIR": str(tmp_path / "state")})
     client = AsyncMock()
@@ -104,12 +106,18 @@ def market(tmp_path: Path) -> tuple[BuyerService, AsyncMock]:
         _contract_tier("C1"), _contract_tier("C2"), _contract_tier("W1"),
     ]
     client.execute_order.return_value = {"order_elapsed_ms": 4.0}
-    service = BuyerService(MemoryAdapter(paths, sdk=sdk), client=client)
-    asyncio.run(service.load(*_write_seed_files(tmp_path)))
-    return service, client
+    adapter = MemoryAdapter(paths, sdk=sdk)
+    asyncio.run(adapter.load_seeds(*_write_seed_files(tmp_path)))
+    asyncio.run(adapter.load_contracts(contracts))
+    return BuyerService(adapter, client=client), client
 
 
-def test_contract_search_ranks_under_the_budget_only_brief(market) -> None:
+@pytest.fixture
+def market(tmp_path: Path) -> tuple[BuyerService, AsyncMock]:
+    return _market(tmp_path)
+
+
+def test_contract_search_ranks_under_the_recalled_contract_brief(market) -> None:
     service, _client = market
     result = asyncio.run(service.search("contract review"))
     offers = result["decision"]["offers"]
@@ -118,12 +126,12 @@ def test_contract_search_ranks_under_the_budget_only_brief(market) -> None:
     assert result["decision"]["selected"]["record_id"] == "C1"
     assert result["decision"]["product"] == "contract_review"
     assert result["job"]["title"] == "Harbor contract review"
-    assert result["job"]["budget_cap"] == CONTRACT_BRIEF_CAP
+    assert result["job"]["budget_cap"] == 6
     assert "Selected Cedar at 3 credits for a Quick risk scan." == result["decision"]["summary"]
     rule_step = result["timeline"][1]
     assert "budget cap 6 credits" in rule_step["detail"]
-    # The caption rule recalled from Cognee is untouched.
-    assert result["decision"]["effective_rule"]["mode"] in ("basic", "speakers")
+    # Every contract tier text comes from the recalled Cognee bulletin.
+    assert {o["text"] for o in offers} == set(CONTRACTS_FILE.read_text().splitlines()[:3])
 
 
 def test_contract_purchase_orders_the_exact_tier(market) -> None:
@@ -134,15 +142,26 @@ def test_contract_purchase_orders_the_exact_tier(market) -> None:
     assert sent[0]["record_id"] == "W1" and kwargs == {"required_mode": "full"}
 
 
-def test_contract_tier_over_the_brief_cap_is_refused(market, monkeypatch) -> None:
-    service, client = market
-    monkeypatch.setattr("market.buyer.CONTRACT_BRIEF_CAP", 4)
+def test_contract_tier_over_the_brief_cap_is_refused(tmp_path: Path) -> None:
+    tight = tmp_path / "contracts.txt"
+    tight.write_text(
+        CONTRACTS_FILE.read_text().replace("within 6 credits", "within 4 credits"), encoding="utf-8"
+    )
+    service, client = _market(tmp_path, tight)
     result = asyncio.run(service.search("full clause review"))
     assert result["decision"]["selected"] is None
     assert {o["status_label"] for o in result["decision"]["offers"]} == {"Over budget"}
     refused = asyncio.run(service.purchase("full clause review", "W1"))
     assert refused["decision"]["selected"] is None
     client.execute_order.assert_not_called()
+
+
+def test_live_card_cannot_override_the_recalled_contract_bulletin(market) -> None:
+    service, client = market
+    client.discover.return_value = [dict(_contract_tier("W1"), credits=2)]
+    with pytest.raises(EvidenceError) as err:
+        asyncio.run(service.search("contract review"))
+    assert err.value.code == "conflicting_evidence"
 
 
 def test_caption_search_is_unchanged_when_contract_sellers_are_live(market) -> None:
