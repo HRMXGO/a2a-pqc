@@ -3,22 +3,21 @@
 Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. Implementer: AGYBLD (Caption Desk,
 `plans/codex/a2a_market_build_state_20261215_121457.md`, handoff `plans/codex/a2a_market_handoff_20261215_121457.md:195-205`).
 
-Status 21:35 PST, 2026-12-15: **demo over; sandbox left serving `demo2`.** The sandbox serves main
-`cab8100c4fbb2adb9ce959e7c726bc1d8021a59d` (UIX neutral search, product-specific offers, save/restart
-progress; UI only since `6b2a29e`) on `MARKET_RUN=demo2`, a fresh run created at 16:51 when the user asked to
-start the demo over. Nothing was deleted: `demo` (corrected during the live demo) and `stage` (the corrected
-rehearsal store) are kept. See "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4,
-trail_8_9_10 I2) are in Trails 23-25.
+Status 22:06 PST, 2026-12-15: **contract memory live on `demo3`.** The sandbox serves main
+`dc0d4643cae490fd24d0aaa7591a091ab0aa6e21` (CRX contract memory in Cognee, `3e5e4ec`, merged with UIX's UI)
+on the fresh run `MARKET_RUN=demo3`: offers, brief and rules for captions and for contract review are both in
+Cognee, uncorrected. Nothing was deleted: `demo` (corrected in the live demo), `demo2` and `stage` are kept.
+See "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4, trail_8_9_10 I2) are in Trails 23-25.
 
 ## Live deployment
 
 | Item | Value |
 |---|---|
 | Public URL | Not recorded in the repo. Print it with `deploy/luxor_deploy.sh url`. The coordinator has it. `GET /health` is open; everything else needs the demo Basic Auth. |
-| Release | `cab8100c4fbb2adb9ce959e7c726bc1d8021a59d` on `MARKET_RUN=demo2` (previous release `d10aa3f`, for rollback). `4fb0139` served `stage` at P8. |
+| Release | `dc0d4643cae490fd24d0aaa7591a091ab0aa6e21` on `MARKET_RUN=demo3` (previous release `cab8100`, for rollback; it predates contract memory, so roll back together with `switch-run demo2`). `4fb0139` served `stage` at P8. |
 | Sandbox | name `a2a-pqc` (id: `luxor sandbox get a2a-pqc`; not recorded here), 2 vCPU / 4096 MB / 10 GiB, created 12:30 PST |
 | Lifetime | `timeout_at` 2026-12-16 20:30 UTC (24h, not sticky). After that it pauses, keeping disk and memory. |
-| Credits | $100.00 in event credits and $0 paid at 12:30. At 21:35: $98.50 available, $1.50 spent, $0 paid. No payment, top-up or upgrade. |
+| Credits | $100.00 in event credits and $0 paid at 12:30. At 22:06: $98.41 available, $1.58 spent, $0 paid. (Cognee's LLM calls bill the provider key, not Luxor.) No payment, top-up or upgrade. |
 | Guest | Ubuntu 24.04.5 x86_64, user `tenki`, HOME `/home/tenki`, system Python 3.12.3, `uv` preinstalled. The venv uses uv Python 3.13.14. |
 | Verified | cognee 1.6.13 installs and imports; `cognee[anthropic]==1.6.13` comes from requirements. MiniLM is warm: 384 dims, 87 MB in `~/state/models`. Disk is 4.4 of 9.8 GB used. |
 
@@ -52,10 +51,10 @@ deploy/luxor_deploy.sh logs            # tail ~/.deploy/logs/app.log (LINES_N=20
 deploy/luxor_deploy.sh restart         # restart with the SAVED app.conf; no sync, no .env refresh
 deploy/luxor_deploy.sh stop            # stop the app (before CLI init/load: single Cognee owner)
 deploy/luxor_deploy.sh run CMD...      # one-off command in ~/app with the app's exact env
-deploy/luxor_deploy.sh bootstrap-run R # check-config + init + load + load-build for a NEW run R; never feedback
+deploy/luxor_deploy.sh bootstrap-run R # check-config + init + load (+ load-contracts) + load-build for a NEW run R; never feedback
 deploy/luxor_deploy.sh switch-run R    # serve run R (MARKET_RUN in app.conf), restart, /health must say run=R
 deploy/luxor_deploy.sh reset-run R     # move a broken run's state aside (nothing deleted)
-deploy/luxor_deploy.sh run-state R     # initialized / load_attempted / loaded / built / corrected / checkpoint
+deploy/luxor_deploy.sh run-state R     # initialized / loaded / built / contracts / corrected (F1 or F2) / checkpoint
 deploy/luxor_deploy.sh rollback        # previous release back + restart with the same app.conf; ~/state untouched
 deploy/luxor_deploy.sh warm            # re-download/load MiniLM into ~/state/models (0.1 s when cached)
 deploy/luxor_deploy.sh verify          # Python, egress (pypi/anthropic/huggingface/github), cognee import, warmup
@@ -125,7 +124,8 @@ prompt.
 
 | Run | State | Use |
 |---|---|---|
-| `demo2` | Loaded and built at 16:51 on release `cab8100`, uncorrected at 21:35 (`rules=1`). Protected. | **Served now.** Created to restart the demo from the beginning. |
+| `demo3` | Loaded at 22:04 on release `dc0d464`: captions (`rules=1`) **and contract memory** (`contracts=1 contract_rules=1`), built, uncorrected. Protected. | **Served now.** |
+| `demo2` | Loaded and built at 16:51 on release `cab8100`, uncorrected (`rules=1`), no contract memory. Protected. | Served from 16:52 to 22:04 (the demo restart). Kept. |
 | `demo` | Loaded and built on `6b2a29e`; **corrected during the live demo** (`rules=2` at 21:35). Protected. | Served the demo until 16:50. Kept as evidence; never serve it for a fresh demo. |
 | `stage` | Loaded at P8 on `4fb0139`, then **corrected** (F1 written by the P8 verifier), so it picks Pine. | Rehearsal of writing steps only (`--allow-writes`). Never serve it for the demo. |
 | `rehearsal` | Initialized, never loaded. | Spare name for a bootstrap. |
@@ -134,7 +134,7 @@ prompt.
 F1 is permanent per run: re-applying it is a no-op and a different correction is `conflicting_correction`,
 so a corrected run can never show the learning moment again. A new run name is the only reset.
 
-**What "protected" covers.** `PROTECTED_RUNS` (now `demo demo2`, saved in `app.conf`) makes the deploy tooling
+**What "protected" covers.** `PROTECTED_RUNS` (now `demo demo2 demo3`, saved in `app.conf`) makes the deploy tooling
 and the verifier refuse `feedback`, `cut` and `restore` on those runs. It does not and must not block the app:
 the page's own "save correction" writes F1 into the served run by design. That is the live learning moment,
 and it is how `demo` became corrected. To show the demo again from the start, reset as below.
@@ -143,10 +143,10 @@ and it is how `demo` became corrected. To show the demo again from the start, re
 
 ```bash
 deploy/luxor_deploy.sh stop
-deploy/luxor_deploy.sh bootstrap-run demo3           # fresh name: check-config, init, load, load-build; never feedback
-PROTECTED_RUNS='demo demo2 demo3' deploy/luxor_deploy.sh switch-run demo3
-python3 -I deploy/luxor_verify_app.py --expect-run=demo3 --protected-runs=demo,demo2,demo3 \
-  "$(deploy/luxor_deploy.sh url)" health search:captions:Mint
+deploy/luxor_deploy.sh bootstrap-run demo4           # fresh name: check-config, init, load, load-contracts, load-build; never feedback
+PROTECTED_RUNS='demo demo2 demo3 demo4' deploy/luxor_deploy.sh switch-run demo4
+python3 -I deploy/luxor_verify_app.py --expect-run=demo4 --protected-runs=demo,demo2,demo3,demo4 \
+  "$(deploy/luxor_deploy.sh url)" health state search:captions:Mint "search:contract review:Cedar,Willow"
 ```
 
 `bootstrap-run` works from the release already deployed (no redeploy). With the app left running instead of
@@ -252,6 +252,33 @@ during the demo.
 Downtime: 16:50:49 to 16:52:01, about 72 s. Protected runs since then: `demo demo2`. At 21:35 the sandbox
 still serves `cab8100` on `demo2` (`rules=1 corrected=0`), as the coordinator asked.
 
+**22:04 contract memory on a fresh run `demo3`** (approved by the user: "go for 2."; the coordinator
+approved the few cents of paid Cognee calls). CRX merged `cd/contract-memory` through a Trail; the deploy waited
+until `3e5e4ec` was an ancestor of main, which is `dc0d464` (merge with UIX's UI). This release changes
+`market/memory.py`, the buyer and `data/contracts.txt`, so it is not code-only: a new run was required. The
+deploy tooling learned `load-contracts` first (Trail with this record): `bootstrap-run` runs it between `load`
+and `load-build` when the release ships `data/contracts.txt`, and `run-state` counts the contract correction
+F2 as corrected. Gate: offline suite on `dc0d464` plus that tooling, 315 passed.
+
+| PST | Step | Result |
+|---|---|---|
+| 22:04:00 | `NO_START` deploy of `dc0d464` | 49 files, deps unchanged, MiniLM warm; app stopped at 22:04:09 (downtime starts) |
+| 22:04:09 | `bootstrap-run demo3` | Before: `demo3` absent, `contracts_available=1`. `check-config` OK; `init` roles broker, mint, pine, oak, cedar, willow; `load` 16 s; `load-contracts` (offers C1, C2, W1 and brief B2); `load-build` 15 s, checkpoint `01M9XVCCJDESHFF8V6NTQWWMRK`. After: `loaded=1 built=1 rules=1 contracts=1 contract_rules=1 corrected=0`. Never feedback. |
+| 22:05:43 | `PROTECTED_RUNS='demo demo2 demo3' switch-run demo3` | Guards passed. Public `/health` `run=demo3`, `memory_connected true` at 22:05:50 (downtime ends) |
+| 22:06 | Read-only verifier on the public URL | Every step passed (below) |
+
+Downtime: 22:04:09 to 22:05:50, about 1 min 41 s.
+
+| Check | Result |
+|---|---|
+| `health` | `run=demo3`, `memory_connected true` |
+| `state` (`GET /api/state`, authenticated) | `status ok`, `run=demo3`, `cutoff false`, `memory_connected true`. It has no contract field in this release; the contract memory is shown by the next two rows. |
+| `page` | 200, title `A2A SS Marketplace*`, CSP, assets 200 |
+| Search "captions" | Mint M1 100 (selected), Pine P2 98, Pine P1 96, Oak O1 94; recalled from Cognee `caption_offers_v1`, `harbor_rules_v1` |
+| Search "contract review" | Cedar C1 scan 3 cr 100 (selected), Willow W1 full 5 cr 96, Cedar C2 full 6 cr 94; recalled from Cognee `contract_offers_v1`, `contract_rules_v1`, `contract_expected_rule_count 1` |
+| `run-state demo3` | `contracts=1 contract_rules=1 corrected=0` |
+| Other runs | `demo` (`rules=2 corrected=1`) and `demo2` (`rules=1 corrected=0`) unchanged since 21:35 |
+
 A code-only redeploy onto a loaded run: `DEPLOY_REF=<sha> deploy/luxor_deploy.sh` (no `START_CMD` or
 `APP_EXTRA_ENV` needed; the saved config keeps the run), then the read-only recheck and `run-state`. If the
 change touches `data/`, `market/memory.py`, the seller registry or dependencies, a fresh run is needed instead.
@@ -313,8 +340,8 @@ Dec 17, after the sandbox's 24 h timeout. If they ever need rotating:
 
 **Leftovers, kept on purpose and safe to delete after the demo:**
 - `~/state/*/stage.aborted-fa6f4c8-221612`, the load aborted on hold
-- the `stage` run (corrected at P8), the `demo` run (corrected in the live demo) and the `rehearsal` run
-  (never loaded)
+- the `stage` run (corrected at P8), the `demo` run (corrected in the live demo), the `demo2` run (no contract
+  memory) and the `rehearsal` run (never loaded)
 - `~/.deploy/auditvenv`, the SCA tooling, kept out of the app venv
 
 ### App compatibility with the supervisor env (checked against `market/memory.py` and `market/web.py`)
