@@ -68,14 +68,14 @@ terminal keeps `market serve` on the same run (trail_13 I1: it used to swap in t
 no `START_CMD`/`APP_MODULE` is refused unless `SMOKE=1`, and the public health check must match the saved
 `EXPECT_APP` and `MARKET_RUN`.
 
-**Write guards (trail_13 B1).** `run ... feedback` (the permanent F1 correction) needs `ALLOW_WRITES=1` and is
+**Write guards (trail_13 B1).** `run ... feedback` (stores the next F1 or F2 rule version; versions are never removed) needs `ALLOW_WRITES=1` and is
 always refused on a protected run (`PROTECTED_RUNS`, default `demo`), whether the run comes from `MARKET_RUN`
 or `--run`. The verifier reads the served run from `/health` before any step; its write steps (`feedback`,
 `cut`, `restore`) need `--allow-writes` and are always refused when the served run is protected. On the demo
 run only `anon page health ask buy build` are possible.
 
 `run-state` reads the app's own markers (`loading.json` is written when a load starts and never cleared,
-`ready.json` when it finishes, `build_checkpoint_id` after load-build, `expected_rule_count: 2` after F1).
+`ready.json` when it finishes, `build_checkpoint_id` after load-build, `expected_rule_count` +1 per saved F1 version).
 `bootstrap-run` refuses a name that already had a load attempt; `switch-run` refuses a run that is not
 loaded and built, and a protected run that is already corrected.
 
@@ -131,8 +131,10 @@ prompt.
 | `rehearsal` | Initialized, never loaded. | Spare name for a bootstrap. |
 | `*.aborted-*`, `*.reset-*` | Moved-aside state. | Evidence only; delete after the demo. |
 
-F1 is permanent per run: re-applying it is a no-op and a different correction is `conflicting_correction`,
-so a corrected run can never show the learning moment again. A new run name is the only reset.
+Corrections are versioned per run (README "Rule history"): a different rule is stored as the next version
+(`F1 v2`, ...) and becomes Harbor's rule, the same rule is a no-op, and no version is ever removed (at most 20
+per product per run). A corrected run can be taught back to the brief's rule as a new version, but its
+history keeps every step, so a new run name is still the only clean reset.
 
 **What "protected" covers.** `PROTECTED_RUNS` (now `demo demo2 demo3`, saved in `app.conf`) makes the deploy tooling
 and the verifier refuse `feedback`, `cut` and `restore` on those runs. It does not and must not block the app:

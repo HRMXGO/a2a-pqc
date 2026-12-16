@@ -58,11 +58,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("ask", help="Recall memory and explain which seller qualifies.")
 
+    fb_help = (
+        "Teach Harbor a rule. It is stored in Cognee as the next version of the correction: "
+        "'speakers' or 'basic' for captions (F1), 'full' or 'scan' for contract review (F2)."
+    )
     p_fb = sub.add_parser(
         "feedback",
-        help="Record a producer correction in Cognee: 'speakers' for captions (F1), 'full' for contract review (F2).",
+        help=fb_help,
+        description=fb_help + " Harbor follows the latest version and keeps the earlier ones as history; "
+        "saving the rule it already follows changes nothing. The cap may not exceed the brief's.",
     )
-    p_fb.add_argument("mode", choices=("speakers", "full"))
+    p_fb.add_argument("mode", choices=("speakers", "basic", "full", "scan"))
     p_fb.add_argument("--cap", type=int, required=True)
 
     p_lc = sub.add_parser(
@@ -199,7 +205,7 @@ async def _dispatch_async(
         res = await service.ask()
         return (0 if res["status"] == "selected" else 2), res
     if args.command == "feedback":
-        product = "contract_review" if args.mode == "full" else "captions"
+        product = "contract_review" if args.mode in ("full", "scan") else "captions"
         res = await service.feedback(args.mode, args.cap, product)
         return (0 if res["status"] == "selected" else 2), res
     if args.command == "load-contracts":

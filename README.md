@@ -16,7 +16,7 @@ Without persistent memory, a buyer repeatedly picks the cheapest offer and the p
 1. **Load-bearing Cognee memory (`market/memory.py`, `market/buyer.py`)**:
    - Two tiny synthetic sources in separate domain datasets:
      - `data/offers.txt` → `caption_offers_v1` (`M1`, `P1`)
-     - `data/brief.txt` → `harbor_rules_v1` (`B1`, plus producer correction `F1`)
+     - `data/brief.txt` → `harbor_rules_v1` (`B1`, plus the versioned producer correction `F1 v1`, `v2`, ...)
    - One isolated build-decision dataset (`caption_build_v1`) loaded strictly from the fixed reviewed single-line excerpt `data/build_decision.txt`, never queried during seller selection.
    - Deterministic buyer evaluation joins per-dataset `SearchType.CHUNKS` records (never parsing generated prompts), requires real `graph_edge` evidence per domain on load/feedback, enforces an empty private `COGNEE_ENV_FILE` and effective-config verification, and fails closed on missing facts, conflicting IDs, provider drift, or disconnected memory (persisted cutoff file under `<run_dir>` checked before and after recall).
 2. **Two independent encryption layers (`market/wire.py`, `market/peers.py`)**:
@@ -40,9 +40,26 @@ Harbor sends `market/samples/sample_mutual_nda.txt` inside the sealed order. Thi
 **Contract memory lives in Cognee, with the same proof as captions.** `data/contracts.txt` holds the seller bulletin (`C1 Cedar offers quick contract review for 3 credits.`, `C2 Cedar offers full contract review for 6 credits.`, `W1 Willow offers full contract review for 5 credits.`) and Harbor's brief (`B2 Harbor needs a quick contract review within 6 credits.`). `python -m market load-contracts` adds them to a loaded run, once, in two more datasets: `contract_offers_v1` and `contract_rules_v1`, each with its own UUID. Before the run is marked ready, the records are read back as CHUNKS, the decision is computed, and each dataset must return a real graph edge. Every contract search and purchase recalls them live. Strict record formats sit beside the unchanged caption formats.
 
 - **Before the correction**, B2 allows a quick review, so Cedar's quick scan (3 credits) wins.
-- **The correction** (`F2 Harbor requires a full contract review within 6 credits for B2.`) goes into Cognee from the page (`/api/feedback` with `{"product": "contract_review", "mode": "full", "cap": 6}`) or from `python -m market feedback full --cap 6`. Why a producer would ask for it: the quick scan skips the confidentiality checks that matter most in an NDA, such as the missing exclusions and the never-ending secrecy duty. Willow's full review (5 credits) then wins, also after **Restart buyer**. Each run accepts one correction per product.
+- **The correction** (`F2 v1 Harbor requires a full contract review within 6 credits for B2, saved 2026-12-15T17:02:00Z.`) goes into Cognee from the page (**Change my preferences**, or `/api/feedback` with `{"product": "contract_review", "mode": "full", "cap": 6}`) or from `python -m market feedback full --cap 6`. Why a producer would ask for it: the quick scan skips the confidentiality checks that matter most in an NDA, such as the missing exclusions and the never-ending secrecy duty. Willow's full review (5 credits) then wins, also after **Restart buyer**. A later rule (for example `feedback scan --cap 5`) is stored as `F2 v2` and replaces it; see **Rule history** below.
 - **Cut Cognee** refuses contract searches, purchases and corrections with no seller traffic. A run without contract memory lists the contract sellers but does not score them or let Harbor buy from them.
 
+
+### Rule history: the latest rule replaces the old one
+
+The user's rule: the latest rule replaces the old one, and the history is kept. Each product has one correction record, `F1` for captions and `F2` for contract review, and every rule you save becomes its next version in Cognee:
+
+```
+F1 v1 Harbor requires speakers WebVTT within 5 credits for B1, saved 2026-12-15T17:02:00Z.
+F1 v2 Harbor requires basic WebVTT within 4 credits for B1, replacing v1, saved 2026-12-15T17:05:30Z.
+F2 v1 Harbor requires a full contract review within 6 credits for B2, saved 2026-12-15T17:02:00Z.
+```
+
+- **The latest version is the rule Harbor follows.** The brief (`B1`, `B2`) stays the base, and its cap is the ceiling for every version. A version may choose either level: `speakers` or `basic` for captions, `full` or `scan` (written `quick`) for contract review.
+- **The history stays in Cognee and is checked on every recall.** `ready.json` counts the brief plus every version (`expected_rule_count`, `contract_expected_rule_count`, 1 to 21). Recall must return exactly `v1` to `vN`, each naming the version it replaces, saved in time order and within the brief's cap; a missing, extra, conflicting or out-of-order version fails closed. A restarted buyer recalls the same history.
+- **Saving the rule Harbor already follows is a no-op**: nothing is written (`mutated: false`). Going back to an earlier rule writes a new version; history is never rewritten.
+- **The page shows the history** in **What Harbor remembers**, for example `Your correction v2 (replaced v1 from 17:02). History in Cognee: B2 · v1 17:02 · v2 17:05.` Times are shown in the browser's local time. **Change my preferences** stays available after a correction and saves only a changed rule.
+- **Limits**: 20 versions per product per run (`too_many_corrections`, HTTP 409, nothing written). Records written before versioning (`F1 Harbor requires speakers WebVTT within 5 credits for B1.`, no version or time) still read as `v1`, so an existing run continues with `v2`.
+- **One-off requests are not rules.** "Just this time" requests are never stored in Cognee; that lives in the chat flow.
 
 Captions are unchanged. A search with no matching service (for example "boba tea nearby") still lists no sellers. The new sellers need their own keys and TLS leaves, so a run made before this change must be replaced with a fresh `init`, `load` and `load-build`. To give an existing run contract memory, stop `serve`, run `python -m market load-contracts`, and start `serve` again.
 
@@ -173,7 +190,7 @@ Type a request into **Chat with Harbor**, for example `I need captions with spea
 CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = refused `no_eligible_seller` or argparse usage):
 - `python -m market ask` — live Cognee recall, returned source IDs & ranking
 - `python -m market buy --launch-peers` — live Cognee recall + encrypted A2A order + validated WebVTT
-- `python -m market feedback speakers --cap 5` — append `F1` correction to `harbor_rules_v1`
+- `python -m market feedback speakers --cap 5` — store the next version of the caption rule (`F1 vN`) in `harbor_rules_v1`; `basic` also works, and `full` or `scan` store the contract review rule (`F2 vN`) in `contract_rules_v1`
 - `python -m market ask-build` — recall the reviewed build decision checkpoint from `caption_build_v1`
 
 ## Verified Test, Security & Performance Evidence

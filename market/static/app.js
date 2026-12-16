@@ -8,8 +8,11 @@
   const captionStyle = byId("feedback-form").elements.namedItem("captionStyle");
   const reviewDepth = byId("feedback-form").elements.namedItem("reviewDepth");
   const DEPTH_HINTS = {
-    scan: "Harbor already accepts a quick risk scan. Choose a full clause review to change its rule.",
+    scan: "A quick risk scan runs the four key risk checks and costs less.",
     full: "Uncapped liability is a deal-breaker, so Harbor needs the full clause review: every check plus a sign-or-negotiate verdict.",
+  };
+  const NEEDS = {
+    speakers: "speaker names", basic: "basic captions", full: "a full clause review", scan: "a quick risk scan",
   };
   const build = byId("btn-build");
   const catalog = byId("catalog");
@@ -26,6 +29,8 @@
   let canChange = false;
   let currentCaptionStyle = "basic";
   let currentReviewDepth = "scan";
+  let currentCap = 5;
+  let lowestPrice = {};
   let namedPrice = null;
   // The budget the chat read for the offers on screen. Buy sends it back so the
   // server re-ranks with the same limit; it can only tighten the remembered cap.
@@ -144,6 +149,7 @@
     namedPrice = null;
     voiceOffer = false;
     voiceChallenge = null;
+    lowestPrice = {};
   }
 
   function choose(tier) {
@@ -266,30 +272,46 @@
     showProof(data);
     const contract = product === "contract_review";
     const brief = decision.rules.find((record) => record.kind === "brief");
-    const correction = decision.rules.find((record) => record.kind === "feedback");
+    const history = decision.rules.filter((record) => record.kind === "feedback");
     const rule = decision.effective_rule;
-    canChange = !correction;
+    // Every saved rule is a new version in Cognee; Harbor follows the latest one.
+    canChange = true;
     if (contract) currentReviewDepth = rule.mode;
     else currentCaptionStyle = rule.mode;
-    budget.max = budget.value = String(brief.cap);
+    currentCap = rule.cap;
+    budget.max = String(brief.cap);
+    budget.value = String(rule.cap);
+    // A full review covers a quick scan and speaker names cover basic captions, as Harbor scores them.
     const upgrade = contract ? "full" : "speakers";
-    const prices = decision.offers.filter((tier) => tier.mode === upgrade).map((tier) => tier.credits);
-    namedPrice = prices.length ? Math.min(...prices) : null;
-    let source = contract
-      ? "From your contract brief (B2) in Cognee. You can change the review depth and budget once."
-      : "From your workshop brief (B1) in Cognee. You can change the style and budget once.";
-    if (correction && contract) {
-      source = rule.cap === brief.cap
-        ? "Your correction (F2) requires a full clause review and kept the budget from your contract brief (B2)."
-        : `Your correction (F2) requires a full clause review and lowered the ${brief.cap}-credit limit in your contract brief (B2).`;
-    } else if (correction) {
-      source = rule.cap === brief.cap
-        ? "Your correction (F1) added speaker names and kept the budget from the original brief (B1)."
-        : `Your correction (F1) added names and lowered the ${brief.cap}-credit limit in your brief (B1).`;
-    }
-    rules(rule, source);
+    const prices = (mode) => decision.offers
+      .filter((tier) => mode !== upgrade || tier.mode === upgrade).map((tier) => tier.credits);
+    lowestPrice = Object.fromEntries((contract ? ["scan", "full"] : ["basic", "speakers"])
+      .map((mode) => [mode, prices(mode).length ? Math.min(...prices(mode)) : null]));
+    rules(rule, ruleSource(brief, history, contract));
     byId("btn-change").hidden = !canChange;
     byId("testing").hidden = false;
+  }
+
+  function clock(savedAt) {
+    if (!savedAt) return "";
+    const time = new Date(savedAt);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(time.getHours())}:${pad(time.getMinutes())}`;
+  }
+
+  // "Your correction v2 (replaced v1 from 17:02). History in Cognee: B1 · v1 17:02 · v2 17:05."
+  function ruleSource(brief, history, contract) {
+    const briefName = contract ? "contract brief" : "workshop brief";
+    if (!history.length) {
+      return `From your ${briefName} (${brief.record_id}) in Cognee. Change it any time: Harbor follows your latest rule and keeps the history.`;
+    }
+    const latest = history[history.length - 1];
+    const previous = history[history.length - 2];
+    const replaced = previous
+      ? `replaced v${previous.version}${previous.saved_at ? ` from ${clock(previous.saved_at)}` : ""}`
+      : `replaced your ${briefName} ${brief.record_id}`;
+    const versions = history.map((record) => `v${record.version}${record.saved_at ? ` ${clock(record.saved_at)}` : ""}`);
+    return `Your correction v${latest.version} (${replaced}). History in Cognee: ${[brief.record_id, ...versions].join(" · ")}.`;
   }
 
   function showOrder(order, example = false) {
@@ -883,45 +905,52 @@
       const contract = product === "contract_review";
       captionStyle.value = currentCaptionStyle;
       reviewDepth.value = currentReviewDepth;
-      budget.value = budget.max;
+      budget.value = String(currentCap);
       updatePreferences();
       byId(contract ? "review-depth" : "caption-style").querySelector(":checked").focus();
     }
   }
 
-  // The one correction each product allows: speaker names for captions, a full review for contracts.
-  function upgradeChosen() {
-    return product === "contract_review" ? reviewDepth.value === "full" : captionStyle.value === "speakers";
+  function chosenMode() {
+    return product === "contract_review" ? reviewDepth.value : captionStyle.value;
+  }
+
+  // Saving the rule Harbor already follows would store nothing, so only a change can be saved.
+  function ruleChanged() {
+    const mode = product === "contract_review" ? currentReviewDepth : currentCaptionStyle;
+    return chosenMode() !== mode || budget.valueAsNumber !== currentCap;
   }
 
   function canSavePreferences() {
-    return !busy && connected && canChange && !byId("feedback-form").hidden && upgradeChosen();
+    return !busy && connected && canChange && !byId("feedback-form").hidden && budget.checkValidity() && ruleChanged();
   }
 
   function updatePreferences() {
     const contract = product === "contract_review";
     byId("btn-feedback").disabled = !canSavePreferences();
-    byId("style-hint").hidden = contract || captionStyle.value === "speakers";
     if (contract) showText("depth-hint", DEPTH_HINTS[reviewDepth.value]);
-    byId("cap-hint").hidden = !upgradeChosen();
-    if (byId("cap-hint").hidden) return;
-    const tooLow = namedPrice !== null && budget.valueAsNumber < namedPrice;
+    const lowest = lowestPrice[chosenMode()] ?? null;
+    const tooLow = ruleChanged() && lowest !== null && budget.valueAsNumber < lowest;
     byId("cap-hint").classList.toggle("warning", tooLow);
-    showText("cap-hint", tooLow
-      ? `The lowest ${contract ? "full clause review" : "offer with names"} is ${credits(namedPrice)}. You can change the brief only once.`
-      : "This one-time change replaces your brief. Harbor will remember it after a restart.");
+    let hint = "Saving replaces Harbor’s current rule. Cognee keeps the earlier versions, and Harbor remembers the new one after a restart.";
+    if (!ruleChanged()) hint = "This is the rule Harbor follows now. Change it to save a new version.";
+    else if (tooLow) hint = `The lowest offer for ${NEEDS[chosenMode()]} is ${credits(lowest)}.`;
+    showText("cap-hint", hint);
   }
 
   async function feedback() {
     const contract = product === "contract_review";
     const data = await apiPost("/api/feedback", contract
-      ? { product: "contract_review", mode: "full", cap: budget.valueAsNumber }
-      : { mode: "speakers", cap: budget.valueAsNumber });
+      ? { product: "contract_review", mode: reviewDepth.value, cap: budget.valueAsNumber }
+      : { mode: captionStyle.value, cap: budget.valueAsNumber });
     clearDecision();
     recall(data);
-    const cap = credits(data.decision.effective_rule.cap);
+    const rule = data.decision.effective_rule;
+    const need = `${NEEDS[rule.mode]} within ${credits(rule.cap)}`;
     outcome(data.mutated ? "Harbor saved your preferences in Cognee" : "Harbor already remembers these preferences",
-      `${contract ? "A full clause review is" : "Speaker names are"} required within ${cap}. Restart Harbor to test its memory, or search again.`);
+      data.mutated
+        ? `Version ${data.version} of your rule: Harbor now looks for ${need}. Earlier versions stay in Cognee. Restart Harbor to test its memory, or search again.`
+        : `Harbor already looks for ${need}. Nothing new was saved.`);
   }
 
   async function restart() {
@@ -937,12 +966,12 @@
     if (contract && !recalled.decision) throw new Error("Recall failed", { cause: recalled });
     recall(recalled);
     const rule = recalled.decision.effective_rule;
-    const source = canChange ? (contract ? "your contract brief" : "the workshop brief") : "your correction";
-    const need = {
-      speakers: "speaker names", basic: "basic captions", full: "a full clause review", scan: "a quick risk scan",
-    }[rule.mode];
+    const latest = recalled.decision.rules.filter((record) => record.kind === "feedback").pop();
+    const source = latest
+      ? `your correction v${latest.version}`
+      : (contract ? "your contract brief" : "the workshop brief");
     outcome("Harbor remembered your preferences",
-      `After restarting, Harbor found ${source} in Cognee. It will look for ${need} within ${credits(rule.cap)}. Search again to see the matches.`);
+      `After restarting, Harbor found ${source} in Cognee. It will look for ${NEEDS[rule.mode]} within ${credits(rule.cap)}. Search again to see the matches.`);
     // The new process recalls this tab's conversation from Cognee session memory too.
     await resumeConversation("restart");
   }
@@ -995,8 +1024,8 @@
       return;
     }
     clearDecision();
-    if (code === "conflicting_correction") {
-      outcome("Harbor already has a correction", "You can change the brief once per demo. Search again to check your saved preferences.");
+    if (code === "too_many_corrections") {
+      outcome("Harbor’s rule history is full", "This demo run keeps up to 20 versions of each rule. Start a new run to keep teaching Harbor.");
       return;
     }
     if (code === "not_loaded") {

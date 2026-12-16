@@ -64,6 +64,7 @@ STATIC_ALLOWLIST: dict[str, tuple[str, str]] = {
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/static/voice.js": ("voice.js", "application/javascript; charset=utf-8"),
+    "/static/lighthouse.js": ("lighthouse.js", "application/javascript; charset=utf-8"),
 }
 
 CSP_HEADER = (
@@ -292,6 +293,13 @@ def _narrow_kwargs(body: dict[str, Any]) -> dict[str, Any]:
 
 NOTE_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 NOTE_ACTIONS = ("helpful", "harmful", "permanent")
+# How the thread names each correction mode (F1 captions, F2 contract review).
+RULE_WORDS = {
+    "speakers": "speaker names",
+    "basic": "basic captions",
+    "full": "a full clause review",
+    "scan": "a quick risk scan",
+}
 
 
 def _confirm(layer: str, ok: bool, text: str) -> dict[str, Any]:
@@ -307,17 +315,23 @@ def _permanent_confirmations(outcome: Mapping[str, Any]) -> list[dict[str, Any]]
         contract = rule.get("product") == "contract_review"
         kind = "contract rule" if contract else "caption rule"
         if rule["ok"]:
-            cap = rule["cap"]
-            need = "a full clause review" if contract else "speaker names"
-            limit = f"{need} required within {credits(cap)}"
+            limit = f"{RULE_WORDS[rule['mode']]} required within {credits(rule['cap'])}"
             if rule.get("requested") is not None and rule["requested"] > rule["brief_cap"]:
                 brief = "contract brief" if contract else "brief"
                 limit += f" (your {brief} allows at most {credits(rule['brief_cap'])})"
             if rule.get("mutated"):
+                version = f" (v{rule['version']})" if rule.get("version") else ""
                 out.append(_confirm(
                     "long_term", True,
-                    f"Made permanent: {limit}, saved to Harbor’s long-term memory as a {kind}.",
+                    f"Made permanent: {limit}, saved to Harbor’s long-term memory as a {kind}{version}.",
                 ))
+                old = rule.get("replaced")
+                if old:
+                    out.append(_confirm(
+                        "long_term", True,
+                        f"Replaced your earlier rule: {RULE_WORDS[old['mode']]} within {credits(old['cap'])} "
+                        f"(v{old['version']}). Harbor follows the latest version; the history stays in Cognee.",
+                    ))
             else:
                 out.append(_confirm(
                     "long_term", True, f"Already permanent: {limit}, in Harbor’s long-term memory."
@@ -921,13 +935,14 @@ def create_web_app(
             product = body.get("product", "captions")
             mode = body["mode"]
             cap = body["cap"]
-            required = {"captions": "speakers", "contract_review": "full"}
-            if product not in required:
+            # Each saved rule becomes the next correction version; the latest one is Harbor's rule.
+            modes = {"captions": ("basic", "speakers"), "contract_review": ("scan", "full")}
+            if product not in modes:
                 raise WireError("invalid_feedback", "Correction product must be 'captions' or 'contract_review'.")
-            if mode != required[product] or isinstance(cap, bool) or not isinstance(cap, int) or not (1 <= cap <= 99):
+            if mode not in modes[product] or isinstance(cap, bool) or not isinstance(cap, int) or not (1 <= cap <= 99):
                 raise WireError(
                     "invalid_feedback",
-                    f"Correction requires mode='{required[product]}' and integer cap 1..99.",
+                    f"Correction requires mode {' or '.join(modes[product])} and integer cap 1..99.",
                 )
             if product == "captions":
                 data = await backend.call("feedback", mode=mode, cap=cap)

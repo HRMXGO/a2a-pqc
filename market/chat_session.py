@@ -437,13 +437,15 @@ PROMOTION_PREFIX = "harbor-chat-permanent v1 "
 # The style each correction grammar can store (F1 for captions, F2 for contract review).
 CORRECTION_MODES: dict[tuple[str, str], str] = {
     ("captions", "speakers"): "speakers",
+    ("captions", "basic"): "basic",
     ("contract_review", "full_review"): "full",
+    ("contract_review", "quick_scan"): "scan",
 }
 
 
 @dataclass(frozen=True)
 class Correction:
-    """The correction a note maps onto: F1 (captions, speakers) or F2 (contract review, full)."""
+    """The correction a note maps onto: F1 (captions: basic or speakers) or F2 (contracts: scan or full)."""
 
     product: str
     mode: str
@@ -453,9 +455,10 @@ class Correction:
 def rule_correction(content: str) -> Correction | None:
     """The correction one of Harbor's own notes stands for, if any.
 
-    Only these notes map onto the correction grammars the deterministic ranking reads
-    (F1: speaker names within N credits; F2: a full contract review within N credits).
-    Every other note becomes long-term memory through Cognee distillation alone.
+    A note that names a caption style or a review depth maps onto the correction grammars
+    the deterministic ranking reads (F1: basic or speakers within N credits; F2: a quick scan
+    or a full review within N credits). Every other note (a budget alone, sellers to avoid)
+    becomes long-term memory through Cognee distillation alone.
     """
     parsed = parse_note(content)
     if parsed is None:
@@ -467,7 +470,7 @@ def rule_correction(content: str) -> Correction | None:
 def speaker_rule_cap(content: str) -> tuple[bool, int | None]:
     """Whether a note is one of Harbor's own speaker-names notes, and the cap it names."""
     found = rule_correction(content)
-    if found is None or found.product != "captions":
+    if found is None or found.mode != "speakers":
         return False, None
     return True, found.cap
 

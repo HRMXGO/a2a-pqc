@@ -125,8 +125,12 @@ def test_only_harbors_own_rule_notes_map_onto_a_correction() -> None:
     assert rule_correction("You prefer full clause reviews for contracts, within 5 credits.") == (
         Correction("contract_review", "full", 5)
     )
+    assert rule_correction("Contract reviews should be a quick risk scan, within 3 credits.") == (
+        Correction("contract_review", "scan", 3)
+    )
+    assert rule_correction("Workshop captions should be basic, without speaker names.") == Correction("captions", "basic", None)
     for other in [
-        "Contract reviews should be a quick risk scan, within 3 credits.",  # F2 only knows "full"
+        "Workshop captions must stay within 3 credits.",  # a budget alone is not a correction
         "Never hire Oak for contract reviews.",
         "Contract reviews must be a full clause review and also something else.",
         "Workshop captions must stay within 3 credits.",

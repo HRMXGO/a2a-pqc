@@ -17,11 +17,11 @@ import aiohttp
 
 from market.chat_session import CHAT_DATASET, ChatSessionIds, permanent_session_id
 from market.web import InProcessBuyerBackend, create_web_app
-from tests.test_chat_web import HEADERS, ORIGIN, Market, _run, _session
+from tests.test_chat_web import HEADERS, ORIGIN, SAVED, Market, _run, _session
 from tests.test_web_t7_fixes import _serve
 
 FIRST = "I need captions with speaker names for my workshop, max 5 credits"
-F1_TEXT = "F1 Harbor requires speakers WebVTT within 4 credits for B1."
+F1_TEXT = f"F1 v1 Harbor requires speakers WebVTT within 4 credits for B1, saved {SAVED}."
 
 
 def _texts(data: dict[str, Any]) -> list[tuple[str, bool, str]]:
@@ -275,7 +275,7 @@ def test_make_permanent_writes_the_caption_rule_and_distills_only_that_note(tmp_
         made = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"})
         assert _texts(made) == [
             ("long_term", True, "Made permanent: speaker names required within 4 credits, saved to Harbor’s "
-             "long-term memory as a caption rule."),
+             "long-term memory as a caption rule (v1)."),
             ("long_term", True, f"Made permanent: “{note['content']}” Cognee saved and distilled it into Harbor’s "
              "long-term memory."),
         ]
@@ -306,22 +306,32 @@ def test_make_permanent_writes_the_caption_rule_and_distills_only_that_note(tmp_
     _run(market, scenario)
 
 
-def test_a_permanent_rule_never_loosens_the_brief_and_conflicts_are_reported(tmp_path: Path) -> None:
+def test_a_permanent_rule_never_loosens_the_brief_and_the_latest_replaces_the_earlier(tmp_path: Path) -> None:
     market = Market(tmp_path)
 
     async def scenario(post, session, base) -> None:
         sid, note = await _note(post, "From now on speaker names are required, max 9 credits")
         made = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"})
         assert _texts(made)[0][2] == ("Made permanent: speaker names required within 5 credits (your brief allows at "
-                                      "most 5 credits), saved to Harbor’s long-term memory as a caption rule.")
+                                      "most 5 credits), saved to Harbor’s long-term memory as a caption rule (v1).")
         assert made["chat"]["permanent"]["rule"]["cap"] == 5
-        # A second, different speakers rule conflicts with the one-time correction.
+        # A later, different rule is the next version: it replaces the earlier one, history kept.
         sid2, other = await _note(post, "From now on speaker names must be included, within 3 credits")
-        conflict = await post("chat/note", {"session_id": sid2, "entry_id": other["id"], "action": "permanent"})
-        assert conflict["status"] == "ok"  # the distillation still succeeded
-        layer, ok, text = _texts(conflict)[0]
-        assert (layer, ok) == ("long_term", False) and text.startswith("Harbor couldn’t save the caption rule to long-term memory:")
-        assert _texts(conflict)[1][1] is True
+        writes = len(market.sdk.remember_calls)
+        newer = await post("chat/note", {"session_id": sid2, "entry_id": other["id"], "action": "permanent"})
+        assert newer["status"] == "ok"
+        assert _texts(newer)[:2] == [
+            ("long_term", True, "Made permanent: speaker names required within 3 credits, saved to Harbor’s "
+             "long-term memory as a caption rule (v2)."),
+            ("long_term", True, "Replaced your earlier rule: speaker names within 5 credits (v1). Harbor follows "
+             "the latest version; the history stays in Cognee."),
+        ]
+        assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [
+            f"F1 v2 Harbor requires speakers WebVTT within 3 credits for B1, replacing v1, saved {SAVED}."
+        ]
+        ranked = await post("ask", {"query": "captions with speaker names"})
+        assert ranked["decision"]["effective_rule"] == {"mode": "speakers", "cap": 3}
+        assert [r["version"] for r in ranked["decision"]["rules"] if r["kind"] == "feedback"] == [1, 2]
 
     _run(market, scenario)
 
@@ -426,11 +436,11 @@ def test_contract_preferences_are_taught_in_the_conversation_like_captions(tmp_p
         assert _texts(made)[0] == (
             "long_term", True,
             "Made permanent: a full clause review required within 6 credits, saved to Harbor’s long-term memory "
-            "as a contract rule.",
+            "as a contract rule (v1).",
         )
         assert made["chat"]["permanent"]["rule"]["product"] == "contract_review"
         assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [
-            "F2 Harbor requires a full contract review within 6 credits for B2."
+            f"F2 v1 Harbor requires a full contract review within 6 credits for B2, saved {SAVED}."
         ]
         assert made["chat"]["spoken"].startswith("Saved to Harbor's long-term memory.")
         # The deterministic ranking reads it: a quick scan no longer qualifies, in any conversation.
@@ -458,7 +468,7 @@ def test_a_contract_rule_never_loosens_brief_b2(tmp_path: Path) -> None:
         made = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"})
         assert _texts(made)[0][2] == (
             "Made permanent: a full clause review required within 6 credits (your contract brief allows at most "
-            "6 credits), saved to Harbor’s long-term memory as a contract rule."
+            "6 credits), saved to Harbor’s long-term memory as a contract rule (v1)."
         )
         assert made["chat"]["permanent"]["rule"]["cap"] == 6
 

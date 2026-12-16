@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -32,6 +33,11 @@ HEADERS = {"Origin": ORIGIN, CSRF_HEADER: CSRF_VALUE}
 STATIC = Path(__file__).resolve().parent.parent / "market" / "static"
 
 
+# Correction versions carry the time they were saved; the tests fix it.
+SAVED_AT = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+SAVED = "2026-12-15T10:00:00Z"
+
+
 class Market:
     def __init__(self, tmp_path: Path) -> None:
         self.sdk = FakeCogneeSDK()
@@ -39,7 +45,7 @@ class Market:
         self.paths = paths
         # Chat turns and notes go to Cognee's session APIs (faked cache, real Cognee helpers).
         self.store, self.session_cognee, self.session_cache = make_store()
-        self.adapter = MemoryAdapter(paths, sdk=self.sdk, session_store=self.store)
+        self.adapter = MemoryAdapter(paths, sdk=self.sdk, session_store=self.store, clock=lambda: SAVED_AT)
         self.client = AsyncMock()
         self.client.discover.return_value = _rows_from_registry()
         self.client.execute_order.side_effect = lambda tier, required_mode: {

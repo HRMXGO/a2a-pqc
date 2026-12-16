@@ -6,8 +6,8 @@ Usage: python3 -I deploy/luxor_verify_app.py [--expect-run=RUN] [--allow-writes]
 Read-only steps (safe on the demo run): anon, page, health, ask, buy[:SELLER], search:QUERY[:EXPECT],
 purchase:QUERY[:SELLER], restart-buyer, build[:ID]. (Orders and searches never write the Cognee store; only
 load, load-build and feedback do.)
-Write steps change the run's Cognee store or persisted state: feedback (permanent F1 correction), cut and
-restore (persisted memory cutoff). They need --allow-writes and are ALWAYS refused when /health reports a
+Write steps change the run's Cognee store or persisted state: feedback (stores the next version of a rule;
+versions are never removed), cut and restore (persisted memory cutoff). They need --allow-writes and are ALWAYS refused when /health reports a
 protected run (default: demo), because a corrected demo store opens on Pine and loses the live learning
 moment (P8 review B1). The run is read from the anonymous /health before any step runs.
 
@@ -22,7 +22,10 @@ moment (P8 review B1). The run is read from the anonymous /health before any ste
                   EXPECT: none (no matches) | any (at least one offer) | A,B,... (each seller name appears)
   purchase:QUERY[:SELLER]  search QUERY, then POST /api/buy {"query", "offer_id"} for the top eligible offer,
                   as the page's Buy button does -> status selected (seller == SELLER if given)
-  feedback        POST /api/feedback {"mode":"speakers","cap":5} (producer correction F1 into Cognee)
+  feedback[:MODE[:CAP]]  POST /api/feedback (default speakers:5). MODE speakers|basic is a caption rule (F1),
+                  full|scan a contract review rule (F2, sent with "product": "contract_review"). A new rule is
+                  stored as the next version and becomes Harbor's rule; the rule it already follows is a no-op.
+                  Prints the version, whether anything was written, and the rule history.
   restart-buyer   POST /api/restart-buyer -> new buyer PID != old PID
   cut             POST /api/cognee-access {"connected": false}, then POST /api/buy must fail closed:
                   HTTP 503, status=error, reason_code=memory_disconnected
@@ -225,10 +228,26 @@ def main(argv: list[str]) -> int:
                              f"reason={p.get('reason_code') if isinstance(p, dict) else ''} seller={seller} "
                              f"buyer_pid={p.get('pid') if isinstance(p, dict) else ''}{extra}")
         elif name == "feedback":
-            s, _, p, ms = c.req("POST", "/api/feedback", {"mode": "speakers", "cap": 5})
+            mode, _, cap_s = (want or "speakers").partition(":")
+            if mode not in ("speakers", "basic", "full", "scan") or not re.fullmatch(r"[1-9][0-9]?", cap_s or "5"):
+                report(step, False, "usage: feedback[:speakers|basic|full|scan[:CAP 1-99]]")
+                continue
+            body: dict[str, object] = {"mode": mode, "cap": int(cap_s or "5")}
+            if mode in ("full", "scan"):
+                body = {"product": "contract_review", **body}
+            s, _, p, ms = c.req("POST", "/api/feedback", body)
             ok = s == 200 and isinstance(p, dict) and p.get("status") not in ("error", "refused")
+            d = p.get("decision") if isinstance(p, dict) and isinstance(p.get("decision"), dict) else {}
+            history = ", ".join(
+                f"{r.get('record_id')}" + (f" v{r.get('version')}" if r.get("version") else "")
+                + (f" {r.get('mode')}/{r.get('cap')}" if isinstance(r, dict) else "")
+                for r in d.get("rules") or [] if isinstance(r, dict)
+            )
             report(step, ok, f"HTTP {s} in {ms:.0f} ms status={p.get('status') if isinstance(p, dict) else p!r:.80} "
-                             f"reason={p.get('reason_code') if isinstance(p, dict) else ''}")
+                             f"reason={p.get('reason_code') if isinstance(p, dict) else ''} "
+                             f"version={p.get('version') if isinstance(p, dict) else ''} "
+                             f"written={p.get('mutated') if isinstance(p, dict) else ''} "
+                             f"rule={d.get('effective_rule')} history=[{history}]")
         elif name == "restart-buyer":
             s, _, p, ms = c.req("POST", "/api/restart-buyer")
             o, n = (p.get("old_pid"), p.get("new_pid")) if isinstance(p, dict) else (None, None)
