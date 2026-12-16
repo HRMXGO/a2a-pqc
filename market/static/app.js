@@ -5,6 +5,11 @@
   const query = byId("query");
   const budget = byId("cap-input");
   const captionStyle = byId("feedback-form").elements.namedItem("captionStyle");
+  const reviewDepth = byId("feedback-form").elements.namedItem("reviewDepth");
+  const DEPTH_HINTS = {
+    scan: "Harbor already accepts a quick risk scan. Choose a full clause review to change its rule.",
+    full: "Uncapped liability is a deal-breaker, so Harbor needs the full clause review: every check plus a sign-or-negotiate verdict.",
+  };
   const build = byId("btn-build");
   const catalog = byId("catalog");
   const credits = (amount) => `${amount} credit${amount === 1 ? "" : "s"}`;
@@ -19,6 +24,7 @@
   let downloadNotice;
   let canChange = false;
   let currentCaptionStyle = "basic";
+  let currentReviewDepth = "scan";
   let namedPrice = null;
 
   function element(tag, text) {
@@ -46,17 +52,19 @@
     showText("explanation", description);
   }
 
-  function showProduct(kind, cap) {
+  function showProduct(kind) {
     product = kind;
     byId("sidebar").hidden = !kind;
     byId("rules").hidden = byId("btn-change").hidden = byId("feedback-form").hidden = true;
     byId("testing").hidden = true;
     showText("source", "");
-    if (kind === "contract_review") {
+    const contract = kind === "contract_review";
+    byId("style-label").textContent = contract ? "Review depth" : "Caption style";
+    byId("caption-style").hidden = byId("style-hint").hidden = contract;
+    byId("review-depth").hidden = byId("depth-hint").hidden = !contract;
+    if (contract) {
       showText("headline", "Get a contract review for the sample NDA.");
       showText("description", "You’ll receive a findings table with risks, the clauses involved and suggested fixes.");
-      // Unscored offers have no job object. The demo's fixed review budget is 6.
-      showText("rule", `Harbor’s contract budget (${credits(cap ?? 6)}) is set in code. Remembering legal preferences in Cognee is the next step.`);
     } else if (kind === "captions") {
       showText("headline", "Buy captions for your workshop recording.");
       showText("description", "You’ll get a WebVTT subtitle file with timed captions, with or without speaker names.");
@@ -184,30 +192,40 @@
   function rules(rule, source) {
     byId("rule").hidden = true;
     byId("rules").hidden = false;
-    showText("style", rule.mode === "speakers" ? "Speaker names required" : "Basic captions");
+    showText("style", {
+      speakers: "Speaker names required",
+      basic: "Basic captions",
+      full: "Full clause review",
+      scan: "Quick risk scan",
+    }[rule.mode]);
     showText("budget", `Up to ${credits(rule.cap)}`);
     showText("source", source);
   }
 
   function recall(data) {
     const decision = data.decision;
-    showProduct(decision.product ?? "captions", data.job?.budget_cap);
+    showProduct(decision.product ?? "captions");
     memoryStatus("Memory connected", "ready");
     showProof(data);
-    if (product === "contract_review") {
-      canChange = false;
-      return;
-    }
+    const contract = product === "contract_review";
     const brief = decision.rules.find((record) => record.kind === "brief");
     const correction = decision.rules.find((record) => record.kind === "feedback");
     const rule = decision.effective_rule;
     canChange = !correction;
-    currentCaptionStyle = rule.mode;
+    if (contract) currentReviewDepth = rule.mode;
+    else currentCaptionStyle = rule.mode;
     budget.max = budget.value = String(brief.cap);
-    const prices = decision.offers.filter((tier) => tier.mode === "speakers").map((tier) => tier.credits);
+    const upgrade = contract ? "full" : "speakers";
+    const prices = decision.offers.filter((tier) => tier.mode === upgrade).map((tier) => tier.credits);
     namedPrice = prices.length ? Math.min(...prices) : null;
-    let source = "From your workshop brief (B1) in Cognee. You can change the style and budget once.";
-    if (correction) {
+    let source = contract
+      ? "From your contract brief (B2) in Cognee. You can change the review depth and budget once."
+      : "From your workshop brief (B1) in Cognee. You can change the style and budget once.";
+    if (correction && contract) {
+      source = rule.cap === brief.cap
+        ? "Your correction (F2) requires a full clause review and kept the budget from your contract brief (B2)."
+        : `Your correction (F2) requires a full clause review and lowered the ${brief.cap}-credit limit in your contract brief (B2).`;
+    } else if (correction) {
       source = rule.cap === brief.cap
         ? "Your correction (F1) added speaker names and kept the budget from the original brief (B1)."
         : `Your correction (F1) added names and lowered the ${brief.cap}-credit limit in your brief (B1).`;
@@ -284,13 +302,9 @@
   }
 
   function showProof(data) {
-    const review = data?.decision?.product === "contract_review";
-    // The API returns workshop evidence for the shared memory check. It
-    // does not establish legal preferences or the review budget.
-    const evidence = review ? null : data?.evidence;
-    byId("no-evidence").textContent = review
-      ? "Cognee access was checked. The review budget comes from the app."
-      : "No records to display.";
+    // Each product's evidence comes from its own Cognee datasets.
+    const evidence = data?.evidence;
+    byId("no-evidence").textContent = "No records to display.";
     byId("no-evidence").hidden = Boolean(evidence);
     const timing = data?.timing_ms;
     showText("elapsed", timing
@@ -298,8 +312,7 @@
       : "No decision to show.");
     byId("timeline").replaceChildren(...(data?.timeline || []).map((item) => {
       const row = element("li", `${item.step} · ${item.elapsed_ms} ms`);
-      row.append(element("p", review && item.step === "Checked memory"
-        ? "Harbor checked access to Cognee." : item.detail));
+      row.append(element("p", item.detail));
       return row;
     }));
     byId("sources").replaceChildren(...(evidence?.sources || []).map((item) =>
@@ -337,18 +350,21 @@
   }
 
   function disconnected(refused = false) {
-    const testCaptions = product === "captions";
+    const tested = product;
     connected = false;
     clearDecision();
     memoryStatus("Memory disconnected", "off");
     byId("responses").hidden = byId("btn-restore").hidden = false;
     byId("btn-retry").hidden = true;
-    byId("btn-test").hidden = refused || !testCaptions;
-    if (testCaptions) byId("btn-test").textContent = "Ask Harbor to buy captions";
+    byId("btn-test").hidden = refused || !tested;
+    if (tested) {
+      byId("btn-test").textContent = tested === "contract_review"
+        ? "Ask Harbor to buy a review" : "Ask Harbor to buy captions";
+    }
     if (refused) {
       outcome("Harbor refused to buy", "Without your rules in Cognee, Harbor stopped before contacting a seller. It spent 0 credits.");
     } else {
-      outcome("Harbor’s memory is disconnected", testCaptions
+      outcome("Harbor’s memory is disconnected", tested
         ? "Harbor can’t check your rules. Try a purchase to see what happens."
         : "Reconnect memory to search for sellers and compare offers.");
     }
@@ -403,6 +419,7 @@
       memoryStatus("Waiting for setup", "off");
       if (tiers.every((tier) => tier.deliverable_kind === "contract_review")) {
         showProduct("contract_review");
+        showText("rule", "The contract brief and seller bulletin haven’t been loaded into Cognee. Harbor needs both to score offers and buy.");
       } else {
         showProduct("captions");
         showText("rule", "The workshop brief and seller bulletin haven’t been loaded into Cognee. Harbor needs both to score offers and buy.");
@@ -418,10 +435,8 @@
       return;
     }
     choose(pick);
-    const fit = product === "contract_review"
-      ? `within the ${data.job.budget_cap}-credit review budget` : "that fits your rules";
     outcome(`Harbor recommends ${pick.company}`,
-      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. Harbor picked the lowest price ${fit}.`);
+      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. Harbor picked the lowest price that fits your rules.`);
   }
 
   async function buy() {
@@ -450,48 +465,69 @@
     byId("btn-change").hidden = open || !canChange;
     byId("choice").hidden = open || !selected;
     if (open) {
+      const contract = product === "contract_review";
       captionStyle.value = currentCaptionStyle;
+      reviewDepth.value = currentReviewDepth;
       budget.value = budget.max;
       updatePreferences();
-      byId("caption-style").querySelector(":checked").focus();
+      byId(contract ? "review-depth" : "caption-style").querySelector(":checked").focus();
     }
   }
 
+  // The one correction each product allows: speaker names for captions, a full review for contracts.
+  function upgradeChosen() {
+    return product === "contract_review" ? reviewDepth.value === "full" : captionStyle.value === "speakers";
+  }
+
   function canSavePreferences() {
-    return !busy && connected && canChange && !byId("feedback-form").hidden && captionStyle.value === "speakers";
+    return !busy && connected && canChange && !byId("feedback-form").hidden && upgradeChosen();
   }
 
   function updatePreferences() {
+    const contract = product === "contract_review";
     byId("btn-feedback").disabled = !canSavePreferences();
-    byId("style-hint").hidden = captionStyle.value === "speakers";
-    byId("cap-hint").hidden = captionStyle.value !== "speakers";
+    byId("style-hint").hidden = contract || captionStyle.value === "speakers";
+    if (contract) showText("depth-hint", DEPTH_HINTS[reviewDepth.value]);
+    byId("cap-hint").hidden = !upgradeChosen();
     if (byId("cap-hint").hidden) return;
     const tooLow = namedPrice !== null && budget.valueAsNumber < namedPrice;
     byId("cap-hint").classList.toggle("warning", tooLow);
     showText("cap-hint", tooLow
-      ? `The lowest offer with names is ${credits(namedPrice)}. You can change the brief only once.`
+      ? `The lowest ${contract ? "full clause review" : "offer with names"} is ${credits(namedPrice)}. You can change the brief only once.`
       : "This one-time change replaces your brief. Harbor will remember it after a restart.");
   }
 
   async function feedback() {
-    const data = await apiPost("/api/feedback", { mode: "speakers", cap: budget.valueAsNumber });
+    const contract = product === "contract_review";
+    const data = await apiPost("/api/feedback", contract
+      ? { product: "contract_review", mode: "full", cap: budget.valueAsNumber }
+      : { mode: "speakers", cap: budget.valueAsNumber });
     clearDecision();
     recall(data);
+    const cap = credits(data.decision.effective_rule.cap);
     outcome(data.mutated ? "Harbor saved your preferences in Cognee" : "Harbor already remembers these preferences",
-      `Speaker names are required within ${credits(data.decision.effective_rule.cap)}. Restart Harbor to test its memory, or search again.`);
+      `${contract ? "A full clause review is" : "Speaker names are"} required within ${cap}. Restart Harbor to test its memory, or search again.`);
   }
 
   async function restart() {
+    const contract = product === "contract_review";
+    const lastQuery = searched || "contract review";
     const data = await apiPost("/api/restart-buyer");
     clearDecision();
     showText("process-change", `Restart · PID ${data.old_pid} → ${data.new_pid}`);
     if (data.cutoff) return disconnected();
     if (!data.recalled) throw new Error("Recall failed", { cause: data.recall_error });
-    recall(data.recalled);
-    const rule = data.recalled.decision.effective_rule;
-    const source = canChange ? "the workshop brief" : "your correction";
+    // The restart recall covers captions. For contracts, the new buyer recalls its contract memory too.
+    const recalled = contract ? await apiPost("/api/ask", { query: lastQuery }) : data.recalled;
+    if (contract && !recalled.decision) throw new Error("Recall failed", { cause: recalled });
+    recall(recalled);
+    const rule = recalled.decision.effective_rule;
+    const source = canChange ? (contract ? "your contract brief" : "the workshop brief") : "your correction";
+    const need = {
+      speakers: "speaker names", basic: "basic captions", full: "a full clause review", scan: "a quick risk scan",
+    }[rule.mode];
     outcome("Harbor remembered your preferences",
-      `After restarting, Harbor found ${source} in Cognee. It will look for ${rule.mode === "speakers" ? "speaker names" : "basic captions"} within ${credits(rule.cap)}. Search again to see the matches.`);
+      `After restarting, Harbor found ${source} in Cognee. It will look for ${need} within ${credits(rule.cap)}. Search again to see the matches.`);
   }
 
   async function changeAccess(enable) {
@@ -644,6 +680,7 @@
     byId("btn-change").focus();
   });
   byId("caption-style").addEventListener("change", updatePreferences);
+  byId("review-depth").addEventListener("change", updatePreferences);
   budget.addEventListener("input", updatePreferences);
   byId("feedback-form").addEventListener("submit", (event) => {
     event.preventDefault();

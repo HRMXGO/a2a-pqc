@@ -148,7 +148,7 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert "No selling agents are available" in js
                     assert "Ask Harbor to buy captions" in js and "Ask Harbor to buy a review" in js
                     assert "sample NDA" in js and "findings table" in js
-                    assert "Remembering legal preferences in Cognee is the next step." in js
+                    assert "next step" not in js
                     assert "Writing your rule into Cognee graph memory" in js
                     assert "Starting a brand-new process and reloading Harbor’s Cognee memory" in js
                     assert "performance.now()" in js and "clearInterval(" in js
