@@ -59,13 +59,13 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("ask", help="Recall memory and explain which seller qualifies.")
 
     fb_help = (
-        "Teach Harbor a rule. It is stored in Cognee as the next version of the correction: "
+        "Teach 💡House a rule. It is stored in Cognee as the next version of the correction: "
         "'speakers' or 'basic' for captions (F1), 'full' or 'scan' for contract review (F2)."
     )
     p_fb = sub.add_parser(
         "feedback",
         help=fb_help,
-        description=fb_help + " Harbor follows the latest version and keeps the earlier ones as history; "
+        description=fb_help + " 💡House follows the latest version and keeps the earlier ones as history; "
         "saving the rule it already follows changes nothing. The cap may not exceed the brief's.",
     )
     p_fb.add_argument("mode", choices=("speakers", "basic", "full", "scan"))

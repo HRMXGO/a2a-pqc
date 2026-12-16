@@ -1,4 +1,4 @@
-"""Runs the Talk to Harbor turn-taking tests (tests/js/voice_loop.test.mjs) under Node.
+"""Runs the Talk to 💡House turn-taking tests (tests/js/voice_loop.test.mjs) under Node.
 
 They load market/static/voice.js unchanged, with mocked SpeechRecognition, speechSynthesis and
 timers. Offline; skipped only when Node.js is not installed.
@@ -29,4 +29,4 @@ def test_voice_turn_taking_state_machine_under_node() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-2000:]
-    assert "# fail 0" in result.stdout and "# pass 15" in result.stdout
+    assert "# fail 0" in result.stdout and "# pass 16" in result.stdout

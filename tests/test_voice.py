@@ -64,6 +64,7 @@ def test_numbers_are_read_as_digits_or_words() -> None:
 
 @pytest.mark.parametrize("said", [
     "buy Pine, speaker names, four credits",
+    "LightHouse, buy Pine, speaker names, four credits",
     "Buy pine speaker names 4 credits",
     "Pine, speaker names, four credits please",
     "um buy Pine with speaker names for four credits",
@@ -198,6 +199,7 @@ def _decision(selected: dict | None, sellers: list[str]) -> dict:
 
 
 def test_harbor_speaks_one_or_two_sentences_then_short_memory_lines() -> None:
+    assert spoken_reply({"status": "clarify", "reply": "Should Harbor keep this?"}) == "Should LightHouse keep this?"
     pick = {"seller_name": "Pine", "credits": 4}
     chat = {"status": "search", "confirmations": [
         {"layer": "session", "ok": True, "text": "Saved to this conversation’s session memory: speaker names."},
@@ -234,7 +236,7 @@ def test_memory_lines_name_the_layer_and_say_when_a_write_failed() -> None:
         "I couldn't save that to this conversation's memory.",
         "I couldn't save the note.",
         "Rated helpful.",
-        "Saved to Harbor's long-term memory.",
-        "That was already in Harbor's long-term memory.",
+        "Saved to LightHouse's long-term memory.",
+        "That was already in LightHouse's long-term memory.",
         "I couldn't save that to long-term memory.",
     ]

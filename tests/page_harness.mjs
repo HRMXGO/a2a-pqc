@@ -25,7 +25,7 @@ class El {
     this._classes = new Set();
   }
   get textContent() {
-    return this._text + this.childNodes.map((c) => c.textContent).join(" ");
+    return this._text + this.childNodes.map((c) => c.textContent).join("");
   }
   set textContent(v) {
     this._text = String(v ?? "");
@@ -120,7 +120,7 @@ async function until(check, what, ms = 8000) {
 }
 const titled = (prefix) => until(() => byId("task-title").textContent.startsWith(prefix), prefix);
 const rows = (id) => byId(id).childNodes.map((row) => row.childNodes.map((c) => c.textContent).join(" | "));
-// What Harbor remembers, read-only: the rule, the buyer's words, the version history, the pins.
+// What 💡House remembers, read-only: the rule, the buyer's words, the version history, the pins.
 const memory = () => ({
   label: byId("style-label").textContent,
   style: text("style"),
@@ -147,7 +147,7 @@ const idle = () => until(() => !byId("btn-chat").disabled, "idle");
 const search = async (words) => {
   byId("query").value = words;
   byId("search-form").dispatch("submit");
-  await titled("Harbor recommends");
+  await titled("💡House recommends");
   await idle();
 };
 
@@ -165,12 +165,12 @@ const out = { steps: {} };
 await until(() => byId("memory-status").textContent === "Memory enabled", "page load");
 
 if (scenario === "teach") {
-  // Harbor is taught only in the chat: a note, then Make this a permanent rule.
+  // 💡House is taught only in the chat: a note, then Make this a permanent rule.
   await search("contract review");
   out.steps.search = { title: byId("task-title").textContent, ...memory() };
 
   send("Quick risk scan of our NDA, up to 6 credits");
-  await titled("Harbor recommends");
+  await titled("💡House recommends");
   await idle();
   send("uncapped liability is a deal-breaker, always get a full review");
   await until(() => button("Make this a permanent rule"), "a note");
@@ -201,17 +201,17 @@ if (scenario === "teach") {
   out.steps.restarted = { process: text("process-change"), log: lines().slice(-1), ...memory() };
 
   byId("btn-cutoff").click();
-  await titled("Harbor’s memory is disconnected");
+  await titled("💡House’s memory is disconnected");
   out.steps.cut = { test_button: text("btn-test") };
   byId("btn-test").click();
-  await titled("Harbor refused to buy");
+  await titled("💡House refused to buy");
   out.steps.refused = { explanation: text("explanation") };
   byId("btn-restore").click();
   await titled("Memory reconnected");
 } else if (scenario === "pins") {
   out.steps.start = { log: lines(), notes_hidden: byId("notes").hidden };
   send("I need captions with speaker names for my workshop, max 5 credits");
-  await titled("Harbor recommends");
+  await titled("💡House recommends");
   send("From now on always speaker names, up to 4 credits, never Oak");
   await until(() => button("Make this a permanent rule"), "a note");
   button("Make this a permanent rule").click();

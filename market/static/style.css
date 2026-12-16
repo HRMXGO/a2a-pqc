@@ -68,6 +68,7 @@ h1 { font-size: clamp(1.77rem, 2.95vw, 2.47rem); letter-spacing: -.043em; text-w
 .harbor svg { display: block; width: 100%; }
 .harbor canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .harbor canvas:not([hidden]) + svg { visibility: hidden; }
+span[role="img"][aria-label="LightHouse"] { white-space: nowrap; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(20rem, 1fr); gap: 1.35rem; }
 .workspace:has(#sidebar[hidden]) .shop { grid-column: 1 / -1; }
@@ -258,7 +259,7 @@ dl div { display: flex; justify-content: space-between; gap: 1rem; padding: .3re
 dd { margin: 0; font-weight: 600; text-align: right; }
 #rule { color: var(--ink); margin-top: 1.1rem; font-size: 1.18rem; text-wrap: pretty; }
 #source { color: #385887; margin-top: .65rem; font-size: .93rem; text-wrap: pretty; }
-/* What Harbor remembers is read-only: the rule, why it changed in the buyer's words, its history, the pins. */
+/* What 💡House remembers is read-only: the rule, why it changed in the buyer's words, its history, the pins. */
 .memory .reason { margin-top: .5rem; font-size: .95rem; font-style: italic; color: var(--ink); text-wrap: pretty; }
 #rule-history { margin-top: .9rem; }
 #rule-history summary { display: flex; align-items: center; gap: .25rem; min-height: 2.75rem; font-weight: 600; color: var(--blue); }
@@ -416,7 +417,7 @@ summary:hover { color: var(--blue); }
   .company-head > span { display: none; }
 }
 
-/* Chat with Harbor */
+/* Chat with 💡House */
 .chat { display: grid; gap: .85rem; margin-bottom: 1.1rem; }
 .chat-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem 1rem; }
 #chat-reader, #chat-note { font-size: .9rem; text-wrap: pretty; }
@@ -426,6 +427,7 @@ summary:hover { color: var(--blue); }
 .msg > p { color: var(--ink); text-wrap: pretty; }
 .msg.from-you { align-self: flex-end; background: var(--blue); border-bottom-right-radius: .25rem; }
 .msg.from-you > span, .msg.from-you > p { color: white; }
+.msg.from-harbor > span { text-transform: none; }
 .msg.from-harbor { align-self: flex-start; background: var(--wash); border: 1px solid #ccdcf5; border-bottom-left-radius: .25rem; }
 .msg .meta { margin-top: .35rem; font-size: .84rem; color: var(--muted); }
 .msg .notice { margin-top: .3rem; font-size: .84rem; font-weight: 600; color: var(--rust); }
@@ -455,8 +457,8 @@ summary:hover { color: var(--blue); }
 #btn-voice { padding: .45rem .9rem; font-size: .9rem; background: white; }
 #btn-voice:disabled { cursor: default; }
 #btn-voice[aria-pressed="true"] { color: white; background: var(--blue); border-color: var(--blue); }
-#voice-state { display: flex; align-items: center; gap: .45rem; margin: 0; font-size: .9rem; color: var(--ink); }
-#voice-state::before { content: ""; width: .65rem; height: .65rem; flex: none; border-radius: 50%; background: var(--line); }
+#voice-state { margin: 0; font-size: .9rem; color: var(--ink); }
+#voice-state::before { content: ""; display: inline-block; width: .65rem; height: .65rem; margin-right: .45rem; border-radius: 50%; background: var(--line); }
 #voice-state[data-state="listening"]::before { background: var(--green); }
 #voice-state[data-state="thinking"]::before { background: var(--blue); }
 #voice-state[data-state="speaking"]::before { background: var(--rust); }

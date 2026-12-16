@@ -24,7 +24,7 @@ moment (P8 review B1). The run is read from the anonymous /health before any ste
                   as the page's Buy button does -> status selected (seller == SELLER if given)
   feedback[:MODE[:CAP]]  POST /api/feedback (default speakers:5). MODE speakers|basic is a caption rule (F1),
                   full|scan a contract review rule (F2, sent with "product": "contract_review"). A new rule is
-                  stored as the next version and becomes Harbor's rule; the rule it already follows is a no-op.
+                  stored as the next version and becomes 💡House's rule; the rule it already follows is a no-op.
                   Prints the version, whether anything was written, and the rule history.
   restart-buyer   POST /api/restart-buyer -> new buyer PID != old PID
   cut             POST /api/cognee-access {"connected": false}, then POST /api/buy must fail closed:

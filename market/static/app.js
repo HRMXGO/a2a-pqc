@@ -28,22 +28,22 @@
   let searchedBudget = null;
   // Sellers the conversation excluded. Buy sends them back; they only narrow the choice.
   let searchedExclude = [];
-  // While Harbor waits for an answer to its clarifying question.
+  // While 💡House waits for an answer to its clarifying question.
   let chatPending = null;
-  // Talk to Harbor. The loop (voice.js) listens and speaks; this page decides what a turn means,
+  // Talk to 💡House. The loop (voice.js) listens and speaks; this page decides what a turn means,
   // and the server enforces every guard on buying by voice.
   const Voice = globalThis.HarborVoice;
   let voice = null;
-  let voiceOffer = false;      // Harbor asked “Should I buy it?” about the tier on screen
-  let voiceChallenge = null;   // { id, asks } while Harbor waits for the spoken read-back
-  let voiceProblem = "";       // what Harbor says when a voice turn failed
+  let voiceOffer = false;      // 💡House asked “Should I buy it?” about the tier on screen
+  let voiceChallenge = null;   // { id, asks } while 💡House waits for the spoken read-back
+  let voiceProblem = "";       // what 💡House says when a voice turn failed
   const VOICE_STATES = {
     off: "Voice is off.",
     listening: "Listening… say “stop listening” to end.",
     thinking: "Thinking…",
-    speaking: "Harbor is speaking. Speak to interrupt.",
-    muted: "Harbor is reading back the purchase. The mic is muted.",
-    unsupported: "This browser can’t recognize speech (Firefox, for example), so type to Harbor instead.",
+    speaking: "💡House is speaking. Speak to interrupt.",
+    muted: "💡House is reading back the purchase. The mic is muted.",
+    unsupported: "This browser can’t recognize speech (Firefox, for example), so type to 💡House instead.",
   };
   const MAX_TURNS = 4;
   const MAX_CHAT_CHARS = 600;
@@ -60,13 +60,13 @@
   let greeting = null;
 
   // The lighthouse avatar (lighthouse.js, a module) takes its pose from this page event:
-  // idle, listening, thinking, telling, or speaking (Harbor's voice).
+  // idle, listening, thinking, telling, or speaking (💡House's voice).
   function avatar(state) {
     if (typeof CustomEvent !== "function" || !document.dispatchEvent) return;
     document.dispatchEvent(new CustomEvent("harbor-state", { detail: state }));
   }
   // The server issues the conversation id. It stays in this tab only (sessionStorage), so a
-  // refresh or a Harbor restart recalls the conversation, and a new tab starts a new one.
+  // refresh or a 💡House restart recalls the conversation, and a new tab starts a new one.
   const CONVERSATION_KEY = "harbor-conversation";
 
   function conversationId() {
@@ -87,20 +87,55 @@
     byId("btn-new-chat").hidden = !id;
   }
 
+  // Format at the view boundary. Server messages and old Cognee records can
+  // contain the original name. Never edit their text or the buyer's request.
+  function displayText(text) {
+    return String(text ?? "").replace(/\b(?:Harbor|[Ll]ight ?[Hh]ouse)\b/g, "💡House");
+  }
+
+  function visual(text) {
+    const span = document.createElement("span");
+    span.setAttribute("aria-hidden", "true");
+    span.textContent = text;
+    return span;
+  }
+
+  function setText(node, text) {
+    const visible = displayText(text);
+    const control = /^(BUTTON|H[1-6])$/.test(node.tagName);
+    if (!visible.includes("💡House")) {
+      node.textContent = visible;
+      if (control) node.removeAttribute("aria-label");
+    } else if (control) {
+      node.setAttribute("aria-label", visible.replaceAll("💡House", "LightHouse"));
+      node.replaceChildren(visual(visible));
+    } else {
+      const parts = visible.split("💡House");
+      node.textContent = parts.shift();
+      for (const rest of parts) {
+        const name = document.createElement("span");
+        name.setAttribute("role", "img");
+        name.setAttribute("aria-label", "LightHouse");
+        name.append(visual("💡House"));
+        node.append(name, rest);
+      }
+    }
+  }
+
   function element(tag, text) {
     const node = document.createElement(tag);
-    node.textContent = text;
+    setText(node, text);
     return node;
   }
 
   function showText(id, text) {
     const node = byId(id);
     node.hidden = !text;
-    node.textContent = text || "";
+    setText(node, text);
   }
 
   function memoryStatus(text, state = "") {
-    byId("memory-status").textContent = text;
+    setText(byId("memory-status"), text);
     byId("memory-status").dataset.state = state;
   }
 
@@ -154,10 +189,10 @@
   function choose(tier) {
     selected = tier;
     byId("choice").hidden = false;
-    showText("choice-title", tier.selected ? "Harbor’s pick" : "Your selection");
+    showText("choice-title", tier.selected ? "💡House’s pick" : "Your selection");
     showText("choice-info", `${tier.company} · ${tier.label} · ${credits(tier.credits)}`);
-    byId("btn-buy").textContent = tier.deliverable_kind === "contract_review"
-      ? "Ask Harbor to buy a review" : "Ask Harbor to buy captions";
+    setText(byId("btn-buy"), tier.deliverable_kind === "contract_review"
+      ? "Ask 💡House to buy a review" : "Ask 💡House to buy captions");
   }
 
   function disclosure(title, panel) {
@@ -231,7 +266,7 @@
       profile.append(element("p", `${tier.record_id} · ${tier.description} (${tier.tags.join(", ")})`));
     }
     profile.append(
-      element("p", "Harbor checks this card through the broker before it sends a sealed order."),
+      element("p", "💡House checks this card through the broker before it sends a sealed order."),
       element("code", first.card_path),
       element("p", "HTTPS JSON-RPC · TLS 1.3 · End-to-end encryption required")
     );
@@ -262,7 +297,7 @@
     return record?.reason ? saidText({ words: record.reason.words, at: record.reason.said_at }) : "";
   }
 
-  // What Harbor remembers is read-only: the buyer teaches Harbor in the chat or by voice.
+  // What 💡House remembers is read-only: the buyer teaches 💡House in the chat or by voice.
   function recall(data) {
     const decision = data.decision;
     showProduct(decision.product ?? "captions");
@@ -272,7 +307,7 @@
     const brief = decision.rules.find((record) => record.kind === "brief");
     const history = decision.rules.filter((record) => record.kind === "feedback");
     const rule = decision.effective_rule;
-    // Every saved rule is a new version in Cognee; Harbor follows the latest one.
+    // Every saved rule is a new version in Cognee; 💡House follows the latest one.
     const latest = history.length ? history[history.length - 1] : brief;
     byId("rule").hidden = true;
     byId("rules").hidden = false;
@@ -302,14 +337,14 @@
       row.append(words);
     }
     if (current) {
-      const follows = element("p", "Harbor follows this one.");
+      const follows = element("p", "💡House follows this one.");
       follows.className = "meta";
       row.append(follows);
     }
     return row;
   }
 
-  // The pinned notes for this product, read-only here; Unpin lives under What Harbor noted.
+  // The pinned notes for this product, read-only here; Unpin lives under What 💡House noted.
   function showMemoryPins() {
     const pins = (pinnedView?.pins ?? []).filter((pin) => pin.product === product);
     byId("memory-pin-list").replaceChildren(...pins.map((pin) => {
@@ -337,7 +372,7 @@
   function ruleSource(brief, history, contract) {
     const briefName = contract ? "contract brief" : "workshop brief";
     if (!history.length) {
-      return `From your ${briefName} (${brief.record_id}) in Cognee. Harbor follows your latest rule and keeps the history.`;
+      return `From your ${briefName} (${brief.record_id}) in Cognee. 💡House follows your latest rule and keeps the history.`;
     }
     const latest = history[history.length - 1];
     const previous = history[history.length - 2];
@@ -368,7 +403,7 @@
       showText("caption-info", "A WebVTT file pairs each line with its start and end time.");
       return;
     }
-    showText("protection", `Only Harbor and ${order.seller_name} can read the order and receipt. The broker forwards them without the keys.`);
+    showText("protection", `Only 💡House and ${order.seller_name} can read the order and receipt. The broker forwards them without the keys.`);
     showText("caption-info", `Delivered by ${order.seller_name} · ${credits(order.credits)}`);
     if (order.review) showReview(order);
     for (const cue of order.cue_previews ?? []) {
@@ -470,21 +505,21 @@
     byId("btn-retry").hidden = true;
     byId("btn-test").hidden = refused || !tested;
     if (tested) {
-      byId("btn-test").textContent = tested === "contract_review"
-        ? "Ask Harbor to buy a review" : "Ask Harbor to buy captions";
+      setText(byId("btn-test"), tested === "contract_review"
+        ? "Ask 💡House to buy a review" : "Ask 💡House to buy captions");
     }
     if (refused) {
-      outcome("Harbor refused to buy", "Without your rules in Cognee, Harbor stopped before contacting a seller. It spent 0 credits.");
+      outcome("💡House refused to buy", "Without your rules in Cognee, 💡House stopped before contacting a seller. It spent 0 credits.");
     } else {
-      outcome("Harbor’s memory is disconnected", tested
-        ? "Harbor can’t check your rules. Try a purchase to see what happens."
+      outcome("💡House’s memory is disconnected", tested
+        ? "💡House can’t check your rules. Try a purchase to see what happens."
         : "Reconnect memory to search for sellers and compare offers.");
     }
   }
 
   async function readResponse(response) {
     const data = await response.json();
-    if (data.run) showText("runtime", `Run ${data.run} · Harbor PID ${data.pid ?? data.new_pid ?? "unavailable"}`);
+    if (data.run) showText("runtime", `Run ${data.run} · 💡House PID ${data.pid ?? data.new_pid ?? "unavailable"}`);
     if (!response.ok && !(response.status === 409 && data.decision)) {
       throw new Error(data.message, { cause: data });
     }
@@ -517,7 +552,7 @@
 
   async function search() {
     clearDecision();
-    outcome("Finding available sellers…", "Harbor is checking the live directory for matching services.");
+    outcome("Finding available sellers…", "💡House is checking the live directory for matching services.");
     const data = await apiPost("/api/ask", { query: query.value.trim() });
     showSearch(data);
   }
@@ -536,10 +571,10 @@
       memoryStatus("Waiting for setup", "off");
       if (tiers.every((tier) => tier.deliverable_kind === "contract_review")) {
         showProduct("contract_review");
-        showText("rule", "The contract brief and seller bulletin haven’t been loaded into Cognee. Harbor needs both to score offers and buy.");
+        showText("rule", "The contract brief and seller bulletin haven’t been loaded into Cognee. 💡House needs both to score offers and buy.");
       } else {
         showProduct("captions");
-        showText("rule", "The workshop brief and seller bulletin haven’t been loaded into Cognee. Harbor needs both to score offers and buy.");
+        showText("rule", "The workshop brief and seller bulletin haven’t been loaded into Cognee. 💡House needs both to score offers and buy.");
       }
       outcome(`${sellers} online`, "These sellers published their prices on their Agent Cards. Set up memory to compare matches and order.");
       return;
@@ -548,14 +583,14 @@
     recall(data);
     const pick = data.decision.selected;
     if (!pick) {
-      outcome("No tier meets your preferences", "Harbor ruled out every offer. See the reasons below each tier.");
+      outcome("No tier meets your preferences", "💡House ruled out every offer. See the reasons below each tier.");
       return;
     }
     choose(pick);
     const asked = data.job.request_budget
       ? ` You asked to spend at most ${credits(data.job.request_budget)}.` : "";
-    outcome(`Harbor recommends ${pick.company}`,
-      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. Harbor picked the lowest price that fits your rules.${asked}`);
+    outcome(`💡House recommends ${pick.company}`,
+      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. 💡House picked the lowest price that fits your rules.${asked}`);
   }
 
   function showReader(info) {
@@ -569,11 +604,11 @@
     const log = byId("chat-log");
     const row = document.createElement("li");
     row.className = `msg from-${who}`;  // not "harbor": that class is the lighthouse illustration
-    let author = who === "you" ? "You" : "Harbor";
+    let author = who === "you" ? "You" : "💡House";
     if (memory) {
       // A memory confirmation names its layer, and says plainly when the write failed.
       row.classList.add("memory", memory.ok ? "saved" : "failed");
-      author = `Harbor · ${LAYERS[memory.layer] ?? "Memory"}${memory.ok ? "" : " · not saved"}`;
+      author = `💡House · ${LAYERS[memory.layer] ?? "Memory"}${memory.ok ? "" : " · not saved"}`;
     }
     row.append(element("span", author), element("p", text), ...extra);
     log.append(row);
@@ -582,7 +617,7 @@
     log.scrollTop = log.scrollHeight;
   }
 
-  // Harbor's server sends these only after Cognee confirmed the write (or reports the failure).
+  // 💡House's server sends these only after Cognee confirmed the write (or reports the failure).
   function confirmMemory(items) {
     for (const item of items ?? []) say("harbor", item.text, [], { layer: item.layer, ok: item.ok });
   }
@@ -602,8 +637,8 @@
     const kind = element("span", pin.kind === "rule" ? "Pinned rule" : "Pinned preference");
     kind.className = "kind";
     const meta = element("p", pin.rule
-      ? "Your latest rule in Harbor’s long-term memory. New conversations start with it."
-      : "In Harbor’s long-term memory. New conversations start with it.");
+      ? "Your latest rule in 💡House’s long-term memory. New conversations start with it."
+      : "In 💡House’s long-term memory. New conversations start with it.");
     meta.className = "meta";
     const said = saidText(pin.said);
     const words = element("p", said);
@@ -653,13 +688,13 @@
     meta.className = "meta";
     row.append(kind, element("p", note.content), meta);
     if (note.permanent) {
-      const done = element("p", "Permanent: saved to Harbor’s long-term memory.");
+      const done = element("p", "Permanent: saved to 💡House’s long-term memory.");
       done.className = "permanent";
       row.append(done);
       return row;
     }
     if (!note.usable) {
-      const hint = element("p", "Rated harmful or below 75% confidence, so Harbor won’t use it or make it permanent.");
+      const hint = element("p", "Rated harmful or below 75% confidence, so 💡House won’t use it or make it permanent.");
       hint.className = "hint";
       row.append(hint);
     }
@@ -701,7 +736,7 @@
     showNotes(reply.session, reply.pins);
     if (!reply.filters) return;
     clearDecision();
-    if (reason !== "permanent") say("harbor", reason === "restart" ? `Harbor restarted. ${reply.reply}` : reply.reply);
+    if (reason !== "permanent") say("harbor", reason === "restart" ? `💡House restarted. ${reply.reply}` : reply.reply);
     query.value = reply.query;
     showSearch(data);
     searchedBudget = reply.budget;
@@ -723,13 +758,13 @@
     if (connected) run("pins", loadPins);
   }
 
-  // Show how Harbor read the message: which parser answered, how fast, and how sure it was.
+  // Show how 💡House read the message: which parser answered, how fast, and how sure it was.
   function readout(intent) {
     const { parser, slots, budget: asked } = intent;
     const shown = ["product"];
     if (slots.product.value === "captions") shown.push("caption_style");
     if (slots.product.value === "contract_review") shown.push("contract_depth");
-    // Mention lasting or one-off only when the buyer said so or Harbor is unsure.
+    // Mention lasting or one-off only when the buyer said so or 💡House is unsure.
     if (slots.lasting && (slots.lasting.value !== "not_stated" || slots.lasting.confidence < intent.threshold)) {
       shown.push("lasting");
     }
@@ -787,20 +822,20 @@
     if (reply.status === "clarify") {
       chatPending = { turns, resolved };
       showOptions(reply.clarify);
-      outcome("Harbor has a question", "Answer in the chat. Harbor asks instead of guessing when it isn’t sure.");
+      outcome("💡House has a question", "Answer in the chat. 💡House asks instead of guessing when it isn’t sure.");
       return spoken;
     }
     chatPending = null;
     if (reply.status === "not_offered") {
-      outcome("No seller offers that here", "Harbor can buy workshop captions or a contract review.");
+      outcome("No seller offers that here", "💡House can buy workshop captions or a contract review.");
       return spoken;
     }
-    // Show the canonical search Harbor ran, so the buyer can see and refine it.
+    // Show the canonical search 💡House ran, so the buyer can see and refine it.
     query.value = reply.query;
     showSearch(data);
     searchedBudget = reply.budget;
     searchedExclude = reply.exclude ?? [];
-    // Harbor's spoken reply ends with “Should I buy it?” when it has a pick.
+    // 💡House's spoken reply ends with “Should I buy it?” when it has a pick.
     voiceOffer = Boolean(data.decision?.selected);
     return spoken;
   }
@@ -810,11 +845,11 @@
     if (!text || busy || !connected) return;
     chatInput.value = "";
     say("you", text);
-    // With voice on, Harbor also speaks its reply to a typed message.
+    // With voice on, 💡House also speaks its reply to a typed message.
     chatTurn(text).then((reply) => voice?.say(reply?.text));
   }
 
-  // One message to Harbor, typed or spoken. An answer to Harbor's question joins its turns.
+  // One message to 💡House, typed or spoken. An answer to 💡House's question joins its turns.
   function chatTurn(text) {
     let turns = [text];
     let resolved = {};
@@ -845,7 +880,7 @@
     recall(data);
     const order = data.order;
     if (!order) {
-      outcome("Harbor refused the order", "Your tier is no longer available or doesn’t meet the saved rules. Search again to see current offers.");
+      outcome("💡House refused the order", "Your tier is no longer available or doesn’t meet the saved rules. Search again to see current offers.");
       return;
     }
     showOrder(order);
@@ -853,23 +888,23 @@
     const reason = cheapest?.record_id === order.offer_id
       ? "This was the lowest price that met your rules."
       : "You chose this tier over a cheaper match.";
-    outcome(`Harbor hired ${order.seller_name} for ${credits(order.credits)}`,
+    outcome(`💡House hired ${order.seller_name} for ${credits(order.credits)}`,
       `${reason} ${order.review
-        ? `${order.review.findings.length} findings, ${order.review.counts.high} high risk. Harbor checked every finding against its own run of the same rules.`
+        ? `${order.review.findings.length} findings, ${order.review.counts.high} high risk. 💡House checked every finding against its own run of the same rules.`
         : order.mode === "speakers" ? "The file includes speaker names." : "The basic captions don’t identify speakers."}`);
   }
 
-  // --- Talk to Harbor ---------------------------------------------------------------
+  // --- Talk to 💡House ---------------------------------------------------------------
 
   function showVoiceState(state, info = {}) {
     const key = state === "speaking" && info.muted ? "muted" : state;
     const node = byId("voice-state");
     node.dataset.state = key;
-    node.textContent = VOICE_STATES[key] ?? "";
+    setText(node, VOICE_STATES[key]);
     const on = state !== "off" && state !== "unsupported";
     const button = byId("btn-voice");
     button.setAttribute("aria-pressed", String(on));
-    button.textContent = on ? "Stop talking" : "Talk to Harbor";
+    setText(button, on ? "Stop talking" : "Talk to 💡House");
     if (!on) voiceChallenge = null;
     avatar(on ? state : "idle");
     controls();
@@ -887,13 +922,13 @@
       Utterance: globalThis.SpeechSynthesisUtterance,
       onTurn: voiceTurn,
       onState: showVoiceState,
-      // The live transcript shows in the chat box until Harbor takes the turn.
+      // The live transcript shows in the chat box until 💡House takes the turn.
       onTranscript: (text, final) => {
-        chatInput.value = final ? "" : text;
+        chatInput.value = final ? "" : displayText(text);
       },
       onError: (code) => say("harbor", code === "not-allowed" || code === "service-not-allowed"
-        ? "Harbor can’t use the microphone because permission was denied. Type to Harbor instead."
-        : `Voice stopped (${code}). Type to Harbor, or click Talk to Harbor to try again.`),
+        ? "💡House can’t use the microphone because permission was denied. Type to 💡House instead."
+        : `Voice stopped (${code}). Type to 💡House, or click Talk to 💡House to try again.`),
     });
     showVoiceState("off");
   }
@@ -915,10 +950,10 @@
   async function voiceTurn(text) {
     say("you", text);
     if (busy) return { text: "One moment, I’m still working on your last request." };
-    if (!connected) return { text: "Harbor’s memory is disconnected, so I can’t search or buy right now." };
+    if (!connected) return { text: "LightHouse’s memory is disconnected, so I can’t search or buy right now." };
     const kind = Voice.classify(text);
     if (kind === "permanent") {
-      const line = "Making a rule permanent needs your tap: use Make this a permanent rule under What Harbor noted.";
+      const line = "Making a rule permanent needs your tap: use Make this a permanent rule under What 💡House noted.";
       say("harbor", line);
       return { text: line };
     }
@@ -944,7 +979,7 @@
     return reply ?? { text: voiceProblem };
   }
 
-  // Harbor reads back the exact seller, tier and price, with the mic muted while it speaks.
+  // 💡House reads back the exact seller, tier and price, with the mic muted while it speaks.
   async function readBack(lead, asks) {
     const sessionId = conversationId();
     if (!selected?.eligible || !sessionId || query.value.trim() !== searched) {
@@ -1002,8 +1037,8 @@
     const source = latest
       ? `your correction v${latest.version}`
       : (contract ? "your contract brief" : "the workshop brief");
-    outcome("Harbor remembered your preferences",
-      `After restarting, Harbor found ${source} in Cognee. It will look for ${NEEDS[rule.mode]} within ${credits(rule.cap)}. Search again to see the matches.`);
+    outcome("💡House remembered your preferences",
+      `After restarting, 💡House found ${source} in Cognee. It will look for ${NEEDS[rule.mode]} within ${credits(rule.cap)}. Search again to see the matches.`);
     // The new process recalls this tab's conversation from Cognee session memory too.
     await resumeConversation("restart");
   }
@@ -1014,7 +1049,7 @@
     connected = true;
     clearDecision();
     memoryStatus("Memory connected", "ready");
-    outcome("Memory reconnected", "Harbor can check seller offers against your rules again.");
+    outcome("Memory reconnected", "💡House can check seller offers against your rules again.");
   }
 
   async function askBuild() {
@@ -1045,7 +1080,7 @@
     }
     if (code === "invalid_session") {
       newConversation();
-      say("harbor", "Harbor couldn’t continue that conversation, so this is a new one. Send your request again.");
+      say("harbor", "💡House couldn’t continue that conversation, so this is a new one. Send your request again.");
     }
     showText("problem", code ? `${code} · ${data.message}` : "The server did not return a usable response.");
     if (code === "memory_disconnected") return disconnected(action === "buy" || action === "test" || action === "voice");
@@ -1057,12 +1092,12 @@
     }
     clearDecision();
     if (code === "too_many_corrections") {
-      outcome("Harbor’s rule history is full", "This demo run keeps up to 20 versions of each rule. Start a new run to keep teaching Harbor.");
+      outcome("💡House’s rule history is full", "This demo run keeps up to 20 versions of each rule. Start a new run to keep teaching 💡House.");
       return;
     }
     if (code === "not_loaded") {
       memoryStatus("Waiting for setup", "off");
-      outcome("Memory isn’t ready", "The marketplace needs access to Cognee before Harbor can place an order.");
+      outcome("Memory isn’t ready", "The marketplace needs access to Cognee before 💡House can place an order.");
       return;
     }
     if (action === "state" || action === "cutoff" || action === "restore" || action === "test") {
@@ -1072,12 +1107,12 @@
     }
     memoryStatus("Check connection", "off");
     const message = {
-      buy: "Harbor couldn’t confirm the order. Check its status before ordering again.",
-      restart: "Harbor couldn’t confirm the rules after restarting. Search again to check memory.",
-      search: "Harbor couldn’t check the directory and your rules. Try searching again.",
-      chat: "Harbor couldn’t finish your request. Try again in the chat.",
+      buy: "💡House couldn’t confirm the order. Check its status before ordering again.",
+      restart: "💡House couldn’t confirm the rules after restarting. Search again to check memory.",
+      search: "💡House couldn’t check the directory and your rules. Try searching again.",
+      chat: "💡House couldn’t finish your request. Try again in the chat.",
     };
-    outcome(code === "memory_busy" ? "Harbor is busy" : "Harbor couldn’t finish",
+    outcome(code === "memory_busy" ? "💡House is busy" : "💡House couldn’t finish",
       message[action] || "Check the connection to the server and try again.");
   }
 
@@ -1090,7 +1125,7 @@
       button.disabled = busy || !connected || (button.dataset.action === "permanent" && button.dataset.usable !== "true");
     }
     byId("btn-buy").disabled = busy || !selected || !connected;
-    // Voice can always be switched off; switching it on needs a connected, idle Harbor.
+    // Voice can always be switched off; switching it on needs a connected, idle 💡House.
     byId("btn-voice").disabled = !voice || (voice.state === "off" && (busy || !connected));
     build.disabled = busy || !connected;
     for (const radio of catalog.querySelectorAll("input")) {
@@ -1127,10 +1162,10 @@
     let finishTimer;
     const pending = {
       buy: "Checking the selected tier and placing your order…",
-      restart: "Restarting Harbor…",
-      cutoff: "Disconnecting Harbor’s memory…",
-      restore: "Reconnecting Harbor’s memory…",
-      test: "Asking Harbor to buy without memory…",
+      restart: "Restarting 💡House…",
+      cutoff: "Disconnecting 💡House’s memory…",
+      restore: "Reconnecting 💡House’s memory…",
+      test: "Asking 💡House to buy without memory…",
       chat: "Reading your message…",
       resume: "Recalling this conversation…",
       permanent: "Making the note permanent…",
@@ -1139,12 +1174,12 @@
       outcome(pending[action], "");
       if (timed) {
         const restarting = action === "restart";
-        if (button) button.textContent = restarting ? "Restarting…" : "Saving…";
+        if (button) setText(button, restarting ? "Restarting…" : "Saving…");
         showText("explanation", restarting
-          ? "Starting a brand-new process and reloading Harbor’s Cognee memory…"
+          ? "Starting a brand-new process and reloading 💡House’s Cognee memory…"
           : action === "permanent"
-            ? "Cognee improve() is distilling this note into Harbor’s long-term memory. This can take a minute…"
-            : "Writing into Harbor’s memory…");
+            ? "Cognee improve() is distilling this note into 💡House’s long-term memory. This can take a minute…"
+            : "Writing into 💡House’s memory…");
         finishTimer = startMemoryTimer(action);
       }
       byId("outcome").scrollIntoView({ block: "nearest" });
@@ -1160,7 +1195,7 @@
     } finally {
       if (talks && voice?.state !== "listening") avatar("telling");
       finishTimer?.();
-      if (timed && button) button.textContent = label;
+      if (timed && button) setText(button, label);
       button?.removeAttribute("aria-busy");
       busy = false;
       controls();

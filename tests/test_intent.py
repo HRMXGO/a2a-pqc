@@ -98,6 +98,7 @@ def _values(text: str) -> dict[str, tuple[str, float]]:
 @pytest.mark.parametrize("text, product, style, depth, lasting", [
     ("I need captions with speaker names for my workshop", "captions", "speakers", "not_mentioned", "not_stated"),
     ("Subtitles for my talk, no speaker names", "captions", "basic", "not_mentioned", "not_stated"),
+    ("LightHouse, find captions with speaker names", "captions", "speakers", "not_mentioned", "not_stated"),
     ("basic WebVTT please", "captions", "basic", "not_mentioned", "not_stated"),
     ("label each speaker in the recording", "captions", "speakers", "not_mentioned", "not_stated"),
     ("Please review our NDA, quick scan", "contract_review", "not_mentioned", "quick_scan", "not_stated"),

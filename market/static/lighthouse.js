@@ -1,4 +1,4 @@
-// Harbor is a single mesh. The lamp, eyes and shadow share the body's draw.
+// The avatar is a single mesh. The lamp, eyes and shadow share the body's draw.
 const design = {
   navy: 0x173366,
   blue: 0x3469cd,
@@ -394,7 +394,7 @@ function mount(canvas) {
     state = name;
     started = performance.now();
     if (state === "listening") {
-      const field = document.querySelector("#query").getBoundingClientRect();
+      const field = document.querySelector("#chat-input").getBoundingClientRect();
       const avatar = area.getBoundingClientRect();
       const dx = field.left + field.width / 2 - avatar.left - avatar.width / 2;
       direction = Math.max(-1, Math.min(1, dx / 140));

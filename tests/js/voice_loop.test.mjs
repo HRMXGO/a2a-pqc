@@ -319,6 +319,9 @@ test("classify reads short answers, stop and permanent; longer requests go to th
   const { HarborVoice } = setup();
   const cases = {
     "yes": "yes", "Yeah, buy it.": "yes", "Sure, go ahead": "yes", "um yes please": "yes",
+    "LightHouse, yes": "yes", "Hey Light House, no": "no", "light house, stop listening": "stop",
+    "LightHouse, make it permanent": "permanent", "LightHouse, captions under four credits": "other",
+    "LightHouse, no, don't buy it": "no",
     "buy Pine, speaker names, four credits": "yes",
     "no": "no", "No thanks": "no", "not now": "no", "cancel": "no",
     "no, I want a contract review under four credits instead": "other",
@@ -327,6 +330,19 @@ test("classify reads short answers, stop and permanent; longer requests go to th
     "under 4 credits please, and not Oak": "other", "": "empty",
   };
   for (const [text, kind] of Object.entries(cases)) assert.equal(HarborVoice.classify(text), kind, text);
+});
+
+test("a spoken address survives the turn and replies and farewells use the spoken name", async () => {
+  const { loop, rec, synth, log, advance } = setup();
+  loop.start();
+  rec().hear("LightHouse, I need captions.");
+  await advance(1100);
+  assert.deepEqual(log.turns, ["LightHouse, I need captions."]);
+  synth.finish();
+  loop.say("💡House saved a rule in Harbor’s memory.");
+  assert.equal(synth.spoken.at(-1), "LightHouse saved a rule in LightHouse’s memory.");
+  loop.stop("💡House stopped listening.");
+  assert.equal(synth.spoken.at(-1), "LightHouse stopped listening.");
 });
 
 test("isEcho needs most heard words in Harbor's line and at least three words", () => {

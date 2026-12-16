@@ -63,23 +63,23 @@ def test_the_page_pins_a_permanent_note_greets_with_it_and_unpins_it(tmp_path: P
     # The pin quotes the buyer's own words, as Cognee kept them, with the time they were said.
     assert re.fullmatch(
         rf"Pinned rule \| {re.escape(content)} \| “From now on always speaker names, up to 4 credits, never Oak” "
-        r"\(your words, \d\d:\d\d\) \| Your latest rule in Harbor’s long-term memory\. New conversations start "
+        r"\(your words, \d\d:\d\d\) \| Your latest rule in 💡House’s long-term memory\. New conversations start "
         r"with it\. \| Unpin",
         pinned["notes"][0],
     )
-    assert any(f"Harbor · Pinned | Pinned: new conversations start with “{content}”." in line for line in pinned["log"])
+    assert any(f"💡House · Pinned | Pinned: new conversations start with “{content}”." in line for line in pinned["log"])
 
     fresh = steps["fresh"]
-    assert fresh["log"] == ["Harbor | I remember: speaker names, max 4 credits, not Oak."]
+    assert fresh["log"] == ["💡House | I remember: speaker names, max 4 credits, not Oak."]
     assert len(fresh["notes"]) == 1 and fresh["notes"][0].startswith("Pinned rule")
 
     applied = steps["applied"]
-    assert applied["log"][0].startswith("Harbor | Starting from your pinned notes.")
+    assert applied["log"][0].startswith("💡House | Starting from your pinned notes.")
     assert applied["query"] == "captions with speaker names"
 
     unpinned = steps["unpinned"]
     assert unpinned["log"][-1] == (
-        f"Harbor · Pinned | Unpinned “{content}”. Your caption rule is back to the brief: basic captions within "
+        f"💡House · Pinned | Unpinned “{content}”. Your caption rule is back to the brief: basic captions within "
         "5 credits (v2); the history stays in Cognee."
     )
     assert not any(note.startswith("Pinned") for note in unpinned["notes"])

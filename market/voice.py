@@ -107,11 +107,11 @@ def spoken_reply(chat: Mapping[str, Any], data: Mapping[str, Any] | None = None)
     """One or two sentences for Harbor to speak after a chat turn, then short memory notes."""
     status = chat.get("status")
     if status in ("clarify", "not_offered"):
-        parts = [str(chat.get("reply") or "")]
+        parts = [str(chat.get("reply") or "").replace("Harbor", "LightHouse").replace("💡House", "LightHouse")]
     elif data is None or data.get("status") == "empty":
         parts = ["No seller offers that right now."]
     elif not isinstance(data.get("decision"), Mapping):
-        parts = ["The sellers are online, but Harbor's memory isn't ready to compare them yet."]
+        parts = ["The sellers are online, but LightHouse's memory isn't ready to compare them yet."]
     else:
         offers = data["decision"].get("offers") or []
         sellers = sorted({o.get("seller_id") for o in offers if o.get("seller_id")})
@@ -146,8 +146,8 @@ def spoken_confirmations(confirmations: Sequence[Mapping[str, Any]]) -> list[str
         elif layer == "long_term" and ok and text.startswith("Replaced your earlier rule"):
             out.append("It replaces your earlier rule, which stays in the history.")
         elif layer == "long_term" and ok:
-            out.append("That was already in Harbor's long-term memory." if text.startswith("Already")
-                       else "Saved to Harbor's long-term memory.")
+            out.append("That was already in LightHouse's long-term memory." if text.startswith("Already")
+                       else "Saved to LightHouse's long-term memory.")
         elif layer == "long_term":
             out.append("I couldn't save that to long-term memory.")
         elif layer == "pinned" and ok:

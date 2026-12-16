@@ -1,4 +1,4 @@
-"""Teaching Harbor from the page happens only in the chat (or by voice), for both products.
+"""Teaching 💡House from the page happens only in the chat (or by voice), for both products.
 
 The page script runs in Node against a minimal DOM built from index.html (tests/page_harness.mjs),
 talking to a real local web app over the chat test market (fake Cognee and session cache, mocked
@@ -33,7 +33,7 @@ def test_what_harbor_remembers_is_read_only_and_the_page_never_saves_a_rule_itse
     memory = html.split('<section class="card memory"', 1)[1].split("</section>", 1)[0]
     assert not re.search(r"<(?:form|input|button|select|textarea|fieldset|label)\b", memory)
     assert 'id="rule-reason"' in memory and 'id="rule-versions"' in memory and 'id="memory-pin-list"' in memory
-    assert "tell Harbor in the chat or by voice" in memory
+    assert "tell 💡House in the chat or by voice" in re.sub(r"<[^>]+>", "", memory)
     testing = html.split('<section class="card testing"', 1)[1].split("</section>", 1)[0]
     assert 'id="btn-restart"' in testing and 'id="btn-cutoff"' in testing
     # /api/feedback stays the chat's internal path and the operators'; the page never calls it.
@@ -50,13 +50,13 @@ def test_the_page_teaches_a_contract_rule_in_the_chat_and_shows_why_in_the_buyer
     steps = result["steps"]
 
     search = steps["search"]
-    assert search["title"] == "Harbor recommends Cedar Contract Review"
+    assert search["title"] == "💡House recommends Cedar Contract Review"
     assert search["label"] == "Review depth"
     assert (search["style"], search["budget"], search["reason"]) == ("Quick risk scan", "Up to 6 credits", None)
     assert search["source"] == (
-        "From your contract brief (B2) in Cognee. Harbor follows your latest rule and keeps the history."
+        "From your contract brief (B2) in Cognee. 💡House follows your latest rule and keeps the history."
     )
-    assert search["versions"] == ["B2 · your contract brief | Quick risk scan, up to 6 credits | Harbor follows this one."]
+    assert search["versions"] == ["B2 · your contract brief | Quick risk scan, up to 6 credits | 💡House follows this one."]
     assert search["history_hidden"] is False and search["pins"] == [] and search["testing_hidden"] is False
     assert "contract_offers_v1" in search["sources"] and "contract_rules_v1" in search["sources"]
 
@@ -73,7 +73,7 @@ def test_the_page_teaches_a_contract_rule_in_the_chat_and_shows_why_in_the_buyer
     assert taught["source"] == "Your correction v1 (replaced your contract brief B2). History in Cognee: B2 · v1 10:00."
     newest, brief = taught["versions"]
     assert re.fullmatch(
-        r"v1 · 10:00 \| Full clause review, up to 6 credits \| " + _said(DEAL_BREAKER) + r" \| Harbor follows this one\.",
+        r"v1 · 10:00 \| Full clause review, up to 6 credits \| " + _said(DEAL_BREAKER) + r" \| 💡House follows this one\.",
         newest,
     )
     assert brief == "B2 · your contract brief | Quick risk scan, up to 6 credits"
@@ -87,14 +87,14 @@ def test_the_page_teaches_a_contract_rule_in_the_chat_and_shows_why_in_the_buyer
     assert re.fullmatch(_said(LOOSER), replaced["reason"])
     v2, v1, _brief = replaced["versions"]
     assert v2.startswith("v2 · 10:00 | Quick risk scan, up to 5 credits | “From now on a quick risk scan")
-    assert v2.endswith("| Harbor follows this one.")
+    assert v2.endswith("| 💡House follows this one.")
     assert re.fullmatch(r"v1 · 10:00 \| Full clause review, up to 6 credits \| " + _said(DEAL_BREAKER), v1)
 
     restarted = steps["restarted"]
     assert restarted["process"] == "Restart · PID 91 → 92"
     assert restarted["versions"] == replaced["versions"] and restarted["reason"] == replaced["reason"]
-    assert restarted["log"][0].startswith("Harbor | Harbor restarted.")
-    assert steps["cut"]["test_button"] == "Ask Harbor to buy a review"
+    assert restarted["log"][0].startswith("💡House | 💡House restarted.")
+    assert steps["cut"]["test_button"] == "Ask 💡House to buy a review"
     assert "spent 0 credits" in steps["refused"]["explanation"]
 
     paths = [c["path"] for c in result["calls"]]

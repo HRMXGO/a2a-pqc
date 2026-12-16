@@ -472,7 +472,7 @@ def test_contract_preferences_are_taught_in_the_conversation_like_captions(tmp_p
         assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [_from_note(
             f"F2 v1 Harbor requires a full contract review within 6 credits for B2, saved {SAVED}.", note["id"]
         )]
-        assert made["chat"]["spoken"].startswith("Saved to Harbor's long-term memory.")
+        assert made["chat"]["spoken"].startswith("Saved to LightHouse's long-term memory.")
         # The deterministic ranking reads it: a quick scan no longer qualifies, in any conversation.
         ranked = await post("ask", {"query": "contract review"})
         assert ranked["decision"]["effective_rule"] == {"mode": "full", "cap": 6}

@@ -1,15 +1,17 @@
 "use strict";
 
-// Talk to Harbor: a hands-free turn-taking loop over the browser's own Web Speech APIs
+// Talk to LightHouse: a hands-free turn-taking loop over the browser's own Web Speech APIs
 // (SpeechRecognition to listen, speechSynthesis to speak). No external scripts, no keys.
 // The loop knows nothing about buying: the page decides what each turn means, and the server
-// enforces every guard on a voice purchase. Muting the mic while Harbor reads back a purchase
-// (and for a short tail after) is the page's half of "Harbor cannot confirm itself".
+// enforces every guard on a voice purchase. Muting the mic while LightHouse reads back a purchase
+// (and for a short tail after) is the page's half of "LightHouse cannot confirm itself".
 (function (root) {
+  // Keep speech and echo detection in sync even for historical memory text.
+  const spoken = (text) => String(text).replace(/💡House|\bHarbor\b/g, "LightHouse");
   const words = (text) => String(text || "").toLowerCase().replace(/’/g, "'").match(/[a-z0-9']+/g) || [];
 
-  // Did the mic hear Harbor's own words? Most of what was heard must be in what Harbor said.
-  // Two words or fewer ("buy it") count as the buyer: a stray echo there can only make Harbor
+  // Did the mic hear LightHouse's own words? Most of what was heard must be in what LightHouse said.
+  // Two words or fewer ("buy it") count as the buyer: a stray echo there can only make LightHouse
   // read a purchase back, never confirm one.
   function isEcho(heard, said) {
     const h = words(heard);
@@ -26,7 +28,10 @@
 
   // What a spoken turn means to the conversation, before it goes anywhere.
   function classify(text) {
-    const norm = words(text).join(" ").replace(FILLER, "");
+    // Strip an optional address for classification only. The server still
+    // receives the complete transcript when checking a purchase read-back.
+    const norm = words(text).join(" ").replace(FILLER, "")
+      .replace(/^(?:(?:hey|hi|ok|okay) )?light ?house\b */, "").replace(FILLER, "");
     if (!norm) return "empty";
     if (STOP_RE.test(norm)) return "stop";
     if (PERMANENT_RE.test(norm)) return "permanent";
@@ -40,7 +45,7 @@
     return (win && (win.SpeechRecognition || win.webkitSpeechRecognition)) || null;
   }
 
-  // States: off, listening, thinking, speaking (muted while Harbor reads back a purchase).
+  // States: off, listening, thinking, speaking (muted while LightHouse reads back a purchase).
   function createLoop(opts) {
     const {
       Recognition,
@@ -53,7 +58,7 @@
       lang = "en-US",
       pauseMs = 1300,   // send the turn after this much quiet
       tailMs = 900,     // keep the mic muted this long after a muted line ends
-      echoMs = 1500,    // ignore Harbor's own words this long after it stops speaking
+      echoMs = 1500,    // ignore LightHouse's own words this long after it stops speaking
       setTimer = (fn, ms) => setTimeout(fn, ms),
       clearTimer = (id) => clearTimeout(id),
       now = () => Date.now(),
@@ -129,7 +134,7 @@
       const echoOf = state === "speaking" ? saying : now() < saidUntil ? lastSaid : "";
       if (echoOf && isEcho(candidate, echoOf)) {
         interim = "";
-        return;  // the mic heard Harbor, not the buyer
+        return;  // the mic heard LightHouse, not the buyer
       }
       finals = `${finals} ${fresh}`.trim();
       if (state === "speaking") {
@@ -166,7 +171,7 @@
     }
 
     function speak(reply) {
-      const text = reply && reply.text ? String(reply.text) : "";
+      const text = reply && reply.text ? spoken(reply.text) : "";
       if (state === "off") return;
       if (!text) {
         listen();
@@ -175,8 +180,8 @@
       clearTimer(tailTimer);
       clearTurn();
       muted = Boolean(reply.mute);
-      // Muted: no mic at all while Harbor reads back a purchase. Otherwise the mic stays on
-      // so the buyer can interrupt, and an echo filter drops Harbor's own words.
+      // Muted: no mic at all while LightHouse reads back a purchase. Otherwise the mic stays on
+      // so the buyer can interrupt, and an echo filter drops LightHouse's own words.
       if (muted) micOff();
       else micOn();
       saying = text;
@@ -194,7 +199,7 @@
           return;
         }
         // The mic was off for the whole line and stays off for the tail, so no echo can follow.
-        // The buyer's confirmation repeats Harbor's words on purpose: never filter it as an echo.
+        // The buyer's confirmation repeats LightHouse's words on purpose: never filter it as an echo.
         lastSaid = "";
         saidUntil = 0;
         report({ tail: true });
@@ -221,7 +226,7 @@
       saying = "";
       setState("off");
       if (farewell) {
-        const bye = new Utterance(farewell);
+        const bye = new Utterance(spoken(farewell));
         bye.lang = lang;
         synth.speak(bye);
       }

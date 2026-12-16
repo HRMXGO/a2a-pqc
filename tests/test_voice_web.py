@@ -282,7 +282,7 @@ def test_the_existing_purchase_checks_still_refuse_and_release_the_reservation(t
         market.client.discover.return_value = [r for r in market.client.discover.return_value if r["record_id"] != "P1"]
         refused = await post("voice/confirm", {"session_id": sid, "challenge_id": voice["challenge_id"], "transcript": PHRASE}, 409)
         assert refused["status"] == "refused" and refused["purchase_status"] == "refused"
-        assert refused["voice"]["spoken"] == "Harbor didn't buy it: the offer no longer meets your rules. Nothing was spent."
+        assert refused["voice"]["spoken"] == "LightHouse didn't buy it: the offer no longer meets your rules. Nothing was spent."
         assert refused["decision"]["selected"] is None
         assert _orders(market) == 0 and await guard.ledger.spent(sid) == 0
 

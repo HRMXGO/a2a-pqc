@@ -115,14 +115,14 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                 async with sess.get(f"{base_url}/") as r:
                     assert r.status == 200
                     html = await r.text()
-                    assert "You are the buyer. Harbor is your AI buying agent." in html
-                    assert "<title>A2A SS Marketplace*</title>" in html
+                    assert "You are the buyer. 💡House is your AI buying agent." in re.sub(r"<[^>]+>", "", html)
+                    assert "<title>A2A SS Marketplace* · LightHouse</title>" in html
                     assert "A2A SS Marketplace*<small>* A2A Secure and Smart Marketplace.</small>" in html
                     assert "Caption Desk" not in html
-                    assert "Tell Harbor what you need." in html
+                    assert "Tell 💡House what you need." in html
                     assert 'placeholder="Workshop captions or contract review"' in html
                     assert "value=" not in html.split('<input id="query"', 1)[1].split(">", 1)[0]
-                    assert 'id="sidebar" aria-label="Your order and what Harbor remembers" hidden' in html
+                    assert 'id="sidebar" aria-label="Your order and what LightHouse remembers" hidden' in html
                     # Keep the ticking clock outside the live status announcement.
                     assert 'id="progress-time" role="timer" aria-live="off" hidden' in html
                     assert 'id="duration" hidden' in html
@@ -130,19 +130,23 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     for control, label in {
                         "search": "Search",
                         "buy": "Buy selected tier",
-                        "restart": "Restart Harbor",
+                        "restart": "Restart 💡House",
+                        "voice": "Talk to 💡House",
                         "cutoff": "Cut memory",
                         "restore": "Reconnect memory",
                         "build": "Ask about our build",
                     }.items():
-                        assert re.search(rf'<button [^>]*id="btn-{control}"[^>]*>{label}</button>', html)
+                        button = re.search(rf'<button [^>]*id="btn-{control}"[^>]*>(.*?)</button>', html)
+                        assert button and re.sub(r"<[^>]+>", "", button[1]) == label
+                        if "💡House" in label:
+                            assert f'aria-label="{label.replace("💡House", "LightHouse")}"' in button[0]
                     assert 'id="btn-download"' in html and "Download .vtt" in html
                     assert 'id="search-form"' in html
                     # Harbor is taught only in the chat or by voice: What Harbor remembers is read-only.
                     memory = html.split('<section class="card memory"', 1)[1].split("</section>", 1)[0]
                     assert not re.search(r"<(?:form|input|button|select|textarea|fieldset)\b", memory)
                     for gone in ("feedback-form", "btn-change", "btn-feedback", "cap-input", "caption-style",
-                                 "review-depth", "depth-hint", "Change my preferences", "Save to Harbor’s memory"):
+                                 "review-depth", "depth-hint", "Change my preferences", "Save to 💡House’s memory"):
                         assert gone not in html
                     for shown in ('id="rule-reason"', 'id="rule-versions"', 'id="memory-pin-list"', 'id="teach-hint"'):
                         assert shown in memory
@@ -165,10 +169,10 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert "too_many_corrections" in js and "not_loaded" in js
                     assert "conflicting_correction" not in js
                     assert "No selling agents are available" in js
-                    assert "Ask Harbor to buy captions" in js and "Ask Harbor to buy a review" in js
+                    assert "Ask 💡House to buy captions" in js and "Ask 💡House to buy a review" in js
                     assert "sample NDA" in js and "findings table" in js
                     assert "next step" not in js
-                    assert "Starting a brand-new process and reloading Harbor’s Cognee memory" in js
+                    assert "Starting a brand-new process and reloading 💡House’s Cognee memory" in js
                     assert "performance.now()" in js and "clearInterval(" in js
                     assert 'radio.type = "radio"' in js and "tier.breakdown" in js
                     for gone in ("feedback-form", "btn-change", "canSavePreferences", "captionStyle", "reviewDepth"):

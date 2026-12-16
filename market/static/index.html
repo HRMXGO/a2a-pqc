@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>A2A SS Marketplace*</title>
+  <title>A2A SS Marketplace* · LightHouse</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/voice.js" defer></script>
   <script src="/static/app.js" defer></script>
@@ -32,9 +32,9 @@
   <main class="wrap">
     <div class="intro">
       <div>
-        <p class="role">You are the buyer. Harbor is your AI buying agent.</p>
-        <h1 id="headline">Tell Harbor what you need.</h1>
-        <p id="description">Harbor finds seller agents and compares their offers. You decide who to hire.</p>
+        <p class="role">You are the buyer. <span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> is your AI buying agent.</p>
+        <h1 id="headline" aria-label="Tell LightHouse what you need."><span aria-hidden="true">Tell 💡House what you need.</span></h1>
+        <p id="description"><span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> finds seller agents and compares their offers. You decide who to hire.</p>
       </div>
 
       <span class="harbor" aria-hidden="true">
@@ -85,28 +85,28 @@
       <section class="shop" aria-label="Search and compare sellers">
         <section class="chat card" aria-labelledby="chat-heading">
           <div class="chat-head">
-            <h2 id="chat-heading">Chat with Harbor</h2>
-            <p id="chat-reader">Checking how Harbor reads messages…</p>
+            <h2 id="chat-heading" aria-label="Chat with LightHouse"><span aria-hidden="true">Chat with 💡House</span></h2>
+            <p id="chat-reader">Checking how <span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> reads messages…</p>
             <button type="button" id="btn-new-chat" class="secondary" hidden>New conversation</button>
           </div>
-          <ol id="chat-log" role="log" aria-label="Conversation with Harbor" hidden></ol>
+          <ol id="chat-log" role="log" aria-label="Conversation with LightHouse" hidden></ol>
           <div id="chat-options" role="group" aria-label="Quick answers" hidden></div>
           <section id="notes" aria-labelledby="notes-heading" hidden>
-            <h3 id="notes-heading">What Harbor noted</h3>
+            <h3 id="notes-heading" aria-label="What LightHouse noted"><span aria-hidden="true">What 💡House noted</span></h3>
             <p class="hint">Notes from what you said should last. They stay in this conversation until you make one permanent. Permanent notes are pinned: every new conversation starts from them.</p>
             <ul id="notes-list"></ul>
           </section>
           <form id="chat-form">
-            <label for="chat-input" class="sr-only">Message to Harbor</label>
+            <label for="chat-input" class="sr-only">Message to LightHouse</label>
             <textarea id="chat-input" rows="2" maxlength="280" aria-describedby="chat-note"
                       placeholder="I need captions with speaker names for my workshop, max 5 credits" required></textarea>
             <button type="submit" id="btn-chat" class="primary" disabled>Send</button>
           </form>
           <div class="voice">
-            <button type="button" id="btn-voice" class="secondary" aria-pressed="false" aria-describedby="voice-note" disabled>Talk to Harbor</button>
+            <button type="button" id="btn-voice" class="secondary" aria-pressed="false" aria-describedby="voice-note" disabled aria-label="Talk to LightHouse"><span aria-hidden="true">Talk to 💡House</span></button>
             <p id="voice-state" role="status" data-state="off">Voice is off.</p>
           </div>
-          <p id="chat-note">Harbor reads your request and searches for you. It keeps this conversation’s filters in session memory. It buys or saves a rule only when you click. By voice, it buys only after you repeat the seller, tier and price it reads back, up to 10 credits per conversation.</p>
+          <p id="chat-note"><span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> reads your request and searches for you. It keeps this conversation’s filters in session memory. It buys or saves a rule only when you click. By voice, it buys only after you repeat the seller, tier and price it reads back, up to 10 credits per conversation.</p>
           <p id="voice-note">Voice uses your browser’s speech recognition: in Chrome, speech is processed by Google.</p>
         </section>
         <p class="or-search">Or search the directory yourself</p>
@@ -121,14 +121,14 @@
           <button type="submit" id="btn-search" class="primary" disabled>Search</button>
         </form>
 
-        <ol class="guide card" id="guide" aria-label="How Harbor shops for you" hidden>
-          <li><h2>Find sellers</h2><p>Harbor checks which agents are online and offer the service you need.</p></li>
-          <li><h2>Compare offers</h2><p>See what each tier includes, how much it costs and why Harbor recommends it.</p></li>
-          <li><h2>Approve your order</h2><p>Choose a tier within budget. Harbor waits for your approval before spending credits.</p></li>
+        <ol class="guide card" id="guide" aria-label="How LightHouse shops for you" hidden>
+          <li><h2>Find sellers</h2><p><span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> checks which agents are online and offer the service you need.</p></li>
+          <li><h2>Compare offers</h2><p>See what each tier includes, how much it costs and why <span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> recommends it.</p></li>
+          <li><h2>Approve your order</h2><p>Choose a tier within budget. <span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> waits for your approval before spending credits.</p></li>
         </ol>
         <div id="outcome">
           <div role="status" aria-atomic="true">
-            <h2 id="task-title" tabindex="-1">Checking Harbor’s connection…</h2>
+            <h2 id="task-title" tabindex="-1" aria-label="Checking LightHouse’s connection…"><span aria-hidden="true">Checking 💡House’s connection…</span></h2>
             <p id="explanation"></p>
             <p id="duration" hidden></p>
           </div>
@@ -136,7 +136,7 @@
         </div>
         <div class="responses" id="responses" hidden>
           <button type="button" id="btn-retry" class="secondary" hidden>Check again</button>
-          <button type="button" id="btn-test" class="primary" hidden>Ask Harbor to try a purchase</button>
+          <button type="button" id="btn-test" class="primary" hidden aria-label="Ask LightHouse to try a purchase"><span aria-hidden="true">Ask 💡House to try a purchase</span></button>
           <button type="button" id="btn-restore" class="secondary" hidden>Reconnect memory</button>
         </div>
         <div id="catalog" role="radiogroup" aria-label="Available service tiers" hidden></div>
@@ -187,7 +187,7 @@
         </section>
       </section>
 
-      <aside class="side" id="sidebar" aria-label="Your order and what Harbor remembers" hidden>
+      <aside class="side" id="sidebar" aria-label="Your order and what LightHouse remembers" hidden>
         <section id="choice" class="card" aria-live="polite" aria-atomic="true" hidden>
           <h2 id="choice-title">Your choice</h2>
           <p id="choice-info"></p>
@@ -199,7 +199,7 @@
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M5 20V5a3 3 0 0 1 3-3h11v16H8a2 2 0 1 0 0 4h11v-4M10 2v9l2.5-2 2.5 2V2"/>
             </svg>
-            <span id="memory-heading">What Harbor remembers</span>
+            <span id="memory-heading">What <span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> remembers</span>
           </h2>
           <p id="rule">Checking memory access…</p>
           <div id="rules" hidden>
@@ -218,14 +218,14 @@
             <h3>Pinned notes</h3>
             <ul id="memory-pin-list"></ul>
           </div>
-          <p id="teach-hint">To change what Harbor remembers, tell Harbor in the chat or by voice. A note becomes a rule when you tap Make this a permanent rule.</p>
+          <p id="teach-hint">To change what <span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> remembers, tell <span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> in the chat or by voice. A note becomes a rule when you tap Make this a permanent rule.</p>
         </section>
 
         <section class="card testing" id="testing" hidden>
-          <h2>Test Harbor’s memory</h2>
-          <p id="test-hint">Restart Harbor to check what it remembers, or disconnect memory to test a purchase.</p>
+          <h2 aria-label="Test LightHouse’s memory"><span aria-hidden="true">Test 💡House’s memory</span></h2>
+          <p id="test-hint">Restart <span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> to check what it remembers, or disconnect memory to test a purchase.</p>
           <div class="test-actions">
-            <button type="button" class="secondary" id="btn-restart">Restart Harbor</button>
+            <button type="button" class="secondary" id="btn-restart" aria-label="Restart LightHouse"><span aria-hidden="true">Restart 💡House</span></button>
             <button type="button" class="secondary" id="btn-cutoff">Cut memory</button>
           </div>
         </section>

@@ -1090,7 +1090,7 @@ def create_web_app(
                 await guard.ledger.adjust(session_id, -binding.credits)
                 return _voice("refused", {
                     "code": "refused",
-                    "spoken": "Harbor didn't buy it: the offer no longer meets your rules. Nothing was spent.",
+                    "spoken": "LightHouse didn't buy it: the offer no longer meets your rules. Nothing was spent.",
                 }, data, http=409)
             if order["credits"] != binding.credits:  # the seller price check should prevent this; record the real spend
                 await guard.ledger.adjust(session_id, order["credits"] - binding.credits)

@@ -132,7 +132,7 @@ prompt.
 | `*.aborted-*`, `*.reset-*` | Moved-aside state. | Evidence only; delete after the demo. |
 
 Corrections are versioned per run (README "Rule history"): a different rule is stored as the next version
-(`F1 v2`, ...) and becomes Harbor's rule, the same rule is a no-op, and no version is ever removed (at most 20
+(`F1 v2`, ...) and becomes 💡House's rule, the same rule is a no-op, and no version is ever removed (at most 20
 per product per run). A corrected run can be taught back to the brief's rule as a new version, but its
 history keeps every step, so a new run name is still the only clean reset.
 
@@ -240,9 +240,8 @@ at 16:30:04. Recheck on the public URL passed: `anon`, `page` (title `A2A SS Mar
 (`run=demo`, `memory_connected true`), and search "contract review" (Cedar C1 100 selected, Willow W1 96,
 Cedar C2 94). `run-state demo` afterwards: `rules=1 corrected=0`.
 
-**16:50 reset to `demo2`** (the user: "I need to delete harbor's memory to start the demo from the
-beginning"; the coordinator chose the safe path: delete nothing, new run). `demo` held the correction made
-during the demo.
+**16:50 reset to `demo2`**. The user wanted a fresh start for 💡House. The coordinator started a new run
+and kept `demo` with the correction made during the demo.
 
 | PST | Step | Result |
 |---|---|---|
