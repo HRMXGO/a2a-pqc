@@ -103,6 +103,9 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert 'placeholder="Workshop captions or contract review"' in html
                     assert "value=" not in html.split('<input id="query"', 1)[1].split(">", 1)[0]
                     assert 'id="sidebar" aria-label="Your order and preferences" hidden' in html
+                    # Keep the ticking clock outside the live status announcement.
+                    assert 'id="progress-time" role="timer" aria-live="off" hidden' in html
+                    assert 'id="duration" hidden' in html
                     assert 'maxlength="120"' in html
                     for control, label in {
                         "search": "Search",
@@ -132,6 +135,9 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert not re.search(r"<style\b|\s(?:style|on\w+)=|<script(?![^>]*\bsrc=)", html, re.I)
                 async with sess.get(f"{base_url}/static/style.css") as r:
                     assert r.status == 200
+                    css = await r.text()
+                    assert "prefers-reduced-motion: no-preference" in css
+                    assert 'button[aria-busy="true"]::before' in css
                 async with sess.get(f"{base_url}/static/app.js") as r:
                     assert r.status == 200
                     js = await r.text()
@@ -143,6 +149,9 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert "Ask Harbor to buy captions" in js and "Ask Harbor to buy a review" in js
                     assert "sample NDA" in js and "findings table" in js
                     assert "Remembering legal preferences in Cognee is the next step." in js
+                    assert "Writing your rule into Cognee graph memory" in js
+                    assert "Starting a brand-new process and reloading Harbor’s Cognee memory" in js
+                    assert "performance.now()" in js and "clearInterval(" in js
                     assert 'radio.type = "radio"' in js and "tier.breakdown" in js
                     assert "captionStyle.value = currentCaptionStyle" in js
                     assert 'captionStyle.value === "speakers"' in js

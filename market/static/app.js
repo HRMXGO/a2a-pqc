@@ -16,6 +16,7 @@
   let selected = null;
   let searched = "";
   let lastOrder = null;
+  let downloadNotice;
   let canChange = false;
   let currentCaptionStyle = "basic";
   let namedPrice = null;
@@ -40,6 +41,7 @@
   function outcome(title, description) {
     byId("guide").hidden = true;
     byId("outcome").hidden = false;
+    showText("duration", "");
     showText("task-title", title);
     showText("explanation", description);
   }
@@ -216,6 +218,7 @@
   }
 
   function showOrder(order, example = false) {
+    clearTimeout(downloadNotice);
     byId("captions").hidden = !order && !example;
     byId("receipt").hidden = !order;
     showText("caption-heading", order ? "Delivered captions" : "Sample captions");
@@ -479,9 +482,8 @@
   }
 
   async function restart() {
-    clearDecision();
-    outcome("Restarting Harbor…", "The new buyer will check your saved preferences in Cognee.");
     const data = await apiPost("/api/restart-buyer");
+    clearDecision();
     showText("process-change", `Restart · PID ${data.old_pid} → ${data.new_pid}`);
     if (data.cutoff) return disconnected();
     if (!data.recalled) throw new Error("Recall failed", { cause: data.recall_error });
@@ -558,20 +560,50 @@
     }
   }
 
+  // Measure what the buyer waited, including network time, without guessing
+  // the server's progress. Only the final duration is announced to readers.
+  function startMemoryTimer(action) {
+    const start = performance.now();
+    const tick = () => showText("progress-time", `${((performance.now() - start) / 1000).toFixed(1)} s elapsed`);
+    tick();
+    const timer = setInterval(tick, 100);
+    return () => {
+      clearInterval(timer);
+      const ms = performance.now() - start;
+      const elapsed = ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+      showText("progress-time", "");
+      showText("duration", `${action === "restart" ? "Restart" : "Save"} · ${elapsed} elapsed`);
+    };
+  }
+
   async function run(action, operation) {
     if (busy) return;
     busy = true;
     controls();
     showText("problem", "");
+    const button = byId(`btn-${action === "state" ? "retry" : action}`);
+    button.setAttribute("aria-busy", "true");
+    const timed = action === "feedback" || action === "restart";
+    const label = button.textContent;
+    let finishTimer;
     const pending = {
       buy: "Checking the selected tier and placing your order…",
-      feedback: "Saving your preferences in Cognee…",
+      restart: "Restarting Harbor…",
+      feedback: "Saving your preferences…",
       cutoff: "Disconnecting Harbor’s memory…",
       restore: "Reconnecting Harbor’s memory…",
       test: "Asking Harbor to buy without memory…",
     };
     if (pending[action]) {
       outcome(pending[action], "");
+      if (timed) {
+        const restarting = action === "restart";
+        button.textContent = restarting ? "Restarting…" : "Saving…";
+        showText("explanation", restarting
+          ? "Starting a brand-new process and reloading Harbor’s Cognee memory…"
+          : "Writing your rule into Cognee graph memory…");
+        finishTimer = startMemoryTimer(action);
+      }
       byId("outcome").scrollIntoView({ block: "nearest" });
     }
     if (action === "build") showText("build-answer", "Looking up the build decision…");
@@ -580,6 +612,9 @@
     } catch (error) {
       showFailure(action, error);
     } finally {
+      finishTimer?.();
+      if (timed) button.textContent = label;
+      button.removeAttribute("aria-busy");
       busy = false;
       controls();
       if (action !== "state" && action !== "build") {
@@ -633,6 +668,11 @@
     link.download = `harbor-${lastOrder.seller_id}-${lastOrder.mode}${review ? "-review.txt" : ".vtt"}`;
     link.click();
     URL.revokeObjectURL(link.href);
+    showText("download-label", "Download requested");
+    clearTimeout(downloadNotice);
+    downloadNotice = setTimeout(() => {
+      showText("download-label", review ? "Download review" : "Download .vtt");
+    }, 1600);
   });
 
   run("state", loadState);

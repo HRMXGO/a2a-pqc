@@ -85,9 +85,13 @@
           <li><h2>Compare offers</h2><p>See what each tier includes, how much it costs and why Harbor recommends it.</p></li>
           <li><h2>Approve your order</h2><p>Choose a tier within budget. Harbor waits for your approval before spending credits.</p></li>
         </ol>
-        <div id="outcome" role="status" aria-atomic="true">
-          <h2 id="task-title" tabindex="-1">Checking Harbor’s connection…</h2>
-          <p id="explanation"></p>
+        <div id="outcome">
+          <div role="status" aria-atomic="true">
+            <h2 id="task-title" tabindex="-1">Checking Harbor’s connection…</h2>
+            <p id="explanation"></p>
+            <p id="duration" hidden></p>
+          </div>
+          <p id="progress-time" role="timer" aria-live="off" hidden></p>
         </div>
         <div class="responses" id="responses" hidden>
           <button type="button" id="btn-retry" class="secondary" hidden>Check again</button>
@@ -109,7 +113,7 @@
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
               </svg>
-              <span id="download-label">Download .vtt</span>
+              <span id="download-label" aria-live="polite">Download .vtt</span>
             </button>
           </div>
           <p id="caption-info">A WebVTT file pairs each line with its start and end time.</p>
