@@ -3,8 +3,8 @@
 Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. Implementer: AGYBLD (Caption Desk,
 `plans/codex/a2a_market_build_state_20261215_121457.md`, handoff `plans/codex/a2a_market_handoff_20261215_121457.md:195-205`).
 
-Status 15:49 PST, 2026-12-15: **demo live.** The sandbox serves main `07907ad324f72bd711a3c6a0c0d1f4c9c7d5c6d6`
-(UIX caption-style fix, UI only) on the fresh, never-corrected run `MARKET_RUN=demo`, which was loaded from
+Status 16:05 PST, 2026-12-15: **demo live.** The sandbox serves main `d10aa3f275b69833383ceefe906180fed29e87a6`
+(UIX rename to "A2A SS Marketplace" and the caption-style fix, UI only) on the fresh, never-corrected run `MARKET_RUN=demo`, which was loaded from
 `6b2a29e` (UIX new UI, live directory and Oak; CRX contract-review sellers, Trail 27; FIXF decision
 checkpoint, Trail 22). `stage` stays the corrected rehearsal store. Every
 read-only check passed; see "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4,
@@ -15,7 +15,7 @@ trail_8_9_10 I2) are in Trails 23-25.
 | Item | Value |
 |---|---|
 | Public URL | Not recorded in the repo. Print it with `deploy/luxor_deploy.sh url`. The coordinator has it. `GET /health` is open; everything else needs the demo Basic Auth. |
-| Release | `07907ad324f72bd711a3c6a0c0d1f4c9c7d5c6d6` on `MARKET_RUN=demo` (previous release `6b2a29e`, for rollback). `4fb0139` served `stage` at P8. |
+| Release | `d10aa3f275b69833383ceefe906180fed29e87a6` on `MARKET_RUN=demo` (previous release `07907ad`, for rollback). `4fb0139` served `stage` at P8. |
 | Sandbox | name `a2a-pqc` (id: `luxor sandbox get a2a-pqc`; not recorded here), 2 vCPU / 4096 MB / 10 GiB, created 12:30 PST |
 | Lifetime | `timeout_at` 2026-12-16 20:30 UTC (24h, not sticky). After that it pauses, keeping disk and memory. |
 | Credits | $100.00 in event credits and $0 paid at 12:30. Spend was $0.02 by 12:37. No payment, top-up or upgrade. |
@@ -202,6 +202,13 @@ offline suite passed (295). A normal `deploy` kept the saved config (`run=demo`)
 feedback; the app restarted once (about 6 s). Recheck on the public URL: `anon`, `page`, and the three
 searches passed with the same scores as above. `run-state demo` was identical before and after
 (`rules=1 corrected=0`). The served `index.html`, `app.js` and `style.css` match `07907ad` byte for byte.
+
+**16:05 code-only redeploy of `d10aa3f`** (UIX: visible brand renamed to "A2A SS Marketplace";
+`market/static/index.html` only; `/health` app id still `caption-market`). Same gate and procedure. The
+recheck passed with `--expect-title="A2A SS Marketplace"` (served title `A2A SS Marketplace*`), the three
+searches gave the same scores, `run-state demo` was identical before and after, and the served
+`index.html` matches `d10aa3f` byte for byte. The verifier's page title and app id are parameters since
+Trail #32, so a rename no longer fails the page check.
 
 A code-only redeploy onto a loaded run: `DEPLOY_REF=<sha> deploy/luxor_deploy.sh` (no `START_CMD` or
 `APP_EXTRA_ENV` needed; the saved config keeps the run), then the read-only recheck and `run-state`. If the
