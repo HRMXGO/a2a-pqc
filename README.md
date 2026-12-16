@@ -41,6 +41,24 @@ Harbor sends `market/samples/sample_mutual_nda.txt` inside the sealed order. Thi
 
 Captions are unchanged. A search with no matching service (for example "boba tea nearby") still lists no sellers. The new sellers need their own keys and TLS leaves, so a run made before this change must be replaced with a fresh `init`, `load` and `load-build`.
 
+## Chat with Harbor (natural-language requests)
+
+Above the search box, the buyer can type a request in plain words, for example `I need captions with speaker names for my workshop, max 5 credits`. `POST /api/chat` (`market/intent.py`, `market/web.py`) reads it in three steps:
+
+1. **What you asked for.** With a `GEMINI_API_KEY`, Google's **Gemini Decision 2** (`gemini-decision-2`, Decisions API `v1beta`) answers four fixed questions, and each answer comes with a confidence: product (captions, contract review, not offered here), caption style (basic, speaker names, not mentioned), contract depth (quick scan, full review, not mentioned) and whether to remember the request as a rule (yes or no). Without a key, or when the call fails, fixed keyword rules answer the same four questions offline.
+2. **The budget.** A deterministic number parser reads the budget (`max 5 credits`, `up to four credits`, `under 6 credits`, `≤ 5`). The model never reads numbers. Budgets are whole credits from 1 to 99; two different budgets or a fraction get a question instead.
+3. **Ask or search.** If an answer Harbor needs is below **0.7** confidence, Harbor asks one clarifying question with quick-reply buttons instead of guessing, and contacts no seller. Otherwise it runs the existing search with a fixed query for that product and style, plus the budget.
+
+The reply shows which parser answered, its measured latency, how sure it was of each answer, and the words the budget came from. The decision timeline gets a **Read your message** step.
+
+**What the model never does:** it never scores offers, never buys and never writes memory. Ranking stays the existing deterministic code (`_rank_matches` in `market/buyer.py`). A chat budget can only tighten the cap: Harbor uses the lower of your budget and the remembered rule (or the 6-credit contract brief), and **Buy** checks the same budget again on the server. `/api/ask` and `/api/buy` accept the same optional `budget` (an integer from 1 to 99). When you ask Harbor to remember speaker names as your rule (the one correction the F1 memory grammar can hold), the chat only fills in the **What Harbor remembers** form. Nothing is saved until you click **Save to Harbor's memory**, which goes through the existing `/api/feedback` validation.
+
+**The Gemini key:** add `GEMINI_API_KEY=<Google AI Studio key>` to the repo `.env` (mode `0600`, never committed). `serve` reads it from that file only, never from the process environment. Harbor builds the client with that key, `vertexai=False`, the fixed base URL `https://generativelanguage.googleapis.com/`, a 4 s timeout and a single attempt with no retries, so environment overrides the SDK would otherwise honour (base URL, Vertex, record and replay) have no effect. The key travels only in the `x-goog-api-key` header of that request and is never logged. `GEMINI_API_KEY` and `GOOGLE_API_KEY` are removed from the buyer worker's environment and from the Cognee environment; the Trail #8 guard still rejects the unsafe overrides. If Google refuses the key (401, 403, 404 or an invalid key), Harbor uses keyword rules for the rest of the run and says so in one line, for example "Gemini Decision 2 isn't available for this API key, so Harbor used keyword rules." A timeout, rate limit or server error falls back for that message only. Logs record only the error code and exception class.
+
+**Measured:** one approved live call (2026-12-15) read the example above as captions (0.994), speaker names (0.995), no contract depth (0.994) and don't remember (0.992). The number parser read 5 credits. The call took 630.8 ms, including the first SDK import and client build. `serve` now builds the client at startup, so the first message no longer pays that one-time cost; warm latency has not been measured. Keyword rules answer in under 0.1 ms. The tests (`tests/test_intent.py`, `tests/test_chat_web.py`, `tests/test_chat_isolation.py`) run offline: a mocked Decisions client, plus the real SDK against an in-process mock transport that checks the URL, header and request body.
+
+**Dependency:** `google-genai==3.10.0` (the Decisions API needs SDK 3.2 or later). Every google-genai 3.x requires `tenacity<9.2.0`, so installing it moves tenacity from 9.2.1 to 9.1.4. cognee needs `tenacity>=9.0.0` and dlt `>=8.0.2`, so `pip check` stays clean.
+
 ## Entire Build Decision Story (M4)
 
 - **Decision checkpoint:** `01M9XVCCJDESHFF8V6NTQWWMRK` (Trail #12, commit `cc12135`, files `README.md`, `market/__init__.py`, `market/memory.py`, `tests/test_orjson_advisory.py`). Its own session transcript holds the whole story.
@@ -64,6 +82,8 @@ EMBEDDING_PROVIDER=fastembed
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 EMBEDDING_DIMENSIONS=384
 ```
+
+Optional, for **Chat with Harbor**: add `GEMINI_API_KEY=<Google AI Studio key>` to the same file. Without it the chat reads messages with keyword rules.
 
 Install into a private virtualenv (`umask 077`):
 
@@ -93,6 +113,8 @@ python -m market serve
 
 Open `http://127.0.0.1:8000` (exposed mode `HOST=0.0.0.0` requires `MARKET_DEMO_PASSWORD` for HTTP Basic Auth; only `GET /health` is unauthenticated and returns `{"status": "ok", "app": "caption-market", ...}`; the page reads the persisted Cognee cutoff from the authenticated `GET /api/state` on load, so a reload never inverts the memory toggle).
 
+Type a request into **Chat with Harbor**, for example `I need captions with speaker names for my workshop, max 5 credits`, or search the directory yourself below it.
+
 CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = refused `no_eligible_seller` or argparse usage):
 - `python -m market ask` — live Cognee recall, returned source IDs & ranking
 - `python -m market buy --launch-peers` — live Cognee recall + encrypted A2A order + validated WebVTT
@@ -113,7 +135,7 @@ git diff --check
 
 `tests/test_restart.py` makes paid live Cognee and Anthropic calls, so it is skipped unless `MARKET_LIVE_E2E=1` is set: a bare `pytest -q` stays offline. The live proof counts only when that command prints `1 passed`; `1 skipped` means the variable was not set and nothing was proved.
 
-- **Offline + multi-process loopback suite:** **163 passed, 1 skipped** (`tests/test_restart.py` gated by `MARKET_LIVE_E2E=1`), **91.69% total statement coverage** (every module `>= 89%`), **0 Bandit findings**, **`pip check` clean**, **`pip-audit` clean under documented 4-ID SCA exception**, **`DLT_USE_JSON=simplejson` verified** (`0` `dlt.common.json._orjson` imports, `1` `dlt.common.json._simplejson` import), and **Luxor deployment contract verified** (`tests/test_luxor_contract.py`, `tests/test_web_t7_fixes.py`).
+- **Offline + multi-process loopback suite:** **398 passed, 1 skipped** (`tests/test_restart.py` gated by `MARKET_LIVE_E2E=1`), **93.96% total statement coverage** (every module `>= 89%`), **0 Bandit findings**, **`pip check` clean**, **`pip-audit` clean under documented 4-ID SCA exception**, **`DLT_USE_JSON=simplejson` verified** (`0` `dlt.common.json._orjson` imports, `1` `dlt.common.json._simplejson` import), and **Luxor deployment contract verified** (`tests/test_luxor_contract.py`, `tests/test_web_t7_fixes.py`).
 - **Live M1–M5 integration (`tests/test_restart.py`):** **1 passed** against live Anthropic Opus 5.5 + FastEmbed MiniLM 384d + Cognee 1.6.13 across 5 separate OS PIDs (`load` `54984` → `ask1` `55183` → `buy1` `55218` → `buy2` `55299` → `ask_build` `55494`), seeds deleted after load, 3 distinct dataset UUIDs, **12 real `graph_edge` links**, verified Mint → feedback → Pine switch, verified `01M9XPYBVCY5ZFYDPGT8AR18EP` recall, and M5 missing-store ablation refusing with **0 relay requests**.
 - **Live browser walkthrough (`p2lprobe`, `http://127.0.0.1:8010`):** Verified Mint buy, real graph-link click, live F1 write, **Restart buyer** changing OS PID (`56453 → 56930`), Pine buy (`Ana: Doors open.`) with both encryption badges, **Cut Cognee** refusal with zero seller contact, **Restore Cognee**, **Ask about our build** (`01M9XPYBVCY5ZFYDPGT8AR18EP`), desktop & `390×844` mobile layouts, **0 console/CSP errors**.
 - **SCA disclosure (`pip-audit`):** 4 open advisories on transitive `orjson==3.13.0` (`PYSEC-2026-4403..4406`, latest on PyPI, pulled by `dlt` under `cognee==1.6.13`; unused by `market/`). They are a documented SCA exception accepted for the 2026-12-15 demo, and the scan above ignores only these four IDs. See [Dependency advisories](#dependency-advisories).

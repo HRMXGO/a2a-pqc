@@ -1039,6 +1039,8 @@ class PeerCluster:
                     await asyncio.to_thread(proc.wait, 2.0)
 
 
+# Keys only the web process's intent reader may use; the buyer worker never inherits them.
+INTENT_ONLY_ENV_KEYS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 ALLOWED_WORKER_OPS = frozenset({"ping", "ask", "buy", "search", "purchase", "feedback", "ask_build", "shutdown"})
 # Ops that unlink ready.json before writing to Cognee (memory.record_feedback).
 MUTATING_WORKER_OPS = frozenset({"feedback"})
@@ -1075,9 +1077,12 @@ async def run_buyer_worker_loop(
                 elif op == "ask":
                     out = {"ok": True, "payload": await service.ask()}
                 elif op == "search":
-                    out = {"ok": True, "payload": await service.search(msg["query"])}
+                    # A buyer budget is optional and only ever tightens the recalled cap.
+                    extra = {"budget": msg["budget"]} if msg.get("budget") is not None else {}
+                    out = {"ok": True, "payload": await service.search(msg["query"], **extra)}
                 elif op == "purchase":
-                    out = {"ok": True, "payload": await service.purchase(msg["query"], msg["offer_id"])}
+                    extra = {"budget": msg["budget"]} if msg.get("budget") is not None else {}
+                    out = {"ok": True, "payload": await service.purchase(msg["query"], msg["offer_id"], **extra)}
                 elif op == "buy":
                     out = {"ok": True, "payload": await service.buy()}
                 elif op == "feedback":
@@ -1157,6 +1162,9 @@ class BuyerWorkerController:
         env = dict(os.environ)
         env.pop("MARKET_DEMO_PASSWORD", None)
         env.pop("MARKET_DEMO_USER", None)
+        # The chat's Gemini key belongs to the web process only, never to the Cognee owner.
+        for key in INTENT_ONLY_ENV_KEYS:
+            env.pop(key, None)
         env["APP_STATE_DIR"] = str(self.paths.state_root)
         env["MARKET_RUN"] = self.paths.run
         env["PYTHONUNBUFFERED"] = "1"

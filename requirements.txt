@@ -1,3 +1,4 @@
 cognee[anthropic]==1.6.13
 cryptography==50.0.2
 aiohttp==3.14.5
+google-genai==3.10.0

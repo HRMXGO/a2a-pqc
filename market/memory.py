@@ -263,8 +263,10 @@ def configure_cognee_env(
     # Keep orjson (PYSEC-2026-4403..4406) out of the runtime: dlt reads this when
     # cognee first imports it. Set by the app; an inherited value never wins.
     target["DLT_USE_JSON"] = DLT_JSON_BACKEND
-    # Remove any inherited OpenAI key so Cognee can never fall back to OpenAI.
-    target.pop("OPENAI_API_KEY", None)
+    # Remove any inherited OpenAI key so Cognee can never fall back to OpenAI, and the
+    # chat's Gemini key, which only the web process's intent reader may use.
+    for key in ("OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        target.pop(key, None)
 
     return {
         "has_llm_api_key": True,

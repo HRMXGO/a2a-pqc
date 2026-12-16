@@ -291,5 +291,6 @@ def test_page_syncs_cutoff_and_waits_for_an_explicit_search() -> None:
     assert 'code === "memory_disconnected"' in failure and "disconnected(" in failure
     assert 'run("search", search)' in js
     assert 'apiPost("/api/ask", { query:' in js
-    assert 'apiPost("/api/buy", { query: searched, offer_id: selected.record_id }' in js
+    # A chat budget rides along with the purchase; the server re-ranks with it.
+    assert 'apiPost("/api/buy", { query: searched, offer_id: selected.record_id, ...limit }' in js
     assert 'apiPost("/api/buy", { test_cutoff: true }' in js

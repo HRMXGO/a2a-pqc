@@ -3,6 +3,7 @@
 (() => {
   const byId = (id) => document.getElementById(id);
   const query = byId("query");
+  const chatInput = byId("chat-input");
   const budget = byId("cap-input");
   const captionStyle = byId("feedback-form").elements.namedItem("captionStyle");
   const build = byId("btn-build");
@@ -20,6 +21,19 @@
   let canChange = false;
   let currentCaptionStyle = "basic";
   let namedPrice = null;
+  // The budget the chat read for the offers on screen. Buy sends it back so the
+  // server re-ranks with the same limit; it can only tighten the remembered cap.
+  let searchedBudget = null;
+  // While Harbor waits for an answer to its clarifying question.
+  let chatPending = null;
+  const MAX_TURNS = 4;
+  const MAX_CHAT_CHARS = 600;
+  const SLOT_LABELS = {
+    product: { captions: "Captions", contract_review: "Contract review", not_offered: "Not offered here" },
+    caption_style: { basic: "Basic captions", speakers: "Speaker names", not_mentioned: "Style not mentioned" },
+    contract_depth: { quick_scan: "Quick scan", full_review: "Full review", not_mentioned: "Depth not mentioned" },
+    remember: { yes: "Remember as a rule", no: "Just this order" },
+  };
 
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -78,6 +92,7 @@
     byId("choice").hidden = true;
     selected = null;
     searched = "";
+    searchedBudget = null;
     namedPrice = null;
   }
 
@@ -381,6 +396,7 @@
     }));
     if (typeof state.memory_connected !== "boolean") throw new Error("Unknown memory state");
     connected = state.memory_connected;
+    showReader(state.intent);
     if (!connected) return disconnected();
     showLanding();
     memoryStatus("Memory enabled", "ready");
@@ -390,6 +406,10 @@
     clearDecision();
     outcome("Finding available sellers…", "Harbor is checking the live directory for matching services.");
     const data = await apiPost("/api/ask", { query: query.value.trim() });
+    showSearch(data);
+  }
+
+  function showSearch(data) {
     searched = data.query;
     if (data.status === "empty") {
       outcome(`No selling agents are available for "${searched}" in this marketplace right now.`,
@@ -419,14 +439,135 @@
     }
     choose(pick);
     const fit = product === "contract_review"
-      ? `within the ${data.job.budget_cap}-credit review budget` : "that fits your rules";
+      ? `within the ${data.job.applied_cap ?? data.job.budget_cap}-credit review budget` : "that fits your rules";
+    const asked = data.job.request_budget
+      ? ` You asked to spend at most ${credits(data.job.request_budget)}.` : "";
     outcome(`Harbor recommends ${pick.company}`,
-      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. Harbor picked the lowest price ${fit}.`);
+      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. Harbor picked the lowest price ${fit}.${asked}`);
+  }
+
+  function showReader(info) {
+    if (!info) return;
+    showText("chat-reader", info.parser === "gemini-decision-2"
+      ? "Gemini Decision 2 reads your request. A number parser reads the budget."
+      : `${info.reason} A number parser reads the budget.`);
+  }
+
+  function say(who, text, extra = []) {
+    const log = byId("chat-log");
+    const row = document.createElement("li");
+    row.className = `msg from-${who}`;  // not "harbor": that class is the lighthouse illustration
+    row.append(element("span", who === "you" ? "You" : "Harbor"), element("p", text), ...extra);
+    log.append(row);
+    log.hidden = false;
+    while (log.children.length > 12) log.firstElementChild.remove();
+    log.scrollTop = log.scrollHeight;
+  }
+
+  // Show how Harbor read the message: which parser answered, how fast, and how sure it was.
+  function readout(intent) {
+    const { parser, slots, budget: asked } = intent;
+    const shown = ["product"];
+    if (slots.product.value === "captions") shown.push("caption_style");
+    // Mention remembering only when the buyer asked for it or Harbor is unsure.
+    if (slots.product.value === "captions"
+        && (slots.remember.value === "yes" || slots.remember.confidence < intent.threshold)) shown.push("remember");
+    if (slots.product.value === "contract_review") shown.push("contract_depth");
+    const parts = shown.map((name) => {
+      const slot = slots[name];
+      const how = slot.source === "you" ? "your answer"
+        : slot.source === "gemini" ? `${Math.round(slot.confidence * 100)}% sure`
+        : slot.confidence < intent.threshold ? "unsure" : "keyword match";
+      return `${SLOT_LABELS[name][slot.value]} (${how})`;
+    });
+    const quoted = asked.text && asked.text !== "your answer" ? `, “${asked.text}”` : "";
+    parts.push(asked.value ? `Budget ${credits(asked.value)} (number parser${quoted})`
+      : asked.status === "none" ? "No budget given" : "Budget unclear");
+    const by = parser.name === "keywords" ? "keyword rules" : parser.label;
+    const meta = element("p", `Read by ${by} in ${parser.latency_ms} ms · ${parts.join(" · ")}`);
+    meta.className = "meta";
+    if (!parser.notice) return [meta];
+    const notice = element("p", parser.notice);
+    notice.className = "notice";
+    return [meta, notice];
+  }
+
+  function showOptions(clarify) {
+    const box = byId("chat-options");
+    box.replaceChildren(...(clarify?.options ?? []).map((option) => {
+      const button = element("button", option.label);
+      button.type = "button";
+      button.className = "secondary";
+      button.addEventListener("click", () => {
+        if (busy || !chatPending) return;
+        const pending = chatPending;
+        say("you", option.label);
+        run("chat", () => chat(pending.turns, { ...pending.resolved, [clarify.slot]: option.value }));
+      });
+      return button;
+    }));
+    box.hidden = !box.children.length;
+  }
+
+  async function chat(turns, resolved = {}) {
+    clearDecision();
+    showOptions(null);
+    const payload = { message: turns[0] };
+    if (turns.length > 1) payload.replies = turns.slice(1);
+    if (Object.keys(resolved).length) payload.resolved = resolved;
+    const data = await apiPost("/api/chat", payload);
+    const reply = data.chat;
+    say("harbor", reply.reply, readout(reply.intent));
+    if (reply.status === "clarify") {
+      chatPending = { turns, resolved };
+      showOptions(reply.clarify);
+      outcome("Harbor has a question", "Answer in the chat. Harbor asks instead of guessing when it isn’t sure.");
+      return;
+    }
+    chatPending = null;
+    if (reply.status === "not_offered") {
+      outcome("No seller offers that here", "Harbor can buy workshop captions or a contract review.");
+      return;
+    }
+    // Show the canonical search Harbor ran, so the buyer can see and refine it.
+    query.value = reply.query;
+    showSearch(data);
+    searchedBudget = reply.budget;
+    propose(reply.memory_proposal);
+  }
+
+  // Harbor never saves a rule itself: it only fills in the form for the buyer to save.
+  function propose(proposal) {
+    if (!proposal) return;
+    if (!proposal.available) return say("harbor", proposal.reason);
+    if (!canChange) return say("harbor", "Harbor can’t change its saved rules right now.");
+    editPreferences(true);
+    captionStyle.value = "speakers";
+    budget.value = String(proposal.cap);
+    updatePreferences();
+    say("harbor", `I filled in speaker names within ${credits(proposal.cap)} under “What Harbor remembers”. `
+      + `Nothing is saved until you click Save to Harbor’s memory.${proposal.note ? ` ${proposal.note}` : ""}`);
+  }
+
+  function sendChat() {
+    const text = chatInput.value.trim();
+    if (!text || busy || !connected) return;
+    let turns = [text];
+    let resolved = {};
+    if (chatPending && chatPending.turns.length < MAX_TURNS
+        && [...chatPending.turns, text].join("").length <= MAX_CHAT_CHARS) {
+      turns = [...chatPending.turns, text];
+      resolved = chatPending.resolved;
+    }
+    chatInput.value = "";
+    say("you", text);
+    run("chat", () => chat(turns, resolved));
   }
 
   async function buy() {
     if (!selected?.eligible || !connected || query.value.trim() !== searched) return;
-    const data = await apiPost("/api/buy", { query: searched, offer_id: selected.record_id });
+    const limit = searchedBudget ? { budget: searchedBudget } : {};
+    const data = await apiPost("/api/buy", { query: searched, offer_id: selected.record_id, ...limit });
     clearOffers();
     recall(data);
     const order = data.order;
@@ -517,6 +658,12 @@
   function showFailure(action, error) {
     const data = error.cause;
     const code = data?.reason_code;
+    if (action === "chat") {
+      chatPending = null;
+      showOptions(null);
+      say("harbor", code ? `I couldn’t finish: ${data.message}` : "I couldn’t reach the server.",
+        data?.chat ? readout(data.chat.intent) : []);
+    }
     showText("problem", code ? `${code} · ${data.message}` : "The server did not return a usable response.");
     if (code === "memory_disconnected") return disconnected(action === "buy" || action === "test");
     if (action === "build") {
@@ -544,6 +691,7 @@
       feedback: "Harbor couldn’t confirm your correction. Search again to check your saved rules.",
       restart: "Harbor couldn’t confirm the rules after restarting. Search again to check memory.",
       search: "Harbor couldn’t check the directory and your rules. Try searching again.",
+      chat: "Harbor couldn’t finish your request. Try again in the chat.",
     };
     outcome(code === "memory_busy" ? "Harbor is busy" : "Harbor couldn’t finish",
       message[action] || "Check the connection to the server and try again.");
@@ -552,6 +700,8 @@
   function controls() {
     for (const control of document.querySelectorAll("form input, button[id]")) control.disabled = busy;
     byId("btn-search").disabled = query.disabled = busy || !connected;
+    byId("btn-chat").disabled = chatInput.disabled = busy || !connected;
+    for (const button of byId("chat-options").querySelectorAll("button")) button.disabled = busy || !connected;
     byId("btn-buy").disabled = busy || !selected || !connected;
     byId("btn-feedback").disabled = !canSavePreferences();
     build.disabled = busy || !connected;
@@ -593,6 +743,7 @@
       cutoff: "Disconnecting Harbor’s memory…",
       restore: "Reconnecting Harbor’s memory…",
       test: "Asking Harbor to buy without memory…",
+      chat: "Reading your message…",
     };
     if (pending[action]) {
       outcome(pending[action], "");
@@ -617,7 +768,11 @@
       button.removeAttribute("aria-busy");
       busy = false;
       controls();
-      if (action !== "state" && action !== "build") {
+      if (action === "chat") {
+        // Keep the conversation going: focus a quick answer, else the message box.
+        const next = byId("chat-options").querySelector("button") ?? chatInput;
+        if (document.activeElement === document.body && !next.disabled) next.focus({ preventScroll: true });
+      } else if (action !== "state" && action !== "build") {
         if (document.activeElement === document.body) byId("task-title").focus({ preventScroll: true });
         byId("outcome").scrollIntoView({ block: "nearest" });
       } else if (action === "build" && !build.disabled) {
@@ -636,6 +791,16 @@
   byId("search-form").addEventListener("submit", (event) => {
     event.preventDefault();
     run("search", search);
+  });
+  byId("chat-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendChat();
+  });
+  chatInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      sendChat();
+    }
   });
   byId("btn-buy").addEventListener("click", () => run("buy", buy));
   byId("btn-change").addEventListener("click", () => editPreferences(true));

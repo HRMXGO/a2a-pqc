@@ -486,14 +486,30 @@ def _assess_review_offer(credits: int, cap: int, lowest_price: int) -> dict[str,
     }
 
 
+def validate_budget(budget: Any) -> int | None:
+    """A buyer-stated budget: a whole number of credits from 1 to 99, or None."""
+    if budget is None:
+        return None
+    if isinstance(budget, bool) or not isinstance(budget, int) or not 1 <= budget <= 99:
+        raise EvidenceError("bad_request", "A budget must be a whole number of credits from 1 to 99.")
+    return budget
+
+
 def _rank_matches(
     memory: dict[str, Any],
     matches: list[dict[str, Any]],
     *,
     offer_id: str | None = None,
+    budget: int | None = None,
 ) -> dict[str, Any]:
-    """Rank verified live tiers under the freshly recalled workshop policy."""
+    """Rank verified live tiers under the freshly recalled workshop policy.
+
+    A buyer-stated ``budget`` can only tighten the cap (the lower of it and the rule wins);
+    the scoring policy itself is unchanged.
+    """
     rule = memory["effective_rule"]
+    caption_cap = rule["cap"] if budget is None else min(rule["cap"], budget)
+    contract_cap = CONTRACT_BRIEF_CAP if budget is None else min(CONTRACT_BRIEF_CAP, budget)
     bulletin = {row["record_id"]: row for row in memory["offers"]}
     lowest: dict[str, int] = {}
     for tier in matches:
@@ -510,10 +526,10 @@ def _rank_matches(
                 "conflicting_evidence", "Live offer conflicts with the recalled seller bulletin."
             )
         if _kind(tier) == "contract_review":
-            assessment = _assess_review_offer(tier["credits"], CONTRACT_BRIEF_CAP, lowest["contract_review"])
+            assessment = _assess_review_offer(tier["credits"], contract_cap, lowest["contract_review"])
         else:
             assessment = _assess_offer(
-                tier["mode"], tier["credits"], rule["mode"], rule["cap"], lowest_price=lowest[_kind(tier)]
+                tier["mode"], tier["credits"], rule["mode"], caption_cap, lowest_price=lowest[_kind(tier)]
             )
         offers.append({
             **tier,
@@ -544,13 +560,28 @@ def _rank_matches(
     elif offer_id is not None and product == "contract_review":
         summary = "The chosen review is unavailable or over Harbor's contract budget. No order placed."
     elif product == "contract_review":
-        summary = f"No contract review fits Harbor's {CONTRACT_BRIEF_CAP}-credit budget."
+        summary = (
+            f"No contract review fits Harbor's {CONTRACT_BRIEF_CAP}-credit budget."
+            if budget is None
+            else f"No contract review fits your {contract_cap}-credit budget."
+        )
     elif offer_id is not None:
         summary = "The chosen offer is unavailable or outside the workshop rules. No order placed."
-    else:
+    elif budget is None:
         summary = "No matching offer meets the workshop rules."
+    else:
+        summary = f"No matching offer meets the workshop rules within {caption_cap} credits."
 
+    extra: dict[str, Any] = {}
+    if budget is not None:
+        rule_cap = CONTRACT_BRIEF_CAP if product == "contract_review" else rule["cap"]
+        extra["budget"] = {
+            "requested": budget,
+            "rule_cap": rule_cap,
+            "applied": min(rule_cap, budget),
+        }
     return {
+        **extra,
         "status": "selected" if selected else "refused",
         "reason_code": None if selected else "no_eligible_seller",
         "summary": summary,
@@ -745,6 +776,15 @@ def build_decision_timeline(
         rule_detail = f"Speaker names needed, budget cap {rule['cap']} credits."
     else:
         rule_detail = f"Basic captions allowed, budget cap {rule['cap']} credits."
+    asked = decision.get("budget")
+    if asked:
+        if asked["requested"] <= asked["rule_cap"]:
+            rule_detail += f" You asked to spend at most {asked['requested']} credits."
+        else:
+            rule_detail += (
+                f" You offered up to {asked['requested']} credits, but the rule caps orders at "
+                f"{asked['rule_cap']}, so Harbor kept {asked['rule_cap']}."
+            )
     recall_ms = float(timing_ms.get("recall_ms", 0.0))
     total_ms = float(timing_ms.get("total_ms", recall_ms))
 
@@ -795,6 +835,14 @@ def build_decision_timeline(
 
 
 def _job(decision: dict[str, Any]) -> dict[str, Any]:
+    job = _rule_job(decision)
+    if decision.get("budget"):
+        job["request_budget"] = decision["budget"]["requested"]
+        job["applied_cap"] = decision["budget"]["applied"]
+    return job
+
+
+def _rule_job(decision: dict[str, Any]) -> dict[str, Any]:
     if decision.get("product") == "contract_review":
         return {
             "title": "Harbor contract review",
@@ -883,11 +931,12 @@ class BuyerService:
         self._check_connected()
         return recalled
 
-    async def search(self, query: str) -> dict[str, Any]:
+    async def search(self, query: str, *, budget: int | None = None) -> dict[str, Any]:
         # Import here because the memory adapter itself uses the buyer's parser.
         from market.memory import MemoryError as MarketMemoryError
 
         query = self._validate_query(query)
+        budget = validate_budget(budget)
         matches = await self._discover_matches(query)
         if not matches:
             return {"status": "empty", "query": query, "offers": []}
@@ -903,19 +952,20 @@ class BuyerService:
                 "query": query,
                 "offers": matches,
             }
-        decision = _rank_matches(recalled["decision"], matches)
+        decision = _rank_matches(recalled["decision"], matches, budget=budget)
         response = format_decision_response({**recalled, "decision": decision}, action="search")
         return {**response, "query": query}
 
-    async def purchase(self, query: str, offer_id: str) -> dict[str, Any]:
+    async def purchase(self, query: str, offer_id: str, *, budget: int | None = None) -> dict[str, Any]:
         query = self._validate_query(query)
+        budget = validate_budget(budget)
         if not isinstance(offer_id, str) or not offer_id.strip():
             raise EvidenceError("bad_request", "Choose a specific offer to purchase.")
         # A previous search grants no authority to buy. Recheck the rules
         # before contacting any seller, then verify the exact tier is still live.
         recalled = await self._recall_market()
         matches = await self._discover_matches(query)
-        decision = _rank_matches(recalled["decision"], matches, offer_id=offer_id)
+        decision = _rank_matches(recalled["decision"], matches, offer_id=offer_id, budget=budget)
         recalled = {**recalled, "decision": decision}
         selected = decision["selected"]
         if selected is None:

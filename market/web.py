@@ -12,7 +12,8 @@ from typing import Any, Mapping, Protocol
 
 from aiohttp import web
 
-from market.buyer import BuyerService, EvidenceError, error_http_status, error_payload
+from market.buyer import BuyerService, EvidenceError, error_http_status, error_payload, validate_budget
+from market.intent import ChatRequestError, IntentReader, memory_proposal, parse_chat_request, plan_chat
 from market.memory import MemoryError, RunPaths
 from market.peers import DEFAULT_BASE_PORT, BuyerWorkerController, PeerCluster
 from market.wire import WireError, strict_loads_json
@@ -105,9 +106,11 @@ class InProcessBuyerBackend:
             if op == "ask":
                 res = await self._service.ask()
             elif op == "search":
-                res = await self._service.search(kwargs["query"])
+                extra = {"budget": kwargs["budget"]} if kwargs.get("budget") is not None else {}
+                res = await self._service.search(kwargs["query"], **extra)
             elif op == "purchase":
-                res = await self._service.purchase(kwargs["query"], kwargs["offer_id"])
+                extra = {"budget": kwargs["budget"]} if kwargs.get("budget") is not None else {}
+                res = await self._service.purchase(kwargs["query"], kwargs["offer_id"], **extra)
             elif op == "buy":
                 res = await self._service.buy()
             elif op == "feedback":
@@ -203,13 +206,22 @@ async def _parse_api_body(request: web.Request) -> dict[str, Any]:
 def _search_query(body: dict[str, Any], *, purchase: bool = False) -> str:
     keys = {"query", "offer_id"} if purchase else {"query"}
     query = body.get("query")
-    if set(body) != keys or not isinstance(query, str) or not query.strip() or len(query) > 120:
+    if set(body) - {"budget"} != keys or not isinstance(query, str) or not query.strip() or len(query) > 120:
         raise WireError("bad_request", "Enter a search of 1 to 120 characters.")
     if purchase:
         offer_id = body["offer_id"]
         if not isinstance(offer_id, str) or not offer_id.isascii() or not offer_id.isalnum() or len(offer_id) > 16:
             raise WireError("bad_request", "Choose a valid seller tier.")
     return query.strip()
+
+
+def _budget_kwargs(body: dict[str, Any]) -> dict[str, Any]:
+    """An optional buyer budget (from the chat). It can only tighten the remembered cap."""
+    if "budget" not in body:
+        return {}
+    if body["budget"] is None:
+        raise WireError("bad_request", "A budget must be a whole number of credits from 1 to 99.")
+    return {"budget": validate_budget(body["budget"])}
 
 
 def create_web_app(
@@ -220,8 +232,11 @@ def create_web_app(
     port: int = 8000,
     env: Mapping[str, str] | None = None,
     peer_cluster: PeerCluster | None = None,
+    intent_reader: IntentReader | None = None,
 ) -> web.Application:
     source_env = env if env is not None else os.environ
+    # Without a reader (tests, no GEMINI_API_KEY) the chat uses deterministic keyword rules.
+    reader = intent_reader if intent_reader is not None else IntentReader()
     demo_user = source_env.get("MARKET_DEMO_USER", "producer").strip() or "producer"
     demo_secret = source_env.get("MARKET_DEMO_PASSWORD", "").strip()
     is_exposed = not _is_loopback_host(host)
@@ -294,6 +309,7 @@ def create_web_app(
     async def on_startup(_app: web.Application) -> None:
         # aiohttp skips on_cleanup when startup fails, so reap every child here:
         # a supervisor restart must never find orphans holding the peer ports.
+        reader.prepare()  # never raises: a missing SDK only switches the chat to keyword rules
         try:
             if peer_cluster is not None:
                 await peer_cluster.start()
@@ -336,6 +352,7 @@ def create_web_app(
                 "pid": backend.pid,
                 "cutoff": cut,
                 "memory_connected": not cut,
+                "intent": reader.status(),
             }
         )
 
@@ -354,7 +371,7 @@ def create_web_app(
             body = await _parse_api_body(request)
             # Keep the original empty-body recall for existing clients.
             if body:
-                data = await backend.call("search", query=_search_query(body))
+                data = await backend.call("search", query=_search_query(body), **_budget_kwargs(body))
             else:
                 data = await backend.call("ask")
             return web.json_response(data)
@@ -376,7 +393,9 @@ def create_web_app(
                 data = await backend.call("buy", test_cutoff=True)
             elif body:
                 query = _search_query(body, purchase=True)
-                data = await backend.call("purchase", query=query, offer_id=body["offer_id"])
+                data = await backend.call(
+                    "purchase", query=query, offer_id=body["offer_id"], **_budget_kwargs(body)
+                )
             else:
                 data = await backend.call("buy")
             if data.get("status") == "refused":
@@ -384,6 +403,50 @@ def create_web_app(
             return web.json_response(data)
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
+        except Exception:
+            return _json_error(
+                "internal_error",
+                "Unexpected server error.",
+                run=paths.run,
+                pid=backend.pid,
+                status=500,
+            )
+
+    async def handle_chat(request: web.Request) -> web.Response:
+        """Read the buyer's message, then ask, decline, or run the existing scored search.
+
+        The intent only picks a canonical search and an optional budget. Scoring is the
+        existing deterministic ranking; buying and saving memory still need the buyer's click.
+        """
+        chat: dict[str, Any] | None = None
+        try:
+            body = await _parse_api_body(request)
+            try:
+                turns, resolved = parse_chat_request(body)
+            except ChatRequestError as exc:
+                raise WireError(exc.code, exc.message) from exc
+            intent = await reader.read(turns, resolved)
+            plan = plan_chat(intent)
+            chat = {**plan, "intent": intent.to_dict()}
+            if plan["status"] != "search":
+                return web.json_response({"status": plan["status"], "chat": chat, "run": paths.run, "pid": backend.pid})
+            extra = {"budget": plan["budget"]} if plan["budget"] is not None else {}
+            data = await backend.call("search", query=plan["query"], **extra)
+            chat["memory_proposal"] = memory_proposal(intent, data)
+            if isinstance(data.get("timeline"), list):
+                parsed_by = chat["intent"]["parser"]["label"]
+                data["timeline"].insert(0, {
+                    "step": "Read your message",
+                    "detail": f"{parsed_by} read what you asked for. A number parser read the budget.",
+                    "elapsed_ms": intent.latency_ms,
+                    "status": "ok",
+                })
+            return web.json_response({**data, "chat": chat})
+        except (MemoryError, WireError, EvidenceError) as exc:
+            payload = error_payload(exc.code, exc.message, run=paths.run, pid=backend.pid)
+            if chat is not None:
+                payload["chat"] = chat
+            return web.json_response(payload, status=error_http_status(exc.code))
         except Exception:
             return _json_error(
                 "internal_error",
@@ -500,6 +563,7 @@ def create_web_app(
     app.router.add_get("/api/state", handle_state)
     app.router.add_post("/api/ask", handle_ask)
     app.router.add_post("/api/buy", handle_buy)
+    app.router.add_post("/api/chat", handle_chat)
     app.router.add_post("/api/feedback", handle_feedback)
     app.router.add_post("/api/restart-buyer", handle_restart_buyer)
     app.router.add_post("/api/cognee-access", handle_cognee_access)
@@ -539,6 +603,8 @@ async def serve_app(
         host=bind_host,
         port=bind_port,
         peer_cluster=cluster,
+        # GEMINI_API_KEY is read from the repo .env only, never from the process environment.
+        intent_reader=IntentReader.from_dotenv(root / ".env"),
     )
     runner = web.AppRunner(app)
     try:
