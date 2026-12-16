@@ -15,6 +15,7 @@ moment (P8 review B1). The run is read from the anonymous /health before any ste
   page            authenticated GET / (HTML + CSP) and its static assets -> 200; non-empty <title>
                   (containing --expect-title if given; the product name changes, so it is not hard-coded)
   health          print run, buyer_pid, memory_connected
+  state           authenticated GET /api/state -> status ok, same run as /health, memory_connected true
   ask             POST /api/ask -> show which seller qualifies
   buy[:SELLER]    POST /api/buy -> status selected (and seller name == SELLER if given)
   search:QUERY[:EXPECT]  POST /api/ask {"query": QUERY} (directory search, scored by recalled rules).
@@ -188,8 +189,13 @@ def main(argv: list[str]) -> int:
                 else:
                     ok = s == 200 and all(any(w.lower() in n.lower() for n in names) for w in expect.split(","))
                 scored = all(o.get("score") is not None for o in offers)
+                ev = p.get("evidence") if isinstance(p, dict) and isinstance(p.get("evidence"), dict) else {}
+                srcs = ", ".join(str(x.get("dataset_name") or x.get("label")) for x in ev.get("sources") or [])
+                rd = p.get("readiness") if isinstance(p, dict) and isinstance(p.get("readiness"), dict) else {}
+                rk = {k: v for k, v in rd.items() if "count" in k or "loaded" in k}
                 report(step, ok, f"HTTP {s} in {ms:.0f} ms status={status} product={d.get('product')} "
-                                 f"scored={scored} offers [{shown}]")
+                                 f"scored={scored} offers [{shown}]"
+                                 f"{f' memory=[{srcs}]' if srcs else ''}{f' readiness={rk}' if rk else ''}")
             else:
                 sel = next((o for o in offers if o.get("selected")), None)
                 if s != 200 or sel is None:
@@ -202,6 +208,11 @@ def main(argv: list[str]) -> int:
                 report(step, ok, f"best match {sel.get('seller_name')} {sel.get('record_id')}; buy HTTP {s2} in "
                                  f"{ms2:.0f} ms status={p2.get('status') if isinstance(p2, dict) else '?'} "
                                  f"seller={seller} {badges_of(p2)}")
+        elif name == "state":
+            s, _, st, _ = c.req("GET", "/api/state")
+            ok = (s == 200 and isinstance(st, dict) and st.get("status") == "ok" and st.get("run") == run
+                  and st.get("memory_connected") is True)
+            report(step, ok, f"HTTP {s} {json.dumps(st)[:400]}")
         elif name == "health":
             s, _, h, _ = c.req("GET", "/health", auth=False)
             report(step, s == 200, json.dumps(h)[:200])

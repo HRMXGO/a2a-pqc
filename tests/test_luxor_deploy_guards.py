@@ -295,8 +295,9 @@ def test_run_state_reports_loaded_built_and_corrected(tmp_path: Path) -> None:
     (state / "broken").mkdir(parents=True)
     (state / "broken" / "loading.json").write_text("{}")  # a load that died before ready.json
     demo = _remote(tmp_path, "run-state", "demo").stdout
-    assert "loaded=1 built=1 rules=1 corrected=0 checkpoint=CP1" in demo
-    assert "rules=2 corrected=1" in _remote(tmp_path, "run-state", "stage").stdout
+    assert "loaded=1 built=1 rules=1" in demo and "corrected=0 checkpoint=CP1" in demo
+    stage = _remote(tmp_path, "run-state", "stage").stdout
+    assert "rules=2" in stage and "corrected=1" in stage
     broken = _remote(tmp_path, "run-state", "broken").stdout
     assert "load_attempted=1 loaded=0 built=0" in broken
     assert "initialized=0 load_attempted=0 loaded=0" in _remote(tmp_path, "run-state", "fresh").stdout
@@ -307,7 +308,7 @@ def test_switch_run_refuses_unbuilt_or_corrected_protected_run(tmp_path: Path) -
     conf = _write_conf(home, "START_CMD=exec\\ python\\ -m\\ market\\ serve\nAPP_EXTRA_ENV=MARKET_RUN=stage\n")
     _ready(home / "state" / "demo", expected_rule_count=2, build_checkpoint_id="CP1")  # corrected demo
     r = _deploy(cli, home, "switch-run", "demo")
-    assert r.returncode != 0 and "already holds the F1 correction" in r.stderr
+    assert r.returncode != 0 and "already holds a correction (F1 or F2)" in r.stderr
     r = _deploy(cli, home, "switch-run", "rehearsal")  # never loaded
     assert r.returncode != 0 and "not loaded and built" in r.stderr
     assert "APP_EXTRA_ENV=MARKET_RUN=stage" in conf.read_text()  # served run unchanged
@@ -376,3 +377,29 @@ def test_verifier_page_title_is_not_hard_coded(verifier: Any, monkeypatch: Any) 
     assert verifier.main(["--expect-title=A2A SS Marketplace", url, "page"]) == 0
     assert verifier.main(["--expect-title=Caption Desk", url, "page"]) == 1
     assert verifier.main(["--expect-app=other-app", url, "anon"]) == 1
+
+
+def test_run_state_reports_contract_memory_and_f2_as_corrected(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    (tmp_path / "app" / "data").mkdir(parents=True)
+    (tmp_path / "app" / "data" / "contracts.txt").write_text("C1\n")
+    _ready(state / "demo3", expected_rule_count=1, build_checkpoint_id="CP1",
+           contract_offers_dataset_id="x", contract_rules_dataset_id="y", contract_expected_rule_count=1)
+    (state / "demo3" / "contracts_loading.json").write_text("{}")
+    _ready(state / "demo4", expected_rule_count=1, build_checkpoint_id="CP1",
+           contract_offers_dataset_id="x", contract_rules_dataset_id="y", contract_expected_rule_count=2)
+    out = _remote(tmp_path, "run-state", "demo3").stdout
+    assert "contracts_available=1 contracts_attempted=1 contracts=1 contract_rules=1 corrected=0" in out
+    out4 = _remote(tmp_path, "run-state", "demo4").stdout
+    assert "contract_rules=2 corrected=1" in out4  # F2 alone counts as corrected
+
+
+def test_switch_run_refuses_protected_run_with_f2_correction(tmp_path: Path) -> None:
+    home, cli = _fake_luxor(tmp_path)
+    conf = _write_conf(home, "START_CMD=exec\\ python\\ -m\\ market\\ serve\nAPP_EXTRA_ENV=MARKET_RUN=demo2\n"
+                             "PROTECTED_RUNS=demo\\ demo2\\ demo3\n")
+    _ready(home / "state" / "demo3", expected_rule_count=1, build_checkpoint_id="CP1",
+           contract_offers_dataset_id="x", contract_rules_dataset_id="y", contract_expected_rule_count=2)
+    r = _deploy(cli, home, "switch-run", "demo3")
+    assert r.returncode != 0 and "already holds a correction (F1 or F2)" in r.stderr
+    assert "APP_EXTRA_ENV=MARKET_RUN=demo2" in conf.read_text()
