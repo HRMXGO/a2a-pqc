@@ -1,6 +1,7 @@
 """Public-URL checks for Caption Desk on Luxor (stdlib only; run locally with python3 -I).
 
-Usage: python3 -I deploy/luxor_verify_app.py [--expect-run=RUN] [--allow-writes] [--protected-runs=demo] URL STEP...
+Usage: python3 -I deploy/luxor_verify_app.py [--expect-run=RUN] [--allow-writes] [--protected-runs=demo]
+         [--expect-app=caption-market] [--expect-title=TEXT] [--env-file=deploy/.env.luxor] URL STEP...
 
 Read-only steps (safe on the demo run): anon, page, health, ask, buy[:SELLER], search:QUERY[:EXPECT],
 purchase:QUERY[:SELLER], restart-buyer, build[:ID]. (Orders and searches never write the Cognee store; only
@@ -11,7 +12,8 @@ protected run (default: demo), because a corrected demo store opens on Pine and 
 moment (P8 review B1). The run is read from the anonymous /health before any step runs.
 
   anon            GET /health is open and says app=caption-market; GET / and POST /api/buy without auth -> 401
-  page            authenticated GET / (HTML + CSP) and its static assets -> 200
+  page            authenticated GET / (HTML + CSP) and its static assets -> 200; non-empty <title>
+                  (containing --expect-title if given; the product name changes, so it is not hard-coded)
   health          print run, buyer_pid, memory_connected
   ask             POST /api/ask -> show which seller qualifies
   buy[:SELLER]    POST /api/buy -> status selected (and seller name == SELLER if given)
@@ -113,6 +115,8 @@ def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith("--")]
     env_file = opts.get("--env-file", "deploy/.env.luxor")
     protected = {r for r in opts.get("--protected-runs", "demo").split(",") if r}
+    expect_app = opts.get("--expect-app", "caption-market")
+    expect_title = opts.get("--expect-title", "")
     if len(args) < 2:
         print(__doc__)
         return 2
@@ -148,7 +152,7 @@ def main(argv: list[str]) -> int:
             s1, _, h, _ = c.req("GET", "/health", auth=False)
             s2, hd2, _, _ = c.req("GET", "/", auth=False)
             s3, _, _, _ = c.req("POST", "/api/buy", auth=False)
-            ok = s1 == 200 and isinstance(h, dict) and h.get("app") == "caption-market" and s2 == 401 and s3 == 401
+            ok = s1 == 200 and isinstance(h, dict) and h.get("app") == expect_app and s2 == 401 and s3 == 401
             report(step, ok, f"/health {s1} app={h.get('app') if isinstance(h, dict) else '?'}; anon GET / {s2} "
                              f"(WWW-Authenticate: {'yes' if hget(hd2, 'WWW-Authenticate') else 'no'}); anon POST /api/buy {s3}")
         elif name == "page":
@@ -156,9 +160,13 @@ def main(argv: list[str]) -> int:
             html = body if isinstance(body, str) else ""
             assets = re.findall(r'(?:src|href)="(/[^"]+\.(?:js|css))"', html)
             st = {a: c.req("GET", a)[0] for a in assets}
-            ok = s == 200 and "Caption Desk" in html and all(v == 200 for v in st.values()) and bool(assets)
+            m = re.search(r"<title>([^<]*)</title>", html)
+            title = m.group(1).strip() if m else ""
+            title_ok = bool(title) and (not expect_title or expect_title in title)
+            ok = s == 200 and title_ok and all(v == 200 for v in st.values()) and bool(assets)
             csp = hget(hd, "Content-Security-Policy")
-            report(step, ok, f"GET / {s} in {ms:.0f} ms, title={'Caption Desk' in html}, CSP={'yes' if csp else 'no'}, "
+            report(step, ok, f"GET / {s} in {ms:.0f} ms, title={title!r}"
+                             f"{'' if title_ok else f' (expected {expect_title!r})'}, CSP={'yes' if csp else 'no'}, "
                              f"assets {st}")
         elif name in ("search", "purchase"):
             query, _, expect = want.partition(":")

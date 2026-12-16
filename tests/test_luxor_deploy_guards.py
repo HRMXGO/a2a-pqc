@@ -354,3 +354,25 @@ def test_verifier_search_and_purchase_steps_are_read_only_and_checked(verifier: 
     assert verifier.main([url, "search:captions:none"]) == 1
     assert verifier.main([url, "purchase:captions:Mint"]) == 0
     assert verifier.main([url, "purchase:captions:Pine"]) == 1
+
+
+class _PageClient(_FakeClient):
+    HTML = '<html><head><title>A2A SS Marketplace</title><link href="/static/style.css"></head></html>'
+
+    def req(self, method: str, path: str, body: Any = None, auth: bool = True) -> Any:
+        _FakeClient.calls.append((method, path))
+        if path == "/":
+            return 200, {"content-security-policy": "default-src 'self'"}, self.HTML, 1.0
+        if path.startswith("/static/"):
+            return 200, {}, "", 1.0
+        return super().req(method, path, body, auth)
+
+
+def test_verifier_page_title_is_not_hard_coded(verifier: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(verifier, "Client", _PageClient)
+    _FakeClient.run = "demo"
+    url = "https://caption-desk-demo.example"
+    assert verifier.main([url, "page"]) == 0
+    assert verifier.main(["--expect-title=A2A SS Marketplace", url, "page"]) == 0
+    assert verifier.main(["--expect-title=Caption Desk", url, "page"]) == 1
+    assert verifier.main(["--expect-app=other-app", url, "anon"]) == 1
