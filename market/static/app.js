@@ -8,6 +8,9 @@
   const build = byId("btn-build");
   const catalog = byId("catalog");
   const credits = (amount) => `${amount} credit${amount === 1 ? "" : "s"}`;
+  const defaultHeadline = byId("headline").textContent;
+  const defaultDescription = byId("description").textContent;
+  let product = null;
   let connected = null;
   let busy = false;
   let selected = null;
@@ -35,8 +38,36 @@
   }
 
   function outcome(title, description) {
+    byId("guide").hidden = true;
+    byId("outcome").hidden = false;
     showText("task-title", title);
     showText("explanation", description);
+  }
+
+  function showProduct(kind, cap) {
+    product = kind;
+    byId("sidebar").hidden = !kind;
+    byId("rules").hidden = byId("btn-change").hidden = byId("feedback-form").hidden = true;
+    byId("testing").hidden = true;
+    showText("source", "");
+    if (kind === "contract_review") {
+      showText("headline", "Get a contract review for the sample NDA.");
+      showText("description", "You’ll receive a findings table with risks, the clauses involved and suggested fixes.");
+      // Unscored offers have no job object. The demo's fixed review budget is 6.
+      showText("rule", `Harbor’s contract budget (${credits(cap ?? 6)}) is set in code. Remembering legal preferences in Cognee is the next step.`);
+    } else if (kind === "captions") {
+      showText("headline", "Buy captions for your workshop recording.");
+      showText("description", "You’ll get a WebVTT subtitle file with timed captions, with or without speaker names.");
+    } else {
+      showText("headline", defaultHeadline);
+      showText("description", defaultDescription);
+    }
+  }
+
+  function showLanding() {
+    clearDecision();
+    byId("outcome").hidden = true;
+    byId("guide").hidden = false;
   }
 
   function clearOffers() {
@@ -52,8 +83,9 @@
     selected = tier;
     byId("choice").hidden = !byId("feedback-form").hidden;
     showText("choice-title", tier.selected ? "Harbor’s pick" : "Your selection");
-    showText("choice-info", `${tier.company} · ${tier.label}`);
-    byId("btn-buy").textContent = `Buy from ${tier.seller_name} for ${credits(tier.credits)}`;
+    showText("choice-info", `${tier.company} · ${tier.label} · ${credits(tier.credits)}`);
+    byId("btn-buy").textContent = tier.deliverable_kind === "contract_review"
+      ? "Ask Harbor to buy a review" : "Ask Harbor to buy captions";
   }
 
   function disclosure(title, panel) {
@@ -129,7 +161,7 @@
     profile.append(
       element("p", "Harbor checks this card through the broker before it sends a sealed order."),
       element("code", first.card_path),
-      element("p", "HTTPS JSON-RPC · TLS 1.3 · Required caption-box extension")
+      element("p", "HTTPS JSON-RPC · TLS 1.3 · End-to-end encryption required")
     );
     card.append(header, profile, ...tiers.map(tierRow));
     return card;
@@ -147,8 +179,7 @@
     return companies.size;
   }
 
-  function rules(rule, source, original = false) {
-    showText("memory-heading", original ? "Harbor’s purchase rules" : "What Harbor remembers");
+  function rules(rule, source) {
     byId("rule").hidden = true;
     byId("rules").hidden = false;
     showText("style", rule.mode === "speakers" ? "Speaker names required" : "Basic captions");
@@ -158,10 +189,17 @@
 
   function recall(data) {
     const decision = data.decision;
+    showProduct(decision.product ?? "captions", data.job?.budget_cap);
+    memoryStatus("Memory connected", "ready");
+    showProof(data);
+    if (product === "contract_review") {
+      canChange = false;
+      return;
+    }
     const brief = decision.rules.find((record) => record.kind === "brief");
     const correction = decision.rules.find((record) => record.kind === "feedback");
     const rule = decision.effective_rule;
-    canChange = !correction && decision.product !== "contract_review";
+    canChange = !correction;
     currentCaptionStyle = rule.mode;
     budget.max = budget.value = String(brief.cap);
     const prices = decision.offers.filter((tier) => tier.mode === "speakers").map((tier) => tier.credits);
@@ -174,14 +212,7 @@
     }
     rules(rule, source);
     byId("btn-change").hidden = !canChange;
-    if (decision.product === "contract_review") {
-      showText("style", "Any review tier");
-      showText("budget", `Up to ${credits(data.job.budget_cap)}`);
-      showText("source", "Harbor’s contract brief is budget-only and fixed in the app. Cognee must still be connected before Harbor buys.");
-    }
     byId("testing").hidden = false;
-    memoryStatus("Memory connected", "ready");
-    showProof(data);
   }
 
   function showOrder(order, example = false) {
@@ -250,7 +281,13 @@
   }
 
   function showProof(data) {
-    const evidence = data?.evidence;
+    const review = data?.decision?.product === "contract_review";
+    // The API returns workshop evidence for the shared memory check. It
+    // does not establish legal preferences or the review budget.
+    const evidence = review ? null : data?.evidence;
+    byId("no-evidence").textContent = review
+      ? "Cognee access was checked. The review budget comes from the app."
+      : "No records to display.";
     byId("no-evidence").hidden = Boolean(evidence);
     const timing = data?.timing_ms;
     showText("elapsed", timing
@@ -258,7 +295,8 @@
       : "No decision to show.");
     byId("timeline").replaceChildren(...(data?.timeline || []).map((item) => {
       const row = element("li", `${item.step} · ${item.elapsed_ms} ms`);
-      row.append(element("p", item.detail));
+      row.append(element("p", review && item.step === "Checked memory"
+        ? "Harbor checked access to Cognee." : item.detail));
       return row;
     }));
     byId("sources").replaceChildren(...(evidence?.sources || []).map((item) =>
@@ -286,28 +324,30 @@
 
   function clearDecision() {
     clearOffers();
+    showProduct(null);
     canChange = false;
-    byId("rules").hidden = byId("btn-change").hidden = byId("feedback-form").hidden = true;
-    byId("testing").hidden = byId("responses").hidden = true;
-    showText("memory-heading", "What Harbor remembers");
-    showText("source", "");
-    showText("rule", "Harbor can’t check your caption style or budget right now.");
+    byId("responses").hidden = true;
+    showText("rule", "");
     showText("build-answer", "");
     showOrder(null);
     showProof(null);
   }
 
   function disconnected(refused = false) {
+    const testCaptions = product === "captions";
     connected = false;
     clearDecision();
     memoryStatus("Memory disconnected", "off");
     byId("responses").hidden = byId("btn-restore").hidden = false;
     byId("btn-retry").hidden = true;
-    byId("btn-test").hidden = refused;
+    byId("btn-test").hidden = refused || !testCaptions;
+    if (testCaptions) byId("btn-test").textContent = "Ask Harbor to buy captions";
     if (refused) {
       outcome("Harbor refused to buy", "Without your rules in Cognee, Harbor stopped before contacting a seller. It spent 0 credits.");
     } else {
-      outcome("Harbor’s memory is disconnected", "Harbor can’t score sellers or check your rules. Try a purchase to see what happens.");
+      outcome("Harbor’s memory is disconnected", testCaptions
+        ? "Harbor can’t check your rules. Try a purchase to see what happens."
+        : "Reconnect memory to search for sellers and compare offers.");
     }
   }
 
@@ -339,13 +379,8 @@
     if (typeof state.memory_connected !== "boolean") throw new Error("Unknown memory state");
     connected = state.memory_connected;
     if (!connected) return disconnected();
-    clearDecision();
+    showLanding();
     memoryStatus("Memory enabled", "ready");
-    byId("testing").hidden = false;
-    rules({ mode: "basic", cap: 5 },
-      "Original workshop brief (B1). Harbor checks for saved preferences when you search.", true);
-    showOrder(null, true);
-    outcome("Find a seller", "Harbor checks live offers from independent demo seller agents, for workshop captions or contract review. It ranks them by fit, budget and price. You choose who to hire.");
   }
 
   async function search() {
@@ -355,8 +390,7 @@
     searched = data.query;
     if (data.status === "empty") {
       outcome(`No selling agents are available for "${searched}" in this marketplace right now.`,
-        "Try workshop captions or contract review.");
-      showText("rule", "No offers to score. Your preferences haven’t changed.");
+        "Try another service or a different search term.");
       return;
     }
     const tiers = data.decision?.offers ?? data.offers;
@@ -364,7 +398,12 @@
     const sellers = `${count} demo seller${count === 1 ? "" : "s"}`;
     if (data.status === "unscored") {
       memoryStatus("Waiting for setup", "off");
-      showText("rule", "The workshop brief and seller bulletin haven’t been loaded into Cognee. Harbor needs both to score offers and buy.");
+      if (tiers.every((tier) => tier.deliverable_kind === "contract_review")) {
+        showProduct("contract_review");
+      } else {
+        showProduct("captions");
+        showText("rule", "The workshop brief and seller bulletin haven’t been loaded into Cognee. Harbor needs both to score offers and buy.");
+      }
       outcome(`${sellers} online`, "These sellers published their prices on their Agent Cards. Set up memory to compare matches and order.");
       return;
     }
@@ -376,8 +415,10 @@
       return;
     }
     choose(pick);
+    const fit = product === "contract_review"
+      ? `within the ${data.job.budget_cap}-credit review budget` : "that fits your rules";
     outcome(`Harbor recommends ${pick.company}`,
-      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. Harbor picked the lowest price that fits your rules.`);
+      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. Harbor picked the lowest price ${fit}.`);
   }
 
   async function buy() {
@@ -457,7 +498,6 @@
     connected = true;
     clearDecision();
     memoryStatus("Memory connected", "ready");
-    showText("rule", "Search to check your saved preferences.");
     outcome("Memory reconnected", "Harbor can check seller offers against your rules again.");
   }
 
@@ -488,7 +528,7 @@
     }
     if (code === "not_loaded") {
       memoryStatus("Waiting for setup", "off");
-      outcome("The workshop brief isn’t ready", "Load the brief and seller bulletin into Cognee before ordering.");
+      outcome("Memory isn’t ready", "The marketplace needs access to Cognee before Harbor can place an order.");
       return;
     }
     if (action === "state" || action === "cutoff" || action === "restore" || action === "test") {
@@ -553,9 +593,8 @@
 
   query.addEventListener("input", () => {
     query.setCustomValidity(query.value.trim() ? "" : "Enter a search term.");
-    if (searched && query.value.trim() !== searched) {
-      clearOffers();
-      outcome("Search again", "Check the live directory for your new search before buying.");
+    if ((searched || product) && query.value.trim() !== searched) {
+      showLanding();
       controls();
     }
   });
