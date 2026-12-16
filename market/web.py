@@ -27,6 +27,7 @@ STATIC_ALLOWLIST: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/static/lighthouse.js": ("lighthouse.js", "application/javascript; charset=utf-8"),
 }
 
 CSP_HEADER = (
