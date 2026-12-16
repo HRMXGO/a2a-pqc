@@ -191,7 +191,7 @@
           <p id="rule">Checking memory access…</p>
           <div id="rules" hidden>
             <dl>
-              <div><dt>Caption style</dt><dd id="style"></dd></div>
+              <div><dt id="style-label">Caption style</dt><dd id="style"></dd></div>
               <div><dt>Budget per order</dt><dd id="budget"></dd></div>
             </dl>
           </div>
@@ -210,6 +210,18 @@
               </label>
             </fieldset>
             <p id="style-hint">Harbor already buys basic captions. Choose speaker names to change its rule.</p>
+            <fieldset id="review-depth" aria-describedby="depth-hint" hidden>
+              <legend>Review depth</legend>
+              <label>
+                <input type="radio" name="reviewDepth" id="depth-scan" value="scan" checked>
+                <span>Quick risk scan <small>Current rule from your contract brief</small></span>
+              </label>
+              <label>
+                <input type="radio" name="reviewDepth" id="depth-full" value="full">
+                <span>Full clause review <small>All 8 checks and a sign-or-negotiate verdict</small></span>
+              </label>
+            </fieldset>
+            <p id="depth-hint" hidden>Harbor already accepts a quick risk scan. Choose a full clause review to change its rule.</p>
             <label for="cap-input">Budget in credits</label>
             <input id="cap-input" name="cap" type="number" min="1" max="5" value="5" aria-describedby="cap-hint" required>
             <p id="cap-hint" role="status"></p>

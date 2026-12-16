@@ -7,11 +7,12 @@
 #   restart   restart the app with the sandbox's saved app.conf (only keys you set explicitly are changed)
 #   run CMD.. one-off command in ~/app with the app's exact env, e.g.: run python -m market --run demo init
 #             (`feedback` needs ALLOW_WRITES=1 and is always refused on protected runs, default: demo)
-#   bootstrap-run RUN  check-config + init + load + load-build for a NEW run (live Cognee writes, once per run);
-#             never feedback. The served app keeps running unless RUN is the served run.
+#   bootstrap-run RUN  check-config + init + load (+ load-contracts when the release ships data/contracts.txt)
+#             + load-build for a NEW run (live Cognee writes, once per run); never feedback. The served app keeps
+#             running unless RUN is the served run.
 #   switch-run RUN     serve RUN (sets MARKET_RUN in app.conf), restart, check /health reports RUN
 #   reset-run RUN      move a broken run's state aside (nothing deleted) after a failed load/feedback
-#   run-state RUN      initialized / load_attempted / loaded / built / corrected / checkpoint for RUN
+#   run-state RUN      initialized / loaded / built / contracts / corrected (F1 or F2) / checkpoint for RUN
 #   config    show the saved app config (and change only the keys set below), without restarting
 #   warm      (re)download + load the fastembed model into the persistent cache
 #   stop      stop the app (e.g. before CLI init/load on the served run: single memory owner)
@@ -235,6 +236,9 @@ cmd_bootstrap_run() {
   remote run python -m market --run "$run" --json check-config
   remote run python -m market --run "$run" init
   remote run python -m market --run "$run" --json load
+  if [[ $st == *contracts_available=1* ]]; then   # release ships contract memory (data/contracts.txt)
+    remote run python -m market --run "$run" --json load-contracts
+  fi
   remote run python -m market --run "$run" --json load-build
   say "after: $(remote run-state "$run" | grep '^run=')"
   say "run '$run' loaded. Serve it with: $0 switch-run $run"
@@ -247,7 +251,7 @@ cmd_switch_run() {
   say "target: $st"
   case $st in *loaded=1*built=1*) ;; *) die "run '$run' is not loaded and built; run: $0 bootstrap-run $run" ;; esac
   if [[ " ${EFF_PROTECTED_RUNS//,/ } " == *" $run "* ]] && [[ $st == *corrected=1* ]]; then
-    die "run '$run' is protected but already holds the F1 correction; it would open on Pine. Bootstrap a new run (Recovery)"
+    die "run '$run' is protected but already holds a correction (F1 or F2); it would not open on the original choice. Bootstrap a new run (Recovery)"
   fi
   local extra="" kv
   for kv in ${EFF_APP_EXTRA_ENV:-}; do case $kv in MARKET_RUN=*) ;; *) extra+="$kv " ;; esac; done

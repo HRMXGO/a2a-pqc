@@ -29,11 +29,17 @@ from market.chat_session import (
 from market.session_memory import CogneeSessionStore, SessionStoreError
 from market.buyer import (
     BUILD_DATASET,
+    CONTRACT_OFFERS_DATASET,
+    CONTRACT_RULES_DATASET,
     OFFERS_DATASET,
     RULES_DATASET,
     EvidenceError,
+    decide_contract_from_records,
     decide_from_records,
+    format_contract_feedback_sentence,
     format_feedback_sentence,
+    parse_contract_offer_record,
+    parse_contract_rule_record,
     parse_offer_record,
     parse_rule_record,
 )
@@ -47,6 +53,8 @@ _SECRET_LEAK_RE = re.compile(r"(sk-ant-|sk-proj-|LLM_API_KEY=|ANTHROPIC_API_KEY=
 
 RECALL_QUERY = "Harbor WebVTT offers, requirements and producer corrections"
 GRAPH_QUERY = "Harbor caption offers, rules, and relationships"
+CONTRACT_RECALL_QUERY = "Harbor contract review offers, contract brief and producer corrections"
+CONTRACT_GRAPH_QUERY = "Harbor contract review offers, rules, and relationships"
 BUILD_QUESTION = "Why did we change how the buyer verifies memory and corrections?"
 
 EXPECTED_PROVIDER: dict[str, Any] = {
@@ -79,6 +87,8 @@ _UNSAFE_ENV_PREFIXES = (
 )
 CUTOFF_FILE_NAME = "memory_cutoff.json"
 LOADING_MARKER_NAME = "loading.json"
+CONTRACT_LOADING_MARKER_NAME = "contracts_loading.json"
+_CONTRACT_KEYS = ("contract_offers_dataset_id", "contract_rules_dataset_id", "contract_expected_rule_count")
 
 
 class MemoryError(RuntimeError):
@@ -626,6 +636,26 @@ class MemoryAdapter:
                 "dataset_isolation_error",
                 "Offers and rules datasets share the same UUID.",
             )
+        present = [key in data for key in _CONTRACT_KEYS]
+        if any(present):
+            # Contract memory is optional, but all or nothing and isolated from the caption datasets.
+            if not all(present):
+                raise MemoryError("invalid_readiness", "Contract memory readiness is incomplete.")
+            count = data["contract_expected_rule_count"]
+            if isinstance(count, bool) or count not in (1, 2):
+                raise MemoryError("invalid_readiness", "Invalid contract rule count in readiness.")
+            ids = []
+            for key in _CONTRACT_KEYS[:2]:
+                try:
+                    UUID(str(data[key]))
+                except ValueError as exc:
+                    raise MemoryError("invalid_readiness", f"Invalid dataset UUID for {key}.") from exc
+                ids.append(str(data[key]))
+            ids += [str(data["offers_dataset_id"]), str(data["rules_dataset_id"])]
+            if data.get("build_dataset_id"):
+                ids.append(str(data["build_dataset_id"]))
+            if len(set(ids)) != len(ids):
+                raise MemoryError("dataset_isolation_error", "Contract datasets must not share a UUID.")
         return data
 
     async def _remember_one(
@@ -724,6 +754,7 @@ class MemoryAdapter:
         dataset_labels: Mapping[str, str],
         *,
         require_each: bool = False,
+        query: str = GRAPH_QUERY,
     ) -> tuple[str, list[dict[str, Any]]]:
         all_links: list[dict[str, Any]] = []
         unverified: list[str] = []
@@ -732,7 +763,7 @@ class MemoryAdapter:
             try:
                 raw_entries = await asyncio.wait_for(
                     sdk.recall(
-                        GRAPH_QUERY,
+                        query,
                         query_type=sdk.SearchType.GRAPH_COMPLETION,
                         scope="graph",
                         dataset_ids=[UUID(ds_id_str)],
@@ -767,10 +798,14 @@ class MemoryAdapter:
         entries: list[Any],
         offers_id: str,
         rules_id: str,
+        *,
+        names: tuple[str, str] = (OFFERS_DATASET, RULES_DATASET),
+        correction_id: str = "F1",
+        brief_label: str = "From the workshop brief",
     ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
         if not entries:
             raise MemoryError("incomplete_evidence", "Memory recall returned no records.")
-        allowed = {offers_id: OFFERS_DATASET, rules_id: RULES_DATASET}
+        allowed = {offers_id: names[0], rules_id: names[1]}
         offer_texts: list[str] = []
         rule_texts: list[str] = []
         excerpts: list[dict[str, Any]] = []
@@ -812,8 +847,8 @@ class MemoryAdapter:
                     "dataset_id": ds_id,
                     "source_label": (
                         "From the seller bulletin"
-                        if ds_name == OFFERS_DATASET
-                        else ("From your correction" if record_id == "F1" else "From the workshop brief")
+                        if ds_name == names[0]
+                        else ("From your correction" if record_id == correction_id else brief_label)
                     ),
                     "text": " ".join(text.strip().split()),
                     "data_id": _sanitize_label(metadata.get("data_id")) or None,
@@ -1298,6 +1333,192 @@ class MemoryAdapter:
         recalled = await self.recall_evidence(include_graph=False)
         rules = {r["record_id"]: r for r in recalled["decision"]["rules"]}
         return int(rules["B1"]["cap"])
+
+    # --- contract review memory: same proof as captions, in two more datasets -------------
+
+    async def load_contracts(self, contracts_path: Path) -> dict[str, Any]:
+        """Add contract offers (C1, C2, W1) and brief B2 to a loaded run, once."""
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            ready = self.read_readiness()
+            if "contract_offers_dataset_id" in ready:
+                raise MemoryError("already_loaded", f"Run '{self.paths.run}' already has contract memory.")
+            marker = self.paths.run_dir / CONTRACT_LOADING_MARKER_NAME
+            if os.path.lexists(marker):
+                raise MemoryError(
+                    "store_not_clean",
+                    f"Run '{self.paths.run}' already had a contract load attempt. Choose a fresh run name.",
+                )
+            try:
+                lines = [
+                    line.strip()
+                    for line in Path(contracts_path).read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            except (OSError, UnicodeDecodeError) as exc:
+                raise MemoryError("invalid_seed_files", "Contract seed file could not be read as UTF-8 text.") from exc
+            try:
+                rule_lines = [line for line in lines if line.startswith("B2 ")]
+                parsed_rules = [parse_contract_rule_record(line) for line in rule_lines]
+                parsed_offers = [parse_contract_offer_record(line) for line in lines if line not in rule_lines]
+            except EvidenceError as exc:
+                raise MemoryError(exc.code, exc.message) from exc
+            if sorted(o.record_id for o in parsed_offers) != ["C1", "C2", "W1"] or [
+                r.record_id for r in parsed_rules
+            ] != ["B2"]:
+                raise MemoryError(
+                    "invalid_seed_files", "Contract seed file must contain C1, C2 and W1 offers plus the B2 brief."
+                )
+
+            sdk = self._get_sdk()
+            t0 = time.perf_counter()
+            # Never cleared: a failed contract load leaves a dirty store that must not be retried.
+            _atomic_write_json(marker, {"run": self.paths.run, "started": True})
+            offer_uuids = {
+                await self._remember_one(sdk, rec.text, dataset_name=CONTRACT_OFFERS_DATASET) for rec in parsed_offers
+            }
+            rule_uuids = {
+                await self._remember_one(sdk, rec.text, dataset_name=CONTRACT_RULES_DATASET) for rec in parsed_rules
+            }
+            if len(offer_uuids) != 1 or len(rule_uuids) != 1:
+                raise MemoryError("dataset_isolation_error", "Contract records resolved to inconsistent dataset UUIDs.")
+            offers_uuid, rules_uuid = next(iter(offer_uuids)), next(iter(rule_uuids))
+            existing = {str(ready["offers_dataset_id"]), str(ready["rules_dataset_id"]), str(ready.get("build_dataset_id"))}
+            if offers_uuid == rules_uuid or {str(offers_uuid), str(rules_uuid)} & existing:
+                raise MemoryError("dataset_isolation_error", "Contract datasets must have their own UUIDs.")
+
+            updated = {
+                **ready,
+                "contract_offers_dataset_id": str(offers_uuid),
+                "contract_rules_dataset_id": str(rules_uuid),
+                "contract_expected_rule_count": 1,
+            }
+            verified = await self._recall_contract_unlocked(updated, include_graph=True, require_graph=True)
+            _atomic_write_json(self.paths.ready_file, updated)
+            verified.update(
+                status="loaded",
+                contract_offers_dataset_id=str(offers_uuid),
+                contract_rules_dataset_id=str(rules_uuid),
+                load_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
+            return verified
+
+    def _contract_ready(self, ready: Mapping[str, Any]) -> Mapping[str, Any]:
+        if "contract_offers_dataset_id" not in ready:
+            raise MemoryError(
+                "not_loaded",
+                f"Run '{self.paths.run}' has no contract review memory. Load the contract sample first.",
+            )
+        return ready
+
+    async def _recall_contract_unlocked(
+        self,
+        ready: Mapping[str, Any],
+        *,
+        include_graph: bool = True,
+        require_graph: bool = False,
+    ) -> dict[str, Any]:
+        sdk = self._get_sdk()
+        offers_id = str(ready["contract_offers_dataset_id"])
+        rules_id = str(ready["contract_rules_dataset_id"])
+        expected = int(ready["contract_expected_rule_count"])
+        t0 = time.perf_counter()
+        entries = await self._recall_chunks_with_retry(
+            sdk, CONTRACT_RECALL_QUERY, [UUID(offers_id), UUID(rules_id)], top_k=8
+        )
+        recall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        offer_texts, rule_texts, excerpts = self._parse_market_chunks(
+            entries,
+            offers_id,
+            rules_id,
+            names=(CONTRACT_OFFERS_DATASET, CONTRACT_RULES_DATASET),
+            correction_id="F2",
+            brief_label="From the contract brief",
+        )
+        try:
+            decision = decide_contract_from_records(offer_texts, rule_texts, expected_rule_count=expected)
+        except EvidenceError as exc:
+            raise MemoryError(exc.code, exc.message) from exc
+        graph_status, graph_links = "skipped", []
+        if include_graph:
+            graph_status, graph_links = await self._recall_graph_evidence(
+                sdk,
+                {offers_id: CONTRACT_OFFERS_DATASET, rules_id: CONTRACT_RULES_DATASET},
+                require_each=require_graph,
+                query=CONTRACT_GRAPH_QUERY,
+            )
+        return {
+            "status": decision["status"],
+            "run": self.paths.run,
+            "pid": os.getpid(),
+            "decision": decision,
+            "evidence": {
+                "sources": [
+                    {"dataset_name": CONTRACT_OFFERS_DATASET, "dataset_id": offers_id, "label": "Contract seller bulletin"},
+                    {"dataset_name": CONTRACT_RULES_DATASET, "dataset_id": rules_id, "label": "Contract brief & corrections"},
+                ],
+                "excerpts": excerpts,
+                "graph_status": graph_status,
+                "graph_links": graph_links,
+            },
+            "readiness": {
+                "offers_dataset_id": offers_id,
+                "rules_dataset_id": rules_id,
+                "expected_rule_count": expected,
+                "contract_expected_rule_count": expected,
+                "build_loaded": bool(ready.get("build_dataset_id")),
+            },
+            "timing_ms": {
+                "recall_ms": recall_ms,
+                "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            },
+        }
+
+    async def recall_contract_evidence(self, *, include_graph: bool = True) -> dict[str, Any]:
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            ready = self._contract_ready(self.read_readiness())
+            recalled = await self._recall_contract_unlocked(ready, include_graph=include_graph)
+            self._require_connected()
+            return recalled
+
+    async def record_contract_feedback(self, mode: str, cap: int) -> dict[str, Any]:
+        """Store F2 once per run, mirroring the caption correction F1."""
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            ready = self._contract_ready(self.read_readiness())
+            current = await self._recall_contract_unlocked(ready, include_graph=False)
+            rules_by_id = {r["record_id"]: r for r in current["decision"]["rules"]}
+            try:
+                f2_text = format_contract_feedback_sentence(mode, cap, max_cap=int(rules_by_id["B2"]["cap"]))
+            except ValueError as exc:
+                raise MemoryError("invalid_feedback", str(exc)) from exc
+            if "F2" in rules_by_id:
+                if rules_by_id["F2"]["text"] == f2_text:
+                    verified = await self._recall_contract_unlocked(ready, include_graph=True)
+                    verified.update(mutated=False, feedback_text=f2_text)
+                    return verified
+                raise MemoryError(
+                    "conflicting_correction",
+                    "A different contract correction is already stored in this run; start a new run to change it.",
+                )
+            sdk = self._get_sdk()
+            rules_uuid = UUID(str(ready["contract_rules_dataset_id"]))
+            self._require_connected()
+            # Remove readiness before mutating so a crash or failure fails closed.
+            self.paths.ready_file.unlink(missing_ok=True)
+            await self._remember_one(sdk, f2_text, dataset_name=CONTRACT_RULES_DATASET, dataset_id=rules_uuid)
+            updated = {**ready, "contract_expected_rule_count": 2}
+            verified = await self._recall_contract_unlocked(updated, include_graph=True, require_graph=True)
+            _atomic_write_json(self.paths.ready_file, updated)
+            verified.update(mutated=True, feedback_text=f2_text)
+            return verified
 
     async def load_build_decision(self) -> dict[str, Any]:
         """Remember the reviewed excerpt from the adapter's fixed path, once per run."""

@@ -104,22 +104,30 @@ cmd_run() {
 cmd_run_state() {
   # One line about a run's on-disk state, read from the app's own markers (market/memory.py): loading.json is
   # written when a load starts and never cleared; ready.json appears when the load finishes; load-build adds
-  # build_checkpoint_id; the F1 feedback raises expected_rule_count from 1 to 2 (corrected = more than 1).
+  # build_checkpoint_id; the F1 feedback raises expected_rule_count from 1 to 2. Contract memory (if the release
+  # has it): contracts_loading.json on a load-contracts attempt, contract_* keys in ready.json, and the F2
+  # feedback raises contract_expected_rule_count from 1 to 2. corrected = F1 or F2 written.
   local name=${1:-}; valid_run "$name" || { log "run name must be 1-24 lowercase letters/digits"; exit 2; }
-  python3 - "$STATE/$name" "$name" <<'PY2'
+  python3 - "$STATE/$name" "$name" "$APP_DIR" <<'PY2'
 import json, os, sys
-d, name = sys.argv[1], sys.argv[2]
+d, name, app = sys.argv[1], sys.argv[2], sys.argv[3]
 r = {}
 try:
     with open(os.path.join(d, "ready.json"), encoding="utf-8") as fh:
         r = json.load(fh)
 except (OSError, ValueError):
     pass
+def n(key):
+    v = r.get(key)
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+f1, f2 = (n("expected_rule_count") or 0) > 1, (n("contract_expected_rule_count") or 0) > 1
 print(f"run={name} initialized={int(os.path.isdir(os.path.join(d, 'crypto')))} "
       f"load_attempted={int(os.path.lexists(os.path.join(d, 'loading.json')))} loaded={int(bool(r))} "
       f"built={int(bool(r.get('build_checkpoint_id')))} rules={r.get('expected_rule_count', '-')} "
-      f"corrected={int(isinstance(r.get('expected_rule_count'), int) and r['expected_rule_count'] > 1)} "
-      f"checkpoint={r.get('build_checkpoint_id') or '-'}")
+      f"contracts_available={int(os.path.isfile(os.path.join(app, 'data', 'contracts.txt')))} "
+      f"contracts_attempted={int(os.path.lexists(os.path.join(d, 'contracts_loading.json')))} "
+      f"contracts={int('contract_offers_dataset_id' in r)} contract_rules={r.get('contract_expected_rule_count', '-')} "
+      f"corrected={int(f1 or f2)} checkpoint={r.get('build_checkpoint_id') or '-'}")
 PY2
 }
 

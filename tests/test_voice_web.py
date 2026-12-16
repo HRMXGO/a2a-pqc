@@ -18,7 +18,7 @@ from market.buyer import EvidenceError, error_http_status
 from market.voice import LEDGER_FILE, VoiceGuard
 from market.web import CSRF_HEADER, CSRF_VALUE, InProcessBuyerBackend, create_web_app
 from tests.test_chat_web import HEADERS, ORIGIN, Market
-from tests.test_contract_market import _rows_from_registry
+from tests.test_contract_market import CONTRACTS_FILE, _rows_from_registry
 from tests.test_voice import Clock
 from tests.test_web_t7_fixes import _serve
 
@@ -31,6 +31,7 @@ def _run(market: Market, scenario) -> Clock:
 
     async def main() -> None:
         await market.service.load(*market.seeds)
+        await market.service.load_contracts(CONTRACTS_FILE)
         guard = VoiceGuard.for_run(market.paths.run_dir, clock=clock)
         app = create_web_app(
             market.paths, InProcessBuyerBackend(market.service, initial_pid=77),
@@ -251,6 +252,7 @@ def test_a_purchase_bound_to_a_seller_tier_and_price_buys_nothing_else(tmp_path:
 
     async def scenario() -> None:
         await market.service.load(*market.seeds)
+        await market.service.load_contracts(CONTRACTS_FILE)
         for expect in [
             {"seller_id": "pine", "mode": "speakers", "credits": 3},
             {"seller_id": "oak", "mode": "speakers", "credits": 4},

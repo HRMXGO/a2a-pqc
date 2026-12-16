@@ -21,7 +21,7 @@ from market.buyer import BuyerService
 from market.intent import GeminiDecisionReader, IntentReader
 from market.memory import MemoryAdapter, resolve_run_paths
 from market.web import CSRF_HEADER, CSRF_VALUE, InProcessBuyerBackend, create_web_app
-from tests.test_contract_market import _rows_from_registry
+from tests.test_contract_market import CONTRACTS_FILE, _rows_from_registry
 from tests.test_intent import FAKE_KEY, FakeDecisions, _answers, _StatusError
 from tests.test_memory import FakeCogneeSDK, _write_seed_files
 from tests.test_session_memory import make_store
@@ -81,6 +81,8 @@ def _run(market: Market, scenario, reader: IntentReader | None = None, *, seed: 
     async def main() -> None:
         if seed:
             await market.service.load(*market.seeds)
+            # Contract offers and brief B2 live in Cognee too (load-contracts).
+            await market.service.load_contracts(CONTRACTS_FILE)
         market.recalls_after_seeding = len(market.sdk.recall_calls)
         post, session, base, close = await _session(market, reader)
         try:

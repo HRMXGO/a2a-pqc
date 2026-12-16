@@ -58,9 +58,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("ask", help="Recall memory and explain which seller qualifies.")
 
-    p_fb = sub.add_parser("feedback", help="Record a producer correction in Cognee.")
-    p_fb.add_argument("mode", choices=("speakers",))
+    p_fb = sub.add_parser(
+        "feedback",
+        help="Record a producer correction in Cognee: 'speakers' for captions (F1), 'full' for contract review (F2).",
+    )
+    p_fb.add_argument("mode", choices=("speakers", "full"))
     p_fb.add_argument("--cap", type=int, required=True)
+
+    p_lc = sub.add_parser(
+        "load-contracts",
+        help="Add the contract review sample (offers C1, C2, W1 and brief B2) to a loaded run, once.",
+    )
+    p_lc.add_argument("--contracts", default=str(REPO_ROOT / "data" / "contracts.txt"))
 
     sub.add_parser(
         "load-build",
@@ -190,8 +199,12 @@ async def _dispatch_async(
         res = await service.ask()
         return (0 if res["status"] == "selected" else 2), res
     if args.command == "feedback":
-        res = await service.feedback(args.mode, args.cap)
+        product = "contract_review" if args.mode == "full" else "captions"
+        res = await service.feedback(args.mode, args.cap, product)
         return (0 if res["status"] == "selected" else 2), res
+    if args.command == "load-contracts":
+        res = await service.load_contracts(Path(args.contracts))
+        return 0, res
     if args.command == "peer":
         base_port = int(os.environ.get("MARKET_BASE_PORT", str(DEFAULT_BASE_PORT)))
         offsets = {"broker": 0, **SELLER_OFFSETS}

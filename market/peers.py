@@ -1131,7 +1131,12 @@ async def run_buyer_worker_loop(
                 elif op == "feedback":
                     out = {
                         "ok": True,
-                        "payload": await service.feedback(str(msg.get("mode", "")), msg.get("cap")),
+                        # Caption corrections keep the original two-argument call.
+                        "payload": await service.feedback(
+                            str(msg.get("mode", "")),
+                            msg.get("cap"),
+                            *((str(msg["product"]),) if "product" in msg else ()),
+                        ),
                     }
                 elif op == "ask_build":
                     out = {"ok": True, "payload": await service.ask_build()}
