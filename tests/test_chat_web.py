@@ -89,8 +89,9 @@ def _run(market: Market, scenario, reader: IntentReader | None = None, *, seed: 
             await market.service.load(*market.seeds)
             # Contract offers and brief B2 live in Cognee too (load-contracts).
             await market.service.load_contracts(CONTRACTS_FILE)
-        market.recalls_after_seeding = len(market.sdk.recall_calls)
         post, session, base, close = await _session(market, reader)
+        # Startup checks the pinned notes against long-term memory; count recalls after it.
+        market.recalls_after_seeding = len(market.sdk.recall_calls)
         try:
             await scenario(post, session, base)
         finally:

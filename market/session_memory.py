@@ -132,7 +132,8 @@ class CogneeSessionStore:
                 continue
             try:
                 entry = self.api.context_entry.model_validate(row)
-            except Exception:  # a malformed row is skipped, as Cognee's own readers do
+            except Exception:  # nosec B112
+                # A malformed row is skipped, as Cognee's own readers do.
                 continue
             notes.append(entry.model_dump(mode="json", exclude={"embedding"}))
         return notes

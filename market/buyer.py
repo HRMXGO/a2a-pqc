@@ -930,6 +930,7 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "invalid_session": 400,
     "invalid_note": 400,
     "note_not_found": 404,
+    "pin_not_found": 404,
     "note_not_usable": 409,
     "offer_changed": 409,
     "session_unavailable": 503,

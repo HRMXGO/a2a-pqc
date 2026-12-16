@@ -22,7 +22,7 @@ from market.buyer import (
     validate_budget,
     validate_exclude,
 )
-from market.chat_session import SELLER_NAMES, ChatSessionError, ChatSessionIds, FilterState, credits
+from market.chat_session import SELLER_NAMES, ChatSessionError, ChatSessionIds, FilterState, credits, parse_note
 from market.intent import (
     ChatRequestError,
     IntentReader,
@@ -51,6 +51,7 @@ from market.voice import (
     spoken_confirmations,
     spoken_reply,
 )
+from market.pins import Pin, PinConflict, PinError, PinKeeper, PinStore, brief_for, describe_pins
 from market.wire import WireError, strict_loads_json
 
 APP_ID = "caption-market"
@@ -293,6 +294,7 @@ def _narrow_kwargs(body: dict[str, Any]) -> dict[str, Any]:
 
 NOTE_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 NOTE_ACTIONS = ("helpful", "harmful", "permanent")
+PIN_ID_RE = re.compile(r"^pin-[0-9a-f]{16}$")
 # How the thread names each correction mode (F1 captions, F2 contract review).
 RULE_WORDS = {
     "speakers": "speaker names",
@@ -385,10 +387,16 @@ def create_web_app(
     peer_cluster: PeerCluster | None = None,
     intent_reader: IntentReader | None = None,
     voice_guard: VoiceGuard | None = None,
+    pin_keeper: PinKeeper | None = None,
 ) -> web.Application:
     source_env = env if env is not None else os.environ
     # Voice purchase challenges and the per-conversation voice spending cap live server-side.
     guard = voice_guard if voice_guard is not None else VoiceGuard.for_run(paths.run_dir)
+    # Pinned notes: a fast local copy of every permanent note, checked against long-term memory.
+    pins = pin_keeper if pin_keeper is not None else PinKeeper(
+        PinStore.for_run(paths.run_dir),
+        lambda notes: backend.call("pins_truth", notes=notes),
+    )
     # Without a reader (tests, no GEMINI_API_KEY) the chat uses deterministic keyword rules.
     reader = intent_reader if intent_reader is not None else IntentReader()
     demo_user = source_env.get("MARKET_DEMO_USER", "producer").strip() or "producer"
@@ -485,6 +493,9 @@ def create_web_app(
                 if peer_cluster is not None:
                     await peer_cluster.stop()
             raise
+        # Check the pins against long-term memory before the first conversation. Never fails
+        # startup: until the check passes, no pin is applied and the chat says so.
+        await pins.ensure()
 
     async def on_cleanup(_app: web.Application) -> None:
         await backend.stop()
@@ -617,14 +628,26 @@ def create_web_app(
                         f"({exc.message.rstrip('.')}), so it read this message on its own.",
                     ))
                 recall_ms = round((time.perf_counter() - started) * 1000, 2)
+            # Pinned notes: one small local read, applied where this conversation has no filters yet.
+            board, pinned_view = await pins.load()
             intent = await reader.read(req.turns, req.resolved)
-            plan = plan_chat(intent, prior=prior, sellers=parse_seller_filter(" ".join(req.turns)))
+            plan = plan_chat(
+                intent,
+                prior=prior,
+                sellers=parse_seller_filter(" ".join(req.turns)),
+                pinned=board.baselines() if board is not None else None,
+            )
+            if pinned_view["problem"] and prior is None:
+                confirmations.append(_confirm(
+                    "pinned", False, f"{pinned_view['problem']}, so this conversation starts without pinned notes."
+                ))
             chat = {
                 **plan,
                 "intent": intent.to_dict(),
                 "session_id": session_id,
                 "recalled": prior.to_dict() if prior else None,
                 "confirmations": confirmations,
+                "pins": pinned_view,
             }
             if plan["status"] != "search":
                 chat["spoken"] = spoken_reply(chat)
@@ -644,6 +667,15 @@ def create_web_app(
                         "step": "Recalled this conversation",
                         "detail": f"Cognee session memory held: {prior.describe()}.",
                         "elapsed_ms": recall_ms,
+                        "status": "ok",
+                    })
+                if plan["pinned"]:
+                    count = len(pinned_view["pins"])
+                    steps.append({
+                        "step": "Read pinned notes",
+                        "detail": f"{count} pinned note{'' if count == 1 else 's'} from this run’s pin file "
+                                  "(no LLM call, no graph search), applied where you didn’t say otherwise.",
+                        "elapsed_ms": pinned_view["read_ms"],
                         "status": "ok",
                     })
                 steps.append({
@@ -709,7 +741,13 @@ def create_web_app(
             session_id, _ = _conversation(body["session_id"], issue=False)
             view = await backend.call("session_read", session_id=session_id)
             session = {key: view[key] for key in ("session_id", "turns", "filters", "notes")}
-            chat = {"status": "resumed", "session_id": session_id, "session": session, "confirmations": []}
+            chat = {
+                "status": "resumed",
+                "session_id": session_id,
+                "session": session,
+                "confirmations": [],
+                "pins": (await pins.load())[1],
+            }
             if not view.get("filters"):
                 chat.update({"reply": None, "filters": None})
                 return web.json_response({"status": "resumed", "chat": chat, "run": paths.run, "pid": backend.pid})
@@ -760,6 +798,10 @@ def create_web_app(
                     "note", True,
                     f"Rated {action}: {rated['content']} (helpful {rated['helpful']}, harmful {rated['harmful']}).{tail}",
                 ))
+                if action == "harmful":
+                    for pin in pins.pins_from(session_id, entry_id):
+                        chat["confirmations"].append(await _release(pin, "harmful"))
+                    chat["pins"] = (await pins.load())[1]
                 chat["session"] = {key: view[key] for key in ("session_id", "turns", "filters", "notes")}
                 chat["spoken"] = " ".join(spoken_confirmations(chat["confirmations"]))
                 return web.json_response({"status": "ok", "chat": chat, "run": paths.run, "pid": backend.pid})
@@ -771,6 +813,8 @@ def create_web_app(
                 ))
                 raise
             chat["confirmations"].extend(_permanent_confirmations(outcome))
+            chat["confirmations"].extend(await _pin_permanent(outcome, session_id, entry_id))
+            chat["pins"] = (await pins.load())[1]
             chat["permanent"] = {"rule": outcome.get("rule"), "distill": outcome.get("distill")}
             view = outcome.get("session")
             if view is None:
@@ -782,6 +826,134 @@ def create_web_app(
                 chat["session"] = {key: view[key] for key in ("session_id", "turns", "filters", "notes")}
             ok = any(c["ok"] and c["layer"] == "long_term" for c in chat["confirmations"])
             chat["spoken"] = " ".join(spoken_confirmations(chat["confirmations"]))
+            return web.json_response(
+                {"status": "ok" if ok else "error", "chat": chat, "run": paths.run, "pid": backend.pid},
+                status=200 if ok else 503,
+            )
+        except (MemoryError, WireError, EvidenceError) as exc:
+            return _chat_error(exc, chat)
+        except Exception:
+            return _internal_error()
+
+    async def _pin_permanent(outcome: Mapping[str, Any], session_id: str, entry_id: str) -> list[dict[str, Any]]:
+        """Pin a note once long-term memory confirmed it (the rule, or Cognee's distillation)."""
+        note = outcome["note"]
+        parsed = parse_note(note["content"])
+        rule = outcome.get("rule")
+        distill = outcome.get("distill") or {}
+        if parsed is None:
+            return [_confirm("pinned", False, "Not pinned: Harbor pins only notes in its own wording.")]
+        retire_rule = False
+        if rule is not None:
+            if not rule["ok"]:
+                return [_confirm(
+                    "pinned", False,
+                    "Not pinned, because the rule isn’t in Harbor’s long-term memory: pins never disagree with it.",
+                )]
+            mirrors: tuple[str, int] | None = (rule["mode"], rule["cap"])
+            brief = rule.get("brief") or {}
+            if mirrors == (brief.get("mode"), brief.get("cap")):
+                # The newest version equals the brief: no rule beyond the brief to mirror.
+                mirrors, retire_rule = None, True
+            content = parsed.content(cap=None if parsed.cap is None else rule["cap"])
+        else:
+            if not (distill.get("ok") or distill.get("status") == "already"):
+                return [_confirm("pinned", False, "Not pinned, because the note didn’t reach long-term memory.")]
+            mirrors, content = None, note["content"]
+        try:
+            pin = Pin.make(content, pinned_at=pins.store.now(), rule=mirrors, source=(session_id, entry_id))
+            placed = await pins.pin(pin, retire_rule=retire_rule)
+        except PinConflict as exc:
+            return [_confirm("pinned", False, f"Not pinned: {exc.message}")]
+        except PinError as exc:
+            return [_confirm("pinned", False, f"Harbor couldn’t pin the note: {exc.message}")]
+        out = [_confirm(
+            "pinned", True,
+            f"Already pinned: “{placed.pin.content}”." if placed.already
+            else f"Pinned: new conversations start with “{placed.pin.content}”.",
+        )]
+        for old in placed.replaced:
+            out.append(_confirm(
+                "pinned", True,
+                f"Unpinned your earlier {old.kind} “{old.content}”: the newer one replaces it, "
+                "and it moves to the pin history.",
+            ))
+        return out
+
+    async def _release(pin: Pin, reason: str) -> dict[str, Any]:
+        """Unpin. A rule pin mirrors the latest correction, so its rule goes back to the brief first."""
+        if pin.rule is not None:
+            brief = brief_for(pins.truth, pin.product)
+            if brief is None:
+                truth = await backend.call("pins_truth", notes=[])
+                brief = brief_for(truth, pin.product)
+            kind = "contract rule" if pin.product == "contract_review" else "caption rule"
+            if brief is None:
+                return _confirm("pinned", False, f"Harbor couldn’t read your {kind}’s brief, so “{pin.content}” stays pinned.")
+            try:
+                # The next correction version equals the brief; earlier versions stay in Cognee.
+                data = await backend.call("feedback", mode=brief[0], cap=brief[1], product=pin.product)
+            except (MemoryError, WireError, EvidenceError) as exc:
+                return _confirm(
+                    "pinned", False,
+                    f"Harbor couldn’t take the {kind} out of long-term memory ({exc.message.rstrip('.')}), "
+                    f"so “{pin.content}” stays pinned: pins never disagree with long-term memory.",
+                )
+            await pins.unpin(pin.id, reason)
+            version = f" (v{data['version']})" if data.get("version") else ""
+            lead = "A harmful note never stays pinned. " if reason == "harmful" else ""
+            return _confirm(
+                "pinned", True,
+                f"{lead}Unpinned “{pin.content}”. Your {kind} is back to the brief: "
+                f"{RULE_WORDS[brief[0]]} within {credits(brief[1])}{version}; the history stays in Cognee.",
+            )
+        await pins.unpin(pin.id, reason)
+        lead = "A harmful note never stays pinned. " if reason == "harmful" else ""
+        return _confirm(
+            "pinned", True,
+            f"{lead}Unpinned “{pin.content}”. New conversations no longer start with it; it moves to the pin history.",
+        )
+
+    async def handle_chat_pins(request: web.Request) -> web.Response:
+        """What a new conversation starts from: the pinned notes and Harbor's greeting."""
+        try:
+            body = await _parse_api_body(request)
+            if body:
+                raise WireError("bad_request", "/api/chat/pins takes an empty JSON object.")
+            board, view = await pins.load()
+            greeting = describe_pins(board.baselines()) if board is not None else None
+            chat: dict[str, Any] = {"status": "pins", "pins": view, "greeting": greeting, "spoken": greeting or ""}
+            if view["problem"]:
+                chat["notice"] = f"{view['problem']}, so new conversations start without pinned notes."
+            return web.json_response({"status": "ok", "chat": chat, "run": paths.run, "pid": backend.pid})
+        except (MemoryError, WireError, EvidenceError) as exc:
+            return _chat_error(exc, None)
+        except Exception:
+            return _internal_error()
+
+    async def handle_chat_unpin(request: web.Request) -> web.Response:
+        """Unpin a note. Only the buyer's click does this; the chat model never does."""
+        chat: dict[str, Any] | None = None
+        try:
+            body = await _parse_api_body(request)
+            if (
+                "pin_id" not in body
+                or not set(body) <= {"pin_id", "session_id"}
+                or not isinstance(body["pin_id"], str)
+                or not PIN_ID_RE.fullmatch(body["pin_id"])
+            ):
+                raise WireError("bad_request", "Choose a pinned note to unpin.")
+            session_id = _conversation(body["session_id"], issue=False)[0] if "session_id" in body else None
+            chat = {"status": "unpin", "session_id": session_id, "confirmations": []}
+            board, _ = await pins.load()
+            pin = board.find(body["pin_id"]) if board is not None else None
+            if pin is None:
+                raise WireError("pin_not_found", "Harbor can’t find that pinned note.")
+            confirmation = await _release(pin, "unpinned")
+            chat["confirmations"].append(confirmation)
+            chat["pins"] = (await pins.load())[1]
+            chat["spoken"] = " ".join(spoken_confirmations(chat["confirmations"]))
+            ok = confirmation["ok"]
             return web.json_response(
                 {"status": "ok" if ok else "error", "chat": chat, "run": paths.run, "pid": backend.pid},
                 status=200 if ok else 503,
@@ -944,10 +1116,14 @@ def create_web_app(
                     "invalid_feedback",
                     f"Correction requires mode {' or '.join(modes[product])} and integer cap 1..99.",
                 )
-            if product == "captions":
-                data = await backend.call("feedback", mode=mode, cap=cap)
-            else:
-                data = await backend.call("feedback", mode=mode, cap=cap, product=product)
+            try:
+                if product == "captions":
+                    data = await backend.call("feedback", mode=mode, cap=cap)
+                else:
+                    data = await backend.call("feedback", mode=mode, cap=cap, product=product)
+            finally:
+                # The rules may have changed: the pins are checked again before their next use.
+                pins.invalidate()
             return web.json_response(data)
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
@@ -1048,6 +1224,8 @@ def create_web_app(
     app.router.add_post("/api/chat", handle_chat)
     app.router.add_post("/api/chat/resume", handle_chat_resume)
     app.router.add_post("/api/chat/note", handle_chat_note)
+    app.router.add_post("/api/chat/pins", handle_chat_pins)
+    app.router.add_post("/api/chat/unpin", handle_chat_unpin)
     app.router.add_post("/api/voice/challenge", handle_voice_challenge)
     app.router.add_post("/api/voice/confirm", handle_voice_confirm)
     app.router.add_post("/api/feedback", handle_feedback)

@@ -466,6 +466,9 @@ summary:hover { color: var(--blue); }
 .note .kind { justify-self: start; padding: .05rem .5rem; border-radius: 999px; font-size: .74rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; color: white; background: var(--blue); }
 .note.preference .kind { background: var(--muted); }
 .note .permanent { font-size: .86rem; font-weight: 600; color: var(--ink); }
+/* Pinned notes sit first: a fast copy of what is permanent, read by every new conversation. */
+.note.pinned { background: white; border: 1px solid #ccdcf5; border-left: .3rem solid var(--blue); }
+.note.pinned.preference { border-left-color: var(--muted); }
 .note-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .2rem; }
 .note-actions button { padding: .35rem .7rem; font-size: .86rem; }
 .note-actions button.secondary { background: white; }

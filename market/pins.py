@@ -149,7 +149,7 @@ class Pin:
                 rule=None if rule is None else (rule["mode"], rule["cap"]),
                 source=None if source is None else (source["session_id"], source["entry_id"]),
             )
-        except (ChatSessionError, KeyError, TypeError) as exc:
+        except (PinError, ChatSessionError, KeyError, TypeError) as exc:
             raise PinError("pins_invalid", "The pinned notes file is not valid.") from exc
         if pin.id != raw["id"]:
             raise PinError("pins_invalid", "The pinned notes file is not valid.")
@@ -258,15 +258,30 @@ class Placed:
     already: bool = False
 
 
-def place(board: Board, new: Pin, now: str, *, limit: bool = True) -> tuple[Board, Placed]:
-    """Add a pin; a newer pin replaces the ones that decide the same filter (latest wins)."""
-    if board.find(new.id) is not None:
+def place(
+    board: Board, new: Pin, now: str, *, limit: bool = True, retire_rule: bool = False
+) -> tuple[Board, Placed]:
+    """Add a pin; a newer pin replaces the ones that decide the same filter (latest wins).
+
+    ``retire_rule``: the newest correction for this product equals its brief, so the product
+    has no rule beyond the brief any more and its rule pin goes too.
+    """
+    if board.find(new.id) is not None and not (retire_rule and board.rule_pin(new.product)):
         return board, Placed(board.find(new.id), already=True)
     replaced = tuple(
         p for p in board.pins
-        if p.product == new.product and (p.filters.slots & new.filters.slots or (p.rule and new.rule))
+        if p.product == new.product and p.id != new.id and (
+            p.filters.slots & new.filters.slots
+            or (p.rule and new.rule)
+            or (p.rule and retire_rule)
+        )
     )
-    blocking = next((p for p in replaced if p.rule is not None and new.rule is None), None)
+    if board.find(new.id) is not None:  # already pinned: only the retired rule pin goes
+        history = board.history + tuple(Removed(p, "replaced", now, new.id) for p in replaced)
+        return Board(tuple(p for p in board.pins if p not in replaced), history[-MAX_HISTORY:]), Placed(
+            board.find(new.id), replaced, already=True
+        )
+    blocking = None if retire_rule else next((p for p in replaced if p.rule is not None and new.rule is None), None)
     if blocking is not None:
         raise PinConflict(blocking)
     kept = tuple(p for p in board.pins if p not in replaced)
@@ -475,11 +490,12 @@ class PinKeeper:
                 }
         return None, {"verified": False, "pins": [], "history": [], "read_ms": None, "problem": self.problem}
 
-    async def pin(self, pin: Pin) -> Placed:
+    async def pin(self, pin: Pin, *, retire_rule: bool = False) -> Placed:
         """Pin a note whose long-term write was just confirmed."""
         async with self.store.lock:
-            board, placed = place(self.store.read(), pin, self.store.now())
-            if not placed.already:
+            before = self.store.read()
+            board, placed = place(before, pin, self.store.now(), retire_rule=retire_rule)
+            if board != before:
                 self.store.write(board)
             return placed
 

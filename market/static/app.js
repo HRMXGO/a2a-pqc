@@ -62,7 +62,18 @@
     contract_depth: { quick_scan: "Quick scan", full_review: "Full review", not_mentioned: "Depth not mentioned" },
     lasting: { lasting: "Lasting preference", just_this_time: "Just this order", not_stated: "Not said if lasting" },
   };
-  const LAYERS = { session: "Session memory", note: "Note", long_term: "Long-term memory" };
+  const LAYERS = { session: "Session memory", note: "Note", long_term: "Long-term memory", pinned: "Pinned" };
+  // Pinned notes: a fast copy of every permanent note. A new conversation starts from them.
+  let pinnedView = null;
+  let sessionNotes = [];
+  let greeting = null;
+
+  // The lighthouse avatar (lighthouse.js, a module) takes its pose from this page event:
+  // idle, listening, thinking, telling, or speaking (Harbor's voice).
+  function avatar(state) {
+    if (typeof CustomEvent !== "function" || !document.dispatchEvent) return;
+    document.dispatchEvent(new CustomEvent("harbor-state", { detail: state }));
+  }
   // The server issues the conversation id. It stays in this tab only (sessionStorage), so a
   // refresh or a Harbor restart recalls the conversation, and a new tab starts a new one.
   const CONVERSATION_KEY = "harbor-conversation";
@@ -554,11 +565,56 @@
     for (const item of items ?? []) say("harbor", item.text, [], { layer: item.layer, ok: item.ok });
   }
 
-  function showNotes(session) {
-    if (!session) return;
-    const notes = session.notes ?? [];
-    byId("notes-list").replaceChildren(...notes.map(noteRow));
-    byId("notes").hidden = !notes.length;
+  function showNotes(session, pins) {
+    if (pins) pinnedView = pins;
+    if (session) sessionNotes = session.notes ?? [];
+    const rows = [...(pinnedView?.pins ?? []).map(pinRow), ...sessionNotes.map(noteRow)];
+    byId("notes-list").replaceChildren(...rows);
+    byId("notes").hidden = !rows.length;
+  }
+
+  function pinRow(pin) {
+    const row = document.createElement("li");
+    row.className = `note pinned ${pin.kind}`;
+    const kind = element("span", pin.kind === "rule" ? "Pinned rule" : "Pinned preference");
+    kind.className = "kind";
+    const meta = element("p", pin.rule
+      ? "Your latest rule in Harbor’s long-term memory. New conversations start with it."
+      : "In Harbor’s long-term memory. New conversations start with it.");
+    meta.className = "meta";
+    const actions = document.createElement("div");
+    actions.className = "note-actions";
+    const button = element("button", "Unpin");
+    button.type = "button";
+    button.className = "secondary";
+    button.dataset.action = "unpin";
+    button.disabled = busy || !connected;
+    button.addEventListener("click", () => run("unpin", () => unpin(pin)));
+    actions.append(button);
+    row.append(kind, element("p", pin.content), meta, actions);
+    return row;
+  }
+
+  // Unpinning happens only on this click. A pinned rule goes back to the brief, history kept.
+  async function unpin(pin) {
+    say("you", `Unpin: ${pin.content}`);
+    const payload = { pin_id: pin.id };
+    const sessionId = conversationId();
+    if (sessionId) payload.session_id = sessionId;
+    const data = await apiPost("/api/chat/unpin", payload);
+    confirmMemory(data.chat.confirmations);
+    showNotes(null, data.chat.pins);
+    voice?.say(data.chat.spoken);
+  }
+
+  // A new conversation reads the pinned notes first (one small file on the server) and greets with them.
+  async function loadPins() {
+    const data = await apiPost("/api/chat/pins", {});
+    const reply = data.chat;
+    greeting = reply.greeting;
+    showNotes(null, reply.pins);
+    if (reply.greeting) say("harbor", reply.greeting);
+    else if (reply.notice) say("harbor", reply.notice, [], { layer: "pinned", ok: false });
   }
 
   function noteRow(note) {
@@ -603,7 +659,7 @@
     if (action === "permanent") say("you", `Make this a permanent rule: ${note.content}`);
     const data = await apiPost("/api/chat/note", { session_id: sessionId, entry_id: note.id, action });
     confirmMemory(data.chat.confirmations);
-    showNotes(data.chat.session);
+    showNotes(data.chat.session, data.chat.pins);
     voice?.say(data.chat.spoken);
     if (action === "permanent") await resumeConversation("permanent");
   }
@@ -615,7 +671,7 @@
     const data = await apiPost("/api/chat/resume", { session_id: sessionId });
     const reply = data.chat;
     keepConversation(reply.session_id);
-    showNotes(reply.session);
+    showNotes(reply.session, reply.pins);
     if (!reply.filters) return;
     clearDecision();
     if (reason !== "permanent") say("harbor", reason === "restart" ? `Harbor restarted. ${reply.reply}` : reply.reply);
@@ -634,9 +690,10 @@
     showOptions(null);
     byId("chat-log").replaceChildren();
     byId("chat-log").hidden = true;
-    byId("notes-list").replaceChildren();
-    byId("notes").hidden = true;
+    sessionNotes = [];
+    showNotes(null, null);
     chatInput.focus();
+    if (connected) run("pins", loadPins);
   }
 
   // Show how Harbor read the message: which parser answered, how fast, and how sure it was.
@@ -699,7 +756,7 @@
     keepConversation(reply.session_id);
     say("harbor", reply.reply, readout(reply.intent));
     confirmMemory(reply.confirmations);
-    showNotes(reply.session);
+    showNotes(reply.session, reply.pins);
     if (reply.status === "clarify") {
       chatPending = { turns, resolved };
       showOptions(reply.clarify);
@@ -787,6 +844,7 @@
     button.setAttribute("aria-pressed", String(on));
     button.textContent = on ? "Stop talking" : "Talk to Harbor";
     if (!on) voiceChallenge = null;
+    avatar(on ? state : "idle");
     controls();
   }
 
@@ -820,7 +878,10 @@
       return;
     }
     if (!connected || busy) return;
-    if (voice.start()) voice.say(voiceOffer ? "I'm listening. Should I buy the tier on screen?" : "I'm listening. What do you need?");
+    const remembered = greeting && !conversationId() ? `${greeting} ` : "";
+    if (voice.start()) {
+      voice.say(voiceOffer ? "I'm listening. Should I buy the tier on screen?" : `I'm listening. ${remembered}What do you need?`);
+    }
   }
 
   // A spoken turn: confirm a read-back, answer “Should I buy it?”, or chat as if typed.
@@ -999,7 +1060,7 @@
   function showFailure(action, error) {
     const data = error.cause;
     const code = data?.reason_code;
-    const conversation = ["chat", "resume", "note", "permanent", "voice"].includes(action);
+    const conversation = ["chat", "resume", "note", "permanent", "voice", "unpin", "pins"].includes(action);
     voiceProblem = code ? `I couldn’t finish: ${data.message}` : "I couldn’t reach the server.";
     if (action === "chat") {
       chatPending = null;
@@ -1018,7 +1079,7 @@
     showText("problem", code ? `${code} · ${data.message}` : "The server did not return a usable response.");
     if (code === "memory_disconnected") return disconnected(action === "buy" || action === "test" || action === "voice");
     // A note, a recall or a voice step that failed leaves the offers on screen; the thread says what failed.
-    if (action === "note" || action === "permanent" || action === "resume" || action === "voice") return;
+    if (["note", "permanent", "resume", "voice", "unpin", "pins"].includes(action)) return;
     if (action === "build") {
       showText("build-answer", "The saved build decision is unavailable. Try again later.");
       return;
@@ -1121,18 +1182,21 @@
       byId("outcome").scrollIntoView({ block: "nearest" });
     }
     if (action === "build") showText("build-answer", "Looking up the build decision…");
+    const talks = ["chat", "note", "permanent", "resume", "voice", "unpin", "pins"].includes(action);
+    if (talks) avatar("thinking");
     let value;
     try {
       value = await operation();
     } catch (error) {
       showFailure(action, error);
     } finally {
+      if (talks && voice?.state !== "listening") avatar("telling");
       finishTimer?.();
       if (timed && button) button.textContent = label;
       button?.removeAttribute("aria-busy");
       busy = false;
       controls();
-      if (["chat", "note", "permanent", "resume", "voice"].includes(action)) {
+      if (talks) {
         // Keep the conversation going: focus a quick answer, else the message box.
         const next = byId("chat-options").querySelector("button") ?? chatInput;
         if (document.activeElement === document.body && !next.disabled) next.focus({ preventScroll: true });
@@ -1215,5 +1279,6 @@
   run("state", loadState).then(() => {
     keepConversation(conversationId());
     if (connected && conversationId()) run("resume", () => resumeConversation("refresh"));
+    else if (connected) run("pins", loadPins);
   });
 })();

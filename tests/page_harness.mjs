@@ -38,7 +38,16 @@ class El {
       && (this.min === "" || n >= Number(this.min)) && (this.max === "" || n <= Number(this.max));
   }
   append(...nodes) {
-    for (const n of nodes) this.childNodes.push(typeof n === "string" ? { textContent: n } : n);
+    for (const n of nodes) {
+      if (n instanceof El) n.parent = this;
+      this.childNodes.push(typeof n === "string" ? { textContent: n } : n);
+    }
+  }
+  get children() { return this.childNodes.filter((c) => c instanceof El); }
+  get firstElementChild() { return this.children[0] ?? null; }
+  remove() {
+    if (this.parent) this.parent.childNodes = this.parent.childNodes.filter((c) => c !== this);
+    this.parent = null;
   }
   replaceChildren(...nodes) {
     this._text = "";
@@ -130,6 +139,15 @@ const memory = () => ({
   excerpts: byId("excerpts").textContent,
 });
 
+if (scenario === "pins") {
+  // The conversation id lives in this tab's sessionStorage.
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+}
 vm.runInThisContext(readFileSync(jsPath, "utf8"), { filename: "app.js" });
 const out = { steps: {} };
 await until(() => byId("memory-status").textContent === "Memory enabled", "page load");
@@ -192,6 +210,37 @@ if (scenario === "contract-teach") {
   byId("feedback-form").dispatch("submit");
   await titled("Harbor saved your preferences in Cognee");
   out.steps.saved = { explanation: text("explanation"), ...memory() };
+} else if (scenario === "pins") {
+  const nodesOf = (node) => [node, ...(node.childNodes ?? []).flatMap((c) => (c instanceof El ? nodesOf(c) : []))];
+  const button = (label) => nodesOf(byId("notes-list")).find((n) => n.tagName === "BUTTON" && n.textContent === label);
+  const lines = () => byId("chat-log").childNodes.map((row) => row.childNodes.map((c) => c.textContent).join(" | "));
+  const notes = () => byId("notes-list").childNodes.map((row) => row.childNodes.map((c) => c.textContent).join(" | "));
+  const send = (message) => {
+    byId("chat-input").value = message;
+    byId("chat-form").dispatch("submit");
+  };
+  out.steps.start = { log: lines(), notes_hidden: byId("notes").hidden };
+  send("I need captions with speaker names for my workshop, max 5 credits");
+  await titled("Harbor recommends");
+  send("From now on always speaker names, up to 4 credits, never Oak");
+  await until(() => button("Make this a permanent rule"), "a note");
+  button("Make this a permanent rule").click();
+  await until(() => button("Unpin"), "a pin");
+  await until(() => !byId("btn-chat").disabled, "idle");
+  out.steps.pinned = { log: lines().slice(-4), notes: notes() };
+
+  byId("btn-new-chat").click();
+  await until(() => lines().some((l) => l.includes("I remember:")), "the greeting");
+  out.steps.fresh = { log: lines(), notes: notes() };
+  await until(() => !byId("btn-chat").disabled, "idle");
+  send("I need captions for my workshop");
+  await until(() => lines().some((l) => l.includes("Starting from your pinned notes")), "the pinned search");
+  await until(() => !byId("btn-chat").disabled, "idle");
+  out.steps.applied = { log: lines().filter((l) => l.includes("pinned notes")), query: byId("query").value };
+
+  button("Unpin").click();
+  await until(() => !button("Unpin"), "unpinned");
+  out.steps.unpinned = { log: lines().slice(-2), notes: notes() };
 }
 out.calls = calls.filter((c) => c.method === "POST").map((c) => ({ path: c.path, body: c.body }));
 console.log(JSON.stringify(out));

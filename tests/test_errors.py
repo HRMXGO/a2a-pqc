@@ -34,6 +34,7 @@ INTENDED_STATUS: dict[str, int] = {
     "invalid_note": 400,
     # A note the conversation doesn't have.
     "note_not_found": 404,
+    "pin_not_found": 404,
     "note_not_usable": 409,
     "offer_changed": 409,
     "invalid_feedback": 400,
@@ -255,7 +256,8 @@ def test_web_malformed_request_body_is_400_not_peer_or_memory_status(tmp_path: P
         assert status == 400
         assert payload["reason_code"] == "bad_request"
         assert payload["http_status"] == 400
-    assert backend.calls == []
+    # Only the startup check of the pinned notes reached the backend: no malformed body did.
+    assert backend.calls == ["pins_truth"]
 
 
 def test_web_peer_output_errors_are_502(tmp_path: Path) -> None:

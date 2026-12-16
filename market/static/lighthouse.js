@@ -441,3 +441,5 @@ function mount(canvas) {
 
 // Voice clients can hold "listening", then signal "speaking" for one greeting.
 export const setState = mount(document.querySelector(".harbor canvas"));
+// app.js is a classic script, so it sends voice and chat states as a page event.
+document.addEventListener("harbor-state", (event) => setState(String(event.detail)));

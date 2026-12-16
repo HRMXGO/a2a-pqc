@@ -143,11 +143,24 @@ def spoken_confirmations(confirmations: Sequence[Mapping[str, Any]]) -> list[str
             out.append(text.split(":", 1)[0] + ".")
         elif layer == "note" and not ok:
             out.append("I couldn't save the note.")
+        elif layer == "long_term" and ok and text.startswith("Replaced your earlier rule"):
+            out.append("It replaces your earlier rule, which stays in the history.")
         elif layer == "long_term" and ok:
             out.append("That was already in Harbor's long-term memory." if text.startswith("Already")
                        else "Saved to Harbor's long-term memory.")
         elif layer == "long_term":
             out.append("I couldn't save that to long-term memory.")
+        elif layer == "pinned" and ok:
+            if text.startswith("Pinned: "):
+                out.append("Pinned. New conversations will start with it.")
+            elif text.startswith("Already pinned"):
+                out.append("It was already pinned.")
+            elif text.startswith("Unpinned your earlier"):
+                out.append("I unpinned the earlier one.")
+            else:
+                out.append("Unpinned." + (" Your rule is back to the brief." if "back to the brief" in text else ""))
+        elif layer == "pinned":
+            out.append("I couldn't check my pinned notes." if "check" in text else "I couldn't change the pins.")
     return list(dict.fromkeys(out))  # say each line once
 
 

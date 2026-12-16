@@ -278,6 +278,7 @@ def test_make_permanent_writes_the_caption_rule_and_distills_only_that_note(tmp_
              "long-term memory as a caption rule (v1)."),
             ("long_term", True, f"Made permanent: “{note['content']}” Cognee saved and distilled it into Harbor’s "
              "long-term memory."),
+            ("pinned", True, f"Pinned: new conversations start with “{note['content']}”."),
         ]
         # 1. The caption correction path (F1) the deterministic ranking reads.
         assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [F1_TEXT]
@@ -298,6 +299,7 @@ def test_make_permanent_writes_the_caption_rule_and_distills_only_that_note(tmp_
         assert _texts(again) == [
             ("long_term", True, "Already permanent: speaker names required within 4 credits, in Harbor’s long-term memory."),
             ("long_term", True, f"Already permanent: “{note['content']}” is in Harbor’s long-term memory."),
+            ("pinned", True, f"Already pinned: “{note['content']}”."),
         ]
         assert len(market.session_cognee.improve_calls) == 1 and len(market.sdk.remember_calls) == writes
         assert again["chat"]["session"]["notes"][0]["permanent"] == {"rule": True, "distilled": True}
@@ -345,8 +347,10 @@ def test_other_notes_become_long_term_memory_through_improve_alone(tmp_path: Pat
         writes = len(market.sdk.remember_calls)
         market.session_cognee.improve_stages = [("persist_session_qa", "completed"), ("distill_sessions", "skipped")]
         made = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"})
-        assert _texts(made) == [("long_term", True, f"Made permanent: “{note['content']}” Cognee saved it into "
-                                 "Harbor’s long-term memory.")]
+        assert _texts(made) == [
+            ("long_term", True, f"Made permanent: “{note['content']}” Cognee saved it into Harbor’s long-term memory."),
+            ("pinned", True, f"Pinned: new conversations start with “{note['content']}”."),
+        ]
         assert len(market.sdk.remember_calls) == writes and made["chat"]["permanent"]["rule"] is None
 
     _run(market, scenario)
@@ -361,12 +365,15 @@ def test_a_failed_improve_is_said_plainly(tmp_path: Path) -> None:
         failed = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"}, 503)
         assert failed["status"] == "error"
         assert _texts(failed) == [("long_term", False, "Cognee couldn’t save the note to long-term memory: "
-                                   "Session memory is unavailable.")]
+                                   "Session memory is unavailable."), ("pinned", False, "Not pinned, because the note didn’t reach long-term memory.")]
         assert failed["chat"]["session"]["notes"][0]["permanent"] is None
         market.session_cognee.improve_error = None
         market.session_cognee.improve_stages = [("persist_session_qa", "errored")]
         errored = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"}, 503)
-        assert _texts(errored) == [("long_term", False, "Cognee couldn’t save the note to long-term memory (improve errored).")]
+        assert _texts(errored) == [
+            ("long_term", False, "Cognee couldn’t save the note to long-term memory (improve errored)."), ("pinned", False, "Not pinned, because the note didn’t reach long-term memory."),
+        ]
+        assert failed["chat"]["pins"]["pins"] == errored["chat"]["pins"]["pins"] == []
 
     _run(market, scenario)
 
