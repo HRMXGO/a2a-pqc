@@ -28,6 +28,21 @@
   let searchedExclude = [];
   // While Harbor waits for an answer to its clarifying question.
   let chatPending = null;
+  // Talk to Harbor. The loop (voice.js) listens and speaks; this page decides what a turn means,
+  // and the server enforces every guard on buying by voice.
+  const Voice = window.HarborVoice;
+  let voice = null;
+  let voiceOffer = false;      // Harbor asked “Should I buy it?” about the tier on screen
+  let voiceChallenge = null;   // { id, asks } while Harbor waits for the spoken read-back
+  let voiceProblem = "";       // what Harbor says when a voice turn failed
+  const VOICE_STATES = {
+    off: "Voice is off.",
+    listening: "Listening… say “stop listening” to end.",
+    thinking: "Thinking…",
+    speaking: "Harbor is speaking. Speak to interrupt.",
+    muted: "Harbor is reading back the purchase. The mic is muted.",
+    unsupported: "This browser can’t recognize speech (Firefox, for example), so type to Harbor instead.",
+  };
   const MAX_TURNS = 4;
   const MAX_CHAT_CHARS = 600;
   const SLOT_LABELS = {
@@ -119,6 +134,8 @@
     searchedBudget = null;
     searchedExclude = [];
     namedPrice = null;
+    voiceOffer = false;
+    voiceChallenge = null;
   }
 
   function choose(tier) {
@@ -550,6 +567,7 @@
     const data = await apiPost("/api/chat/note", { session_id: sessionId, entry_id: note.id, action });
     confirmMemory(data.chat.confirmations);
     showNotes(data.chat.session);
+    voice?.say(data.chat.spoken);
     if (action === "permanent") await resumeConversation("permanent");
   }
 
@@ -568,11 +586,14 @@
     showSearch(data);
     searchedBudget = reply.budget;
     searchedExclude = reply.exclude ?? [];
+    if (reason === "restart") voice?.say(reply.spoken);
   }
 
   function newConversation() {
     keepConversation(null);
     chatPending = null;
+    voiceOffer = false;
+    voiceChallenge = null;
     showOptions(null);
     byId("chat-log").replaceChildren();
     byId("chat-log").hidden = true;
@@ -637,6 +658,7 @@
     if (sessionId) payload.session_id = sessionId;
     const data = await apiPost("/api/chat", payload);
     const reply = data.chat;
+    const spoken = { text: reply.spoken };
     keepConversation(reply.session_id);
     say("harbor", reply.reply, readout(reply.intent));
     confirmMemory(reply.confirmations);
@@ -645,23 +667,34 @@
       chatPending = { turns, resolved };
       showOptions(reply.clarify);
       outcome("Harbor has a question", "Answer in the chat. Harbor asks instead of guessing when it isn’t sure.");
-      return;
+      return spoken;
     }
     chatPending = null;
     if (reply.status === "not_offered") {
       outcome("No seller offers that here", "Harbor can buy workshop captions or a contract review.");
-      return;
+      return spoken;
     }
     // Show the canonical search Harbor ran, so the buyer can see and refine it.
     query.value = reply.query;
     showSearch(data);
     searchedBudget = reply.budget;
     searchedExclude = reply.exclude ?? [];
+    // Harbor's spoken reply ends with “Should I buy it?” when it has a pick.
+    voiceOffer = Boolean(data.decision?.selected);
+    return spoken;
   }
 
   function sendChat() {
     const text = chatInput.value.trim();
     if (!text || busy || !connected) return;
+    chatInput.value = "";
+    say("you", text);
+    // With voice on, Harbor also speaks its reply to a typed message.
+    chatTurn(text).then((reply) => voice?.say(reply?.text));
+  }
+
+  // One message to Harbor, typed or spoken. An answer to Harbor's question joins its turns.
+  function chatTurn(text) {
     let turns = [text];
     let resolved = {};
     if (chatPending && chatPending.turns.length < MAX_TURNS
@@ -669,16 +702,24 @@
       turns = [...chatPending.turns, text];
       resolved = chatPending.resolved;
     }
-    chatInput.value = "";
-    say("you", text);
-    run("chat", () => chat(turns, resolved));
+    return run("chat", () => chat(turns, resolved));
+  }
+
+  function narrowing() {
+    const limit = searchedBudget ? { budget: searchedBudget } : {};
+    if (searchedExclude.length) limit.exclude = searchedExclude;
+    return limit;
   }
 
   async function buy() {
     if (!selected?.eligible || !connected || query.value.trim() !== searched) return;
-    const limit = searchedBudget ? { budget: searchedBudget } : {};
-    if (searchedExclude.length) limit.exclude = searchedExclude;
-    const data = await apiPost("/api/buy", { query: searched, offer_id: selected.record_id, ...limit });
+    voiceChallenge = null;  // a tap settles it: no spoken confirmation can follow
+    const data = await apiPost("/api/buy", { query: searched, offer_id: selected.record_id, ...narrowing() });
+    showPurchase(data);
+    if (data.order) voice?.say(`Bought ${data.order.seller_name}, ${credits(data.order.credits)}.`);
+  }
+
+  function showPurchase(data) {
     clearOffers();
     recall(data);
     const order = data.order;
@@ -695,6 +736,128 @@
       `${reason} ${order.review
         ? `${order.review.findings.length} findings, ${order.review.counts.high} high risk. Harbor checked every finding against its own run of the same rules.`
         : order.mode === "speakers" ? "The file includes speaker names." : "The basic captions don’t identify speakers."}`);
+  }
+
+  // --- Talk to Harbor ---------------------------------------------------------------
+
+  function showVoiceState(state, info = {}) {
+    const key = state === "speaking" && info.muted ? "muted" : state;
+    const node = byId("voice-state");
+    node.dataset.state = key;
+    node.textContent = VOICE_STATES[key] ?? "";
+    const on = state !== "off" && state !== "unsupported";
+    const button = byId("btn-voice");
+    button.setAttribute("aria-pressed", String(on));
+    button.textContent = on ? "Stop talking" : "Talk to Harbor";
+    if (!on) voiceChallenge = null;
+    controls();
+  }
+
+  function setupVoice() {
+    const Recognition = Voice?.recognitionCtor(window);
+    if (!Recognition || !window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+      showVoiceState("unsupported");
+      return;
+    }
+    voice = Voice.createLoop({
+      Recognition,
+      synth: window.speechSynthesis,
+      Utterance: window.SpeechSynthesisUtterance,
+      onTurn: voiceTurn,
+      onState: showVoiceState,
+      // The live transcript shows in the chat box until Harbor takes the turn.
+      onTranscript: (text, final) => {
+        chatInput.value = final ? "" : text;
+      },
+      onError: (code) => say("harbor", code === "not-allowed" || code === "service-not-allowed"
+        ? "Harbor can’t use the microphone because permission was denied. Type to Harbor instead."
+        : `Voice stopped (${code}). Type to Harbor, or click Talk to Harbor to try again.`),
+    });
+    showVoiceState("off");
+  }
+
+  function toggleVoice() {
+    if (!voice) return;
+    if (voice.state !== "off") {
+      voice.stop("Okay, I stopped listening.");
+      return;
+    }
+    if (!connected || busy) return;
+    if (voice.start()) voice.say(voiceOffer ? "I'm listening. Should I buy the tier on screen?" : "I'm listening. What do you need?");
+  }
+
+  // A spoken turn: confirm a read-back, answer “Should I buy it?”, or chat as if typed.
+  async function voiceTurn(text) {
+    say("you", text);
+    if (busy) return { text: "One moment, I’m still working on your last request." };
+    if (!connected) return { text: "Harbor’s memory is disconnected, so I can’t search or buy right now." };
+    const kind = Voice.classify(text);
+    if (kind === "permanent") {
+      const line = "Making a rule permanent needs your tap: use Make this a permanent rule under What Harbor noted.";
+      say("harbor", line);
+      return { text: line };
+    }
+    voiceProblem = "";
+    let reply;
+    // A turn that names no seller can't confirm anything: the buyer moved on, so it goes to the
+    // chat. A yes, a no, or any seller name goes to the server, which checks the exact phrase.
+    const movedOn = voiceChallenge && kind === "other"
+      && !text.toLowerCase().includes(voiceChallenge.seller.toLowerCase());
+    if (movedOn) voiceChallenge = null;
+    if (voiceChallenge) {
+      reply = await run("voice", () => confirmByVoice(text));
+    } else if (voiceOffer && kind === "yes") {
+      reply = await run("voice", () => readBack("", 1));
+    } else if (voiceOffer && kind === "no") {
+      voiceOffer = false;
+      const line = "Okay, I won’t buy it. Tell me what to change, or tap Buy later.";
+      say("harbor", line);
+      return { text: line };
+    } else {
+      reply = await chatTurn(text);
+    }
+    return reply ?? { text: voiceProblem };
+  }
+
+  // Harbor reads back the exact seller, tier and price, with the mic muted while it speaks.
+  async function readBack(lead, asks) {
+    const sessionId = conversationId();
+    if (!selected?.eligible || !sessionId || query.value.trim() !== searched) {
+      voiceOffer = false;
+      const line = "Tap Buy to confirm the tier on screen.";
+      say("harbor", line);
+      return { text: line };
+    }
+    const data = await apiPost("/api/voice/challenge", { session_id: sessionId, query: searched, offer_id: selected.record_id, ...narrowing() });
+    const line = `${lead}${data.voice.spoken}`;
+    say("harbor", line);
+    if (data.status === "challenge") {
+      voiceChallenge = { id: data.voice.challenge_id, seller: data.voice.seller, asks };
+      return { text: line, mute: true };
+    }
+    voiceOffer = data.status === "tap";  // above the voice cap the tier stays ready for a tap
+    return { text: line };
+  }
+
+  // The server checks the transcript against its challenge and buys only if every guard passes.
+  async function confirmByVoice(text) {
+    const challenge = voiceChallenge;
+    voiceChallenge = null;
+    const data = await apiPost("/api/voice/confirm", {
+      session_id: conversationId(), challenge_id: challenge.id, transcript: text.slice(0, 300),
+    });
+    const spoken = data.voice.spoken;
+    if (data.status === "bought" || data.status === "refused") {
+      showPurchase(data);
+      say("harbor", spoken);
+      return { text: spoken };
+    }
+    if (data.status === "expired" && challenge.asks < 3) {
+      return readBack(`${spoken} I’ll ask again. `, challenge.asks + 1);
+    }
+    if (data.voice.code === "negated") voiceOffer = false;
+    say("harbor", spoken);
+    return { text: spoken };
   }
 
   function editPreferences(open) {
@@ -771,7 +934,8 @@
   function showFailure(action, error) {
     const data = error.cause;
     const code = data?.reason_code;
-    const conversation = ["chat", "resume", "note", "permanent"].includes(action);
+    const conversation = ["chat", "resume", "note", "permanent", "voice"].includes(action);
+    voiceProblem = code ? `I couldn’t finish: ${data.message}` : "I couldn’t reach the server.";
     if (action === "chat") {
       chatPending = null;
       showOptions(null);
@@ -787,9 +951,9 @@
       say("harbor", "Harbor couldn’t continue that conversation, so this is a new one. Send your request again.");
     }
     showText("problem", code ? `${code} · ${data.message}` : "The server did not return a usable response.");
-    if (code === "memory_disconnected") return disconnected(action === "buy" || action === "test");
-    // A note or a recall that failed leaves the offers on screen; the thread says what failed.
-    if (action === "note" || action === "permanent" || action === "resume") return;
+    if (code === "memory_disconnected") return disconnected(action === "buy" || action === "test" || action === "voice");
+    // A note, a recall or a voice step that failed leaves the offers on screen; the thread says what failed.
+    if (action === "note" || action === "permanent" || action === "resume" || action === "voice") return;
     if (action === "build") {
       showText("build-answer", "The saved build decision is unavailable. Try again later.");
       return;
@@ -830,6 +994,8 @@
       button.disabled = busy || !connected || (button.dataset.action === "permanent" && button.dataset.usable !== "true");
     }
     byId("btn-buy").disabled = busy || !selected || !connected;
+    // Voice can always be switched off; switching it on needs a connected, idle Harbor.
+    byId("btn-voice").disabled = !voice || (voice.state === "off" && (busy || !connected));
     byId("btn-feedback").disabled = !canSavePreferences();
     build.disabled = busy || !connected;
     for (const radio of catalog.querySelectorAll("input")) {
@@ -890,8 +1056,9 @@
       byId("outcome").scrollIntoView({ block: "nearest" });
     }
     if (action === "build") showText("build-answer", "Looking up the build decision…");
+    let value;
     try {
-      await operation();
+      value = await operation();
     } catch (error) {
       showFailure(action, error);
     } finally {
@@ -900,7 +1067,7 @@
       button?.removeAttribute("aria-busy");
       busy = false;
       controls();
-      if (action === "chat" || action === "note" || action === "permanent" || action === "resume") {
+      if (["chat", "note", "permanent", "resume", "voice"].includes(action)) {
         // Keep the conversation going: focus a quick answer, else the message box.
         const next = byId("chat-options").querySelector("button") ?? chatInput;
         if (document.activeElement === document.body && !next.disabled) next.focus({ preventScroll: true });
@@ -911,6 +1078,7 @@
         build.focus({ preventScroll: true });
       }
     }
+    return value;
   }
 
   query.addEventListener("input", () => {
@@ -954,6 +1122,7 @@
     await loadState();
   }));
   byId("btn-retry").addEventListener("click", () => run("state", loadState));
+  byId("btn-voice").addEventListener("click", toggleVoice);
   byId("btn-new-chat").addEventListener("click", () => {
     if (!busy) newConversation();
   });
@@ -975,6 +1144,7 @@
     }, 1600);
   });
 
+  setupVoice();
   // After the state loads, a tab that already had a conversation recalls it from session memory.
   run("state", loadState).then(() => {
     keepConversation(conversationId());

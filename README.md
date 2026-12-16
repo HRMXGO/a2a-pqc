@@ -81,6 +81,32 @@ Each chat conversation is a **Cognee session**, so you can refine a search over 
   - **Make this a permanent rule:** 32.8 s with a new F1 write, 19.4 s when F1 already existed. `improve()` completed: the session Q&A was persisted and distilled into 1 document. The ranking then used speaker names within 4 credits.
   - **Gemini readings:** `under 4 credits please, and not Oak` as no product named (0.99); `boba tea under 4 credits` as not offered here (0.99).
 
+### Talk to Harbor (voice)
+
+**Talk to Harbor** turns the chat into a spoken conversation, for both captions and contract reviews. It uses only the browser's own Web Speech APIs: `SpeechRecognition` to listen and `speechSynthesis` to speak. There are no new keys, no external scripts, and the CSP is unchanged; `static/voice.js` is served from the same origin. In Chrome, speech recognition is processed by Google, and the page says so in one line under the chat. Browsers without speech recognition (Firefox, for example) show a note and keep the typed chat.
+
+- **Turn-taking.** Harbor listens and shows the live transcript in the chat box, then sends the message after 1.3 s of quiet. It answers in the thread and speaks one or two sentences, for example "I found two sellers. Pine fits best at four credits. Should I buy it?", then listens again. Speaking over Harbor interrupts it. An echo filter drops Harbor's own words picked up by the mic. Saying "stop listening" ends voice mode. The mic state shows Listening, Thinking, Harbor is speaking, or Mic muted.
+- **What Harbor speaks.** Harbor reads out its clarifying questions and short forms of every memory confirmation (session memory, note, long-term memory), including those from button clicks. Making a rule permanent still needs the on-screen click, and Harbor says so.
+- **Buying by voice**, with every guard enforced by the server (`market/voice.py`, `POST /api/voice/challenge` and `POST /api/voice/confirm`); the page only relays the transcript:
+  1. **Exact read-back.** After a yes, Harbor says "To confirm, say: buy Pine, speaker names, four credits." The server issues a one-time challenge bound to the conversation id, the offer, its seller, tier and price, all taken from its own ranking. The confirmation must name that seller, tier and price (numbers as digits or words) and nothing that contradicts them. A bare "yes", another seller, another price or another tier buys nothing, and so does a "no".
+  2. **Harbor cannot confirm itself.** The mic is off while Harbor reads a purchase back and for 0.9 s after. The server also rejects any transcript that repeats Harbor's prompt ("to confirm", "say").
+  3. **Ten seconds, once.** A challenge expires 10 s after it was issued and is spent by its first attempt, whatever the outcome. A new read-back cancels the previous one. On expiry, Harbor asks again (twice at most).
+  4. **A voice spending cap** of 10 credits per conversation, kept in `<run>/voice_spend.json` (mode `0600`, refused if anyone else can read it). Above it, Harbor asks for a tap on Buy. Taps don't count against it.
+  5. **A receipt**, spoken and written: "Bought Pine, 4 credits."
+
+  The purchase itself is the existing one: Cognee memory rules, the budget, the sealed A2A order, the seller price check, and the bulletin check, which refuses a live price change. A voice purchase also passes the confirmed seller, tier and price to `BuyerService.purchase(expect=...)`, which buys nothing if the re-ranked offer differs. A failed purchase gives the reserved credits back. Tapping **Buy** works as before. A turn that names no seller while Harbor waits for a confirmation goes to the chat instead: you changed your mind.
+- **Measured live (run `chatmem`, 2026-12-16).** These checks used Orca's browser, with the real page and server and only the speech input and output stubbed:
+  - "yes" to "Should I buy it?" brought the read-back in 2.7 s. During it the mic was off, so the confirmation phrase couldn't be heard until after the tail.
+  - The spoken phrase bought Pine for 4 credits in 1.8 s, and the receipt appeared.
+  - A confirmation sent after 10 s was refused as expired, and Harbor asked again.
+  - A third 4-credit purchase (8 credits already spent) got "Tap Buy to confirm".
+  - "stop listening" turned voice off.
+  - No console errors, and the layout holds at 390 px.
+- **Tests:**
+  - `tests/test_voice.py` covers the phrase matcher, the challenges, the ledger and the spoken replies.
+  - `tests/test_voice_web.py` exercises each guard end to end: wrong seller, wrong price, wrong tier, bare yes, echo, expired, reused, foreign conversation, cap exceeded, price changed, refused purchase, and the happy path.
+  - `tests/test_voice_js.py` runs `tests/js/voice_loop.test.mjs` under Node. These turn-taking tests use mocked `SpeechRecognition`, `speechSynthesis` and timers, and are skipped when Node is missing.
+
 **Dependency:** `google-genai==3.10.0` (the Decisions API needs SDK 3.2 or later). Every google-genai 3.x requires `tenacity<9.2.0`, so installing it moves tenacity from 9.2.1 to 9.1.4. cognee needs `tenacity>=9.0.0` and dlt `>=8.0.2`, so `pip check` stays clean.
 
 ## Entire Build Decision Story (M4)
@@ -137,7 +163,7 @@ python -m market serve
 
 Open `http://127.0.0.1:8000` (exposed mode `HOST=0.0.0.0` requires `MARKET_DEMO_PASSWORD` for HTTP Basic Auth; only `GET /health` is unauthenticated and returns `{"status": "ok", "app": "caption-market", ...}`; the page reads the persisted Cognee cutoff from the authenticated `GET /api/state` on load, so a reload never inverts the memory toggle).
 
-Type a request into **Chat with Harbor**, for example `I need captions with speaker names for my workshop, max 5 credits`, or search the directory yourself below it. Then refine it in the same conversation (`under 4 credits please, and not Oak`) and say what should last (`From now on always speaker names, up to 4 credits, never Oak`). Reload the page or click **Restart Harbor**: the conversation comes back from Cognee session memory. Rate the note under **What Harbor noted**, or click **Make this a permanent rule**.
+Type a request into **Chat with Harbor**, for example `I need captions with speaker names for my workshop, max 5 credits`, or search the directory yourself below it. Then refine it in the same conversation (`under 4 credits please, and not Oak`) and say what should last (`From now on always speaker names, up to 4 credits, never Oak`). Reload the page or click **Restart Harbor**: the conversation comes back from Cognee session memory. Rate the note under **What Harbor noted**, or click **Make this a permanent rule**. Click **Talk to Harbor** to have the same conversation by voice (Chrome, Edge or Safari), and say "yes", then the phrase Harbor reads back, to buy.
 
 CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = refused `no_eligible_seller` or argparse usage):
 - `python -m market ask` — live Cognee recall, returned source IDs & ranking
@@ -159,7 +185,7 @@ git diff --check
 
 `tests/test_restart.py` makes paid live Cognee and Anthropic calls, so it is skipped unless `MARKET_LIVE_E2E=1` is set: a bare `pytest -q` stays offline. The live proof counts only when that command prints `1 passed`; `1 skipped` means the variable was not set and nothing was proved.
 
-- **Offline + multi-process loopback suite:** **473 passed, 1 skipped** (`tests/test_restart.py` gated by `MARKET_LIVE_E2E=1`), **94.54% total statement coverage** (every module `>= 89%`), **0 Bandit findings**, **`pip check` clean**, **`pip-audit` clean under documented 4-ID SCA exception**, **`DLT_USE_JSON=simplejson` verified** (`0` `dlt.common.json._orjson` imports, `1` `dlt.common.json._simplejson` import), and **Luxor deployment contract verified** (`tests/test_luxor_contract.py`, `tests/test_web_t7_fixes.py`).
+- **Offline + multi-process loopback suite:** **522 passed, 1 skipped** (`tests/test_restart.py` gated by `MARKET_LIVE_E2E=1`), **94.93% total statement coverage** (every module `>= 89%`), **0 Bandit findings**, **`pip check` clean**, **`pip-audit` clean under documented 4-ID SCA exception**, **`DLT_USE_JSON=simplejson` verified** (`0` `dlt.common.json._orjson` imports, `1` `dlt.common.json._simplejson` import), and **Luxor deployment contract verified** (`tests/test_luxor_contract.py`, `tests/test_web_t7_fixes.py`).
 - **Live M1–M5 integration (`tests/test_restart.py`):** **1 passed** against live Anthropic Opus 5.5 + FastEmbed MiniLM 384d + Cognee 1.6.13 across 5 separate OS PIDs (`load` `54984` → `ask1` `55183` → `buy1` `55218` → `buy2` `55299` → `ask_build` `55494`), seeds deleted after load, 3 distinct dataset UUIDs, **12 real `graph_edge` links**, verified Mint → feedback → Pine switch, verified `01M9XPYBVCY5ZFYDPGT8AR18EP` recall, and M5 missing-store ablation refusing with **0 relay requests**.
 - **Live browser walkthrough (`p2lprobe`, `http://127.0.0.1:8010`):** Verified Mint buy, real graph-link click, live F1 write, **Restart buyer** changing OS PID (`56453 → 56930`), Pine buy (`Ana: Doors open.`) with both encryption badges, **Cut Cognee** refusal with zero seller contact, **Restore Cognee**, **Ask about our build** (`01M9XPYBVCY5ZFYDPGT8AR18EP`), desktop & `390×844` mobile layouts, **0 console/CSP errors**.
 - **SCA disclosure (`pip-audit`):** 4 open advisories on transitive `orjson==3.13.0` (`PYSEC-2026-4403..4406`, latest on PyPI, pulled by `dlt` under `cognee==1.6.13`; unused by `market/`). They are a documented SCA exception accepted for the 2026-12-15 demo, and the scan above ignores only these four IDs. See [Dependency advisories](#dependency-advisories).

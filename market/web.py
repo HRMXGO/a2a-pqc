@@ -22,7 +22,7 @@ from market.buyer import (
     validate_budget,
     validate_exclude,
 )
-from market.chat_session import ChatSessionError, ChatSessionIds, FilterState, credits
+from market.chat_session import SELLER_NAMES, ChatSessionError, ChatSessionIds, FilterState, credits
 from market.intent import (
     ChatRequestError,
     IntentReader,
@@ -32,7 +32,25 @@ from market.intent import (
     plan_chat,
 )
 from market.memory import MemoryError, RunPaths
-from market.peers import DEFAULT_BASE_PORT, BuyerWorkerController, PeerCluster
+from market.peers import (
+    DEFAULT_BASE_PORT,
+    BuyerWorkerController,
+    PeerCluster,
+    narrowing_kwargs,
+    purchase_kwargs,
+)
+from market.voice import (
+    CHALLENGE_ID_RE,
+    MAX_TRANSCRIPT_CHARS,
+    TIER_SPOKEN,
+    Binding,
+    VoiceGuard,
+    match_confirmation,
+    receipt,
+    say_credits,
+    spoken_confirmations,
+    spoken_reply,
+)
 from market.wire import WireError, strict_loads_json
 
 APP_ID = "caption-market"
@@ -45,6 +63,7 @@ STATIC_ALLOWLIST: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/static/voice.js": ("voice.js", "application/javascript; charset=utf-8"),
 }
 
 CSP_HEADER = (
@@ -123,9 +142,9 @@ class InProcessBuyerBackend:
             if op == "ask":
                 res = await self._service.ask()
             elif op == "search":
-                res = await self._service.search(kwargs["query"], **_narrowing(kwargs))
+                res = await self._service.search(kwargs["query"], **narrowing_kwargs(kwargs))
             elif op == "purchase":
-                res = await self._service.purchase(kwargs["query"], kwargs["offer_id"], **_narrowing(kwargs))
+                res = await self._service.purchase(kwargs["query"], kwargs["offer_id"], **purchase_kwargs(kwargs))
             elif op == "session_read":
                 res = await self._service.session_read(kwargs["session_id"])
             elif op == "session_write":
@@ -163,15 +182,6 @@ class InProcessBuyerBackend:
                 "new_pid": self._pid,
                 "cutoff": self.cutoff,
             }
-
-
-def _narrowing(kwargs: Mapping[str, Any]) -> dict[str, Any]:
-    extra: dict[str, Any] = {}
-    if kwargs.get("budget") is not None:
-        extra["budget"] = kwargs["budget"]
-    if kwargs.get("exclude"):
-        extra["exclude"] = kwargs["exclude"]
-    return extra
 
 
 def _normalize_origin(raw: str) -> str:
@@ -350,8 +360,11 @@ def create_web_app(
     env: Mapping[str, str] | None = None,
     peer_cluster: PeerCluster | None = None,
     intent_reader: IntentReader | None = None,
+    voice_guard: VoiceGuard | None = None,
 ) -> web.Application:
     source_env = env if env is not None else os.environ
+    # Voice purchase challenges and the per-conversation voice spending cap live server-side.
+    guard = voice_guard if voice_guard is not None else VoiceGuard.for_run(paths.run_dir)
     # Without a reader (tests, no GEMINI_API_KEY) the chat uses deterministic keyword rules.
     reader = intent_reader if intent_reader is not None else IntentReader()
     demo_user = source_env.get("MARKET_DEMO_USER", "producer").strip() or "producer"
@@ -590,11 +603,14 @@ def create_web_app(
                 "confirmations": confirmations,
             }
             if plan["status"] != "search":
+                chat["spoken"] = spoken_reply(chat)
                 return web.json_response({"status": plan["status"], "chat": chat, "run": paths.run, "pid": backend.pid})
             state = FilterState.from_dict(plan["filters"])
-            data = await backend.call("search", query=plan["query"], **_narrowing(plan))
+            data = await backend.call("search", query=plan["query"], **narrowing_kwargs(plan))
             if state != prior or plan["note"] is not None:
                 await _store_turn(chat, session_id, req.turns, plan, state)
+            # What Harbor says aloud in voice mode: one or two sentences, then the memory lines.
+            chat["spoken"] = spoken_reply(chat, data)
             if isinstance(data.get("timeline"), list):
                 parsed_by = chat["intent"]["parser"]["label"]
                 steps = []
@@ -681,7 +697,8 @@ def create_web_app(
                 "exclude": list(state.exclude),
                 "filters": state.to_dict(),
             })
-            data = await backend.call("search", query=state.query, **_narrowing(chat))
+            data = await backend.call("search", query=state.query, **narrowing_kwargs(chat))
+            chat["spoken"] = "I recalled this conversation. " + spoken_reply(chat, data)
             return web.json_response({**data, "chat": chat})
         except (MemoryError, WireError, EvidenceError) as exc:
             return _chat_error(exc, chat)
@@ -720,6 +737,7 @@ def create_web_app(
                     f"Rated {action}: {rated['content']} (helpful {rated['helpful']}, harmful {rated['harmful']}).{tail}",
                 ))
                 chat["session"] = {key: view[key] for key in ("session_id", "turns", "filters", "notes")}
+                chat["spoken"] = " ".join(spoken_confirmations(chat["confirmations"]))
                 return web.json_response({"status": "ok", "chat": chat, "run": paths.run, "pid": backend.pid})
             try:
                 outcome = await backend.call("note_permanent", session_id=session_id, entry_id=entry_id)
@@ -739,12 +757,146 @@ def create_web_app(
             if view is not None:
                 chat["session"] = {key: view[key] for key in ("session_id", "turns", "filters", "notes")}
             ok = any(c["ok"] and c["layer"] == "long_term" for c in chat["confirmations"])
+            chat["spoken"] = " ".join(spoken_confirmations(chat["confirmations"]))
             return web.json_response(
                 {"status": "ok" if ok else "error", "chat": chat, "run": paths.run, "pid": backend.pid},
                 status=200 if ok else 503,
             )
         except (MemoryError, WireError, EvidenceError) as exc:
             return _chat_error(exc, chat)
+        except Exception:
+            return _internal_error()
+
+    def _voice(status: str, voice: dict[str, Any], data: Mapping[str, Any] | None = None, http: int = 200) -> web.Response:
+        body = {**(data or {}), "status": status, "voice": voice, "run": paths.run, "pid": backend.pid}
+        if data is not None:
+            body["purchase_status"] = data.get("status")
+        return web.json_response(body, status=http)
+
+    async def handle_voice_challenge(request: web.Request) -> web.Response:
+        """Read back the exact seller, tier and price, and issue a one-time voice confirmation.
+
+        Everything in the challenge comes from the server's own ranking of this offer; the page
+        only says which tier is on screen. Above the conversation's voice cap, a tap is required.
+        """
+        try:
+            body = await _parse_api_body(request)
+            if "session_id" not in body:
+                raise WireError("bad_request", "A voice purchase needs this conversation's id.")
+            session_id, _ = _conversation(body.pop("session_id"), issue=False)
+            query = _search_query(body, purchase=True)
+            narrow = _narrow_kwargs(body)
+            offer_id = body["offer_id"]
+            data = await backend.call("search", query=query, **narrow)
+            offers = (data.get("decision") or {}).get("offers") or []
+            offer = next((o for o in offers if o.get("record_id") == offer_id), None)
+            if offer is None or not offer.get("eligible") or offer.get("mode") not in TIER_SPOKEN:
+                return _voice("unavailable", {
+                    "spoken": "That offer doesn't fit your rules and budget any more, so I can't buy it. Search again to see current offers.",
+                })
+            binding = Binding(
+                session_id=session_id,
+                offer_id=offer_id,
+                seller_id=offer["seller_id"],
+                seller=offer["seller_name"],
+                tier=offer["mode"],
+                credits=int(offer["credits"]),
+                query=query,
+                budget=narrow.get("budget"),
+                exclude=tuple(narrow.get("exclude", ())),
+            )
+            spent = await guard.ledger.spent(session_id)
+            if spent + binding.credits > guard.cap:
+                return _voice("tap", {
+                    "code": "voice_cap",
+                    "spent": spent,
+                    "cap": guard.cap,
+                    "spoken": (
+                        f"Buying by voice is limited to {say_credits(guard.cap)} per conversation, and you've "
+                        f"used {spent}. Tap Buy to confirm {binding.seller} for {say_credits(binding.credits)}."
+                    ),
+                })
+            challenge = guard.issue(binding)
+            return _voice("challenge", {
+                "challenge_id": challenge.id,
+                "prompt": binding.prompt,
+                "spoken": binding.prompt,
+                "phrase": binding.phrase,
+                "expires_in_s": guard.ttl_s,
+                "offer_id": offer_id,
+                "seller": binding.seller,
+                "tier": TIER_SPOKEN[binding.tier],
+                "credits": binding.credits,
+                "spent": spent,
+                "cap": guard.cap,
+            })
+        except (MemoryError, WireError, EvidenceError) as exc:
+            return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
+        except Exception:
+            return _internal_error()
+
+    async def handle_voice_confirm(request: web.Request) -> web.Response:
+        """Buy by voice only when every guard passes; the page relays the transcript, nothing more."""
+        try:
+            body = await _parse_api_body(request)
+            if set(body) != {"session_id", "challenge_id", "transcript"}:
+                raise WireError("bad_request", "/api/voice/confirm requires session_id, challenge_id and transcript.")
+            session_id, _ = _conversation(body["session_id"], issue=False)
+            challenge_id, transcript = body["challenge_id"], body["transcript"]
+            if not isinstance(challenge_id, str) or not CHALLENGE_ID_RE.fullmatch(challenge_id):
+                raise WireError("bad_request", "Unknown voice confirmation.")
+            if not isinstance(transcript, str) or len(transcript) > MAX_TRANSCRIPT_CHARS:
+                raise WireError("bad_request", f"A transcript is text of at most {MAX_TRANSCRIPT_CHARS} characters.")
+            challenge, why = guard.take(session_id, challenge_id)
+            if challenge is None:
+                if why == "expired":
+                    return _voice("expired", {"code": "expired", "spoken": "That took longer than ten seconds, so nothing was bought."})
+                spoken = (
+                    "That confirmation was already used, so nothing more was bought."
+                    if why == "used" else "There's no purchase waiting for your confirmation, so nothing was bought."
+                )
+                return _voice("rejected", {"code": why, "spoken": spoken})
+            binding = challenge.binding
+            verdict = match_confirmation(transcript, binding, SELLER_NAMES)
+            if not verdict.ok:
+                tail = "" if verdict.code == "negated" else " Say yes to hear the phrase again, or tap Buy."
+                return _voice("rejected", {"code": verdict.code, "spoken": verdict.message + tail})
+            if not await guard.ledger.reserve(session_id, binding.credits, guard.cap):
+                spent = await guard.ledger.spent(session_id)
+                return _voice("tap", {
+                    "code": "voice_cap",
+                    "spent": spent,
+                    "cap": guard.cap,
+                    "spoken": f"That would pass the {say_credits(guard.cap)} voice limit for this conversation. Tap Buy to confirm.",
+                })
+            expect = {"seller_id": binding.seller_id, "mode": binding.tier, "credits": binding.credits}
+            narrow = {"budget": binding.budget, "exclude": list(binding.exclude)}
+            try:
+                data = await backend.call(
+                    "purchase", query=binding.query, offer_id=binding.offer_id, expect=expect, **narrowing_kwargs(narrow)
+                )
+            except BaseException:
+                await guard.ledger.adjust(session_id, -binding.credits)  # nothing was spent
+                raise
+            order = data.get("order")
+            if not order:
+                await guard.ledger.adjust(session_id, -binding.credits)
+                return _voice("refused", {
+                    "code": "refused",
+                    "spoken": "Harbor didn't buy it: the offer no longer meets your rules. Nothing was spent.",
+                }, data, http=409)
+            if order["credits"] != binding.credits:  # the seller price check should prevent this; record the real spend
+                await guard.ledger.adjust(session_id, order["credits"] - binding.credits)
+            text = receipt(binding.seller, order["credits"])
+            return _voice("bought", {
+                "code": "bought",
+                "receipt": text,
+                "spoken": text,
+                "spent": await guard.ledger.spent(session_id),
+                "cap": guard.cap,
+            }, data)
+        except (MemoryError, WireError, EvidenceError) as exc:
+            return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)
         except Exception:
             return _internal_error()
 
@@ -858,6 +1010,8 @@ def create_web_app(
     app.router.add_post("/api/chat", handle_chat)
     app.router.add_post("/api/chat/resume", handle_chat_resume)
     app.router.add_post("/api/chat/note", handle_chat_note)
+    app.router.add_post("/api/voice/challenge", handle_voice_challenge)
+    app.router.add_post("/api/voice/confirm", handle_voice_confirm)
     app.router.add_post("/api/feedback", handle_feedback)
     app.router.add_post("/api/restart-buyer", handle_restart_buyer)
     app.router.add_post("/api/cognee-access", handle_cognee_access)

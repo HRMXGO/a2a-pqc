@@ -35,6 +35,7 @@ INTENDED_STATUS: dict[str, int] = {
     # A note the conversation doesn't have.
     "note_not_found": 404,
     "note_not_usable": 409,
+    "offer_changed": 409,
     "invalid_feedback": 400,
     "invalid_run_name": 400,
     "invalid_build_excerpt": 400,

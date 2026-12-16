@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>A2A SS Marketplace*</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/voice.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -88,7 +89,12 @@
                       placeholder="I need captions with speaker names for my workshop, max 5 credits" required></textarea>
             <button type="submit" id="btn-chat" class="primary" disabled>Send</button>
           </form>
-          <p id="chat-note">Harbor reads your request and searches for you. It keeps this conversation’s filters in session memory. It buys or saves a rule only when you click.</p>
+          <div class="voice">
+            <button type="button" id="btn-voice" class="secondary" aria-pressed="false" aria-describedby="voice-note" disabled>Talk to Harbor</button>
+            <p id="voice-state" role="status" data-state="off">Voice is off.</p>
+          </div>
+          <p id="chat-note">Harbor reads your request and searches for you. It keeps this conversation’s filters in session memory. It buys or saves a rule only when you click. By voice, it buys only after you repeat the seller, tier and price it reads back, up to 10 credits per conversation.</p>
+          <p id="voice-note">Voice uses your browser’s speech recognition: in Chrome, speech is processed by Google.</p>
         </section>
         <p class="or-search">Or search the directory yourself</p>
         <form id="search-form" role="search">

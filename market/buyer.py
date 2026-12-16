@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from market.contract_review import CONTRACT_COMPANIES, CONTRACT_SELLERS, CONTRACT_SERVICE
 from market.contract_review import TIERS as REVIEW_TIERS
@@ -495,6 +495,22 @@ def validate_budget(budget: Any) -> int | None:
     return budget
 
 
+def validate_expect(expect: Any) -> tuple[str, str, int] | None:
+    """The seller, tier and price a voice confirmation named; the purchase must match all three."""
+    if expect is None:
+        return None
+    if (
+        not isinstance(expect, Mapping)
+        or set(expect) != {"seller_id", "mode", "credits"}
+        or not isinstance(expect["seller_id"], str)
+        or not isinstance(expect["mode"], str)
+        or isinstance(expect["credits"], bool)
+        or not isinstance(expect["credits"], int)
+    ):
+        raise EvidenceError("bad_request", "A confirmed offer needs its seller, tier and price.")
+    return expect["seller_id"], expect["mode"], expect["credits"]
+
+
 def validate_exclude(exclude: Any) -> tuple[str, ...]:
     """Sellers the buyer asked Harbor to leave out: known seller ids, no repeats."""
     if exclude is None:
@@ -647,6 +663,7 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "invalid_note": 400,
     "note_not_found": 404,
     "note_not_usable": 409,
+    "offer_changed": 409,
     "session_unavailable": 503,
     "session_write_failed": 503,
     "note_failed": 503,
@@ -1005,11 +1022,18 @@ class BuyerService:
         return {**response, "query": query}
 
     async def purchase(
-        self, query: str, offer_id: str, *, budget: int | None = None, exclude: list[str] | None = None
+        self,
+        query: str,
+        offer_id: str,
+        *,
+        budget: int | None = None,
+        exclude: list[str] | None = None,
+        expect: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         query = self._validate_query(query)
         budget = validate_budget(budget)
         excluded = validate_exclude(exclude)
+        expected = validate_expect(expect)
         if not isinstance(offer_id, str) or not offer_id.strip():
             raise EvidenceError("bad_request", "Choose a specific offer to purchase.")
         # A previous search grants no authority to buy. Recheck the rules
@@ -1023,6 +1047,11 @@ class BuyerService:
         selected = decision["selected"]
         if selected is None:
             return {**format_decision_response(recalled, action="purchase"), "query": query}
+        if expected is not None and (selected["seller_id"], selected["mode"], selected["credits"]) != expected:
+            # A voice confirmation names one seller, tier and price: never buy anything else.
+            raise EvidenceError(
+                "offer_changed", "The offer changed after Harbor read it back, so nothing was bought."
+            )
         self._check_connected()
         order = await self.client.execute_order(selected, required_mode=selected["mode"])
         response = format_decision_response(

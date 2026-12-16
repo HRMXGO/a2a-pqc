@@ -1051,12 +1051,20 @@ ALLOWED_WORKER_OPS = frozenset({
 MUTATING_WORKER_OPS = frozenset({"feedback", "note_permanent"})
 
 
-def _narrowing(msg: Mapping[str, Any]) -> dict[str, Any]:
+def narrowing_kwargs(msg: Mapping[str, Any]) -> dict[str, Any]:
     extra: dict[str, Any] = {}
     if msg.get("budget") is not None:
         extra["budget"] = msg["budget"]
     if msg.get("exclude"):
         extra["exclude"] = msg["exclude"]
+    return extra
+
+
+def purchase_kwargs(msg: Mapping[str, Any]) -> dict[str, Any]:
+    """Narrowing, plus the seller, tier and price a voice confirmation bound the purchase to."""
+    extra = narrowing_kwargs(msg)
+    if msg.get("expect") is not None:
+        extra["expect"] = msg["expect"]
     return extra
 
 
@@ -1092,11 +1100,11 @@ async def run_buyer_worker_loop(
                     out = {"ok": True, "payload": await service.ask()}
                 elif op == "search":
                     # A buyer budget and excluded sellers are optional and only ever narrow the choice.
-                    out = {"ok": True, "payload": await service.search(msg["query"], **_narrowing(msg))}
+                    out = {"ok": True, "payload": await service.search(msg["query"], **narrowing_kwargs(msg))}
                 elif op == "purchase":
                     out = {
                         "ok": True,
-                        "payload": await service.purchase(msg["query"], msg["offer_id"], **_narrowing(msg)),
+                        "payload": await service.purchase(msg["query"], msg["offer_id"], **purchase_kwargs(msg)),
                     }
                 elif op == "session_read":
                     out = {"ok": True, "payload": await service.session_read(msg["session_id"])}

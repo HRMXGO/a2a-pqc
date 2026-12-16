@@ -468,6 +468,22 @@ summary:hover { color: var(--blue); }
 #chat-options { display: flex; flex-wrap: wrap; gap: .5rem; }
 #chat-options button { background: white; }
 #chat-form { display: flex; gap: .65rem; align-items: stretch; }
+.voice { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; }
+#btn-voice { padding: .45rem .9rem; font-size: .9rem; background: white; }
+#btn-voice:disabled { cursor: default; }
+#btn-voice[aria-pressed="true"] { color: white; background: var(--blue); border-color: var(--blue); }
+#voice-state { display: flex; align-items: center; gap: .45rem; margin: 0; font-size: .9rem; color: var(--ink); }
+#voice-state::before { content: ""; width: .65rem; height: .65rem; flex: none; border-radius: 50%; background: var(--line); }
+#voice-state[data-state="listening"]::before { background: var(--green); }
+#voice-state[data-state="thinking"]::before { background: var(--blue); }
+#voice-state[data-state="speaking"]::before { background: var(--rust); }
+#voice-state[data-state="muted"]::before { background: var(--rust); box-shadow: 0 0 0 .2rem #f6e1d4; }
+#voice-state[data-state="unsupported"] { color: var(--muted); }
+#voice-note { font-size: .84rem; text-wrap: pretty; }
+@media (prefers-reduced-motion: no-preference) {
+  #voice-state[data-state="listening"]::before { animation: voice-pulse 1.4s ease-in-out infinite; }
+}
+@keyframes voice-pulse { 50% { opacity: .35; } }
 #chat-input {
   flex: 1;
   min-width: 0;
