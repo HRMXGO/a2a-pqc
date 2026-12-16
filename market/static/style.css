@@ -64,7 +64,7 @@ p { color: var(--muted); }
 h1 { font-size: clamp(1.77rem, 2.95vw, 2.47rem); letter-spacing: -.043em; text-wrap: balance; }
 .intro p { font-size: 1.105rem; margin-top: .7rem; text-wrap: pretty; }
 .intro .role { color: var(--blue); font-weight: 600; margin: 0 0 .25rem; font-size: 1rem; }
-.harbor { position: relative; flex: none; width: 20%; pointer-events: none; }
+.harbor { position: relative; flex: none; width: 6.25rem; margin-inline-end: 8%; pointer-events: none; }
 .harbor svg { display: block; width: 100%; }
 .harbor canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .harbor canvas:not([hidden]) + svg { visibility: hidden; }
@@ -73,7 +73,7 @@ h1 { font-size: clamp(1.77rem, 2.95vw, 2.47rem); letter-spacing: -.043em; text-w
 .workspace:has(#sidebar[hidden]) .shop { grid-column: 1 / -1; }
 @media (min-width: 56.01rem) {
   main:has(#sidebar[hidden]) .intro { padding-block: clamp(1.5rem, 3.5vh, 3rem) 1.25rem; }
-  main:has(#sidebar[hidden]) .harbor { width: 30%; }
+  main:has(#sidebar[hidden]) .harbor { width: 8rem; }
 }
 .guide { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space); margin-top: 1.5rem; }
 .guide li + li { border-left: 1px solid var(--line); padding-left: var(--space); }
@@ -356,7 +356,6 @@ summary:hover { color: var(--blue); }
 @media (max-width: 72rem) {
   .wrap { width: 94%; }
   .workspace { gap: 1rem; grid-template-columns: minmax(0,1.55fr) minmax(20rem,1fr); }
-  .harbor { width: 18%; }
   .company { padding-inline: .7rem; }
   .tier { grid-template-columns: minmax(0,1fr) 7.3rem; font-size: .95rem; gap: 0 .3rem; }
   .tier button { font-size: .88rem; }
@@ -367,7 +366,6 @@ summary:hover { color: var(--blue); }
   .intro { padding: .85rem 0 1.15rem; }
   .intro p { margin-top: .35rem; font-size: 1.02rem; }
   .intro .role { margin: 0; font-size: .96rem; }
-  .harbor { width: 18%; }
   .side, #catalog { gap: .7rem; }
   .side:has(#choice:not([hidden])) #test-hint { display: none; }
   .side:has(#choice:not([hidden])) .test-actions { margin-top: .65rem; }
@@ -385,7 +383,7 @@ summary:hover { color: var(--blue); }
   .wrap { width: min(92%, 42rem); }
   .bar { min-height: 4rem; }
   .security { display: none; }
-  .harbor { width: 32%; }
+  .harbor { width: 6rem; margin-inline-end: 2%; }
   .intro { padding: 1.45rem 0; }
   .intro p { font-size: 1rem; }
   .workspace, .proof-content { grid-template-columns: minmax(0,1fr); }
@@ -401,7 +399,7 @@ summary:hover { color: var(--blue); }
   .brand svg { width: 1.8rem; height: 1.8rem; }
   #memory-status { margin-left: .25rem; }
   .intro { flex-direction: column-reverse; gap: .6rem; padding-top: .9rem; }
-  .harbor { width: min(60%, 14rem); }
+  .harbor { width: 5rem; margin: 0; }
   #search-form { flex-direction: column; }
   h1 { font-size: clamp(1.66rem, 7.3vw, 2rem); }
   .intro p { font-size: .98rem; margin-top: .45rem; }

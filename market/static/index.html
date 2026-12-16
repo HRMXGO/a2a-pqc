@@ -38,34 +38,43 @@
 
       <span class="harbor" aria-hidden="true">
         <canvas hidden></canvas>
-        <svg viewBox="0 0 280 132" fill="none" aria-hidden="true">
-          <circle fill="#e4edff" cx="166" cy="72" r="60"/>
-          <circle fill="#ffcf6b" cx="102" cy="48" r="18"/>
-          <path fill="#d2e3ff" d="M13 102c26-3 41-16 57-17 17-1 36 12 53 8 23-5 37-30 62-23 23 7 29 26 80 32z"/>
-          <g stroke="#91b4ed" stroke-width="1.7" stroke-linecap="round">
-            <path d="M9 103h258M21 111h26m9 0h37m124 1h30m-147 6h66m-123 3h26m113 0h21M160 127h18"/>
-            <path d="M70 66h45m-55 0h4m144-15h42m-52 0h4"/>
+        <svg viewBox="0 0 256 320" aria-hidden="true">
+          <defs>
+            <radialGradient id="harbor-shadow">
+              <stop stop-color="#173366" stop-opacity=".28"/>
+              <stop offset="1" stop-color="#173366" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="harbor-glass" x2="0" y2="1">
+              <stop stop-color="#ffc558"/>
+              <stop offset=".5" stop-color="#ffdd82"/>
+              <stop offset="1" stop-color="#ffca61"/>
+            </linearGradient>
+          </defs>
+          <ellipse cx="128" cy="283" rx="98" ry="20" fill="url(#harbor-shadow)"/>
+          <path fill="#142e5c" d="M54 256l141-5 4 11-10 20-43 14-64-5-28-22z"/>
+          <path fill="#396ecd" d="M54 254l144-3v14l-52 25-64-5-28-21z"/>
+          <path fill="#224897" d="M146 271l52-20v14l-52 25z"/>
+          <path fill="#fffef9" d="M80 172l94 1 19 79-47 24-60-5-25-19z"/>
+          <path fill="#b7c7df" d="M141 175l33-2 19 79-47 24z"/>
+          <path fill="#f64c43" d="M74 197l21 7 48 3 36-12 9 31-44 20-55-4-22-10z"/>
+          <path fill="#b43436" d="M143 207l36-12 9 31-44 20z"/>
+          <path fill="#162c55" d="M104 272v-10a10 10 0 0 1 20 0v12z"/>
+          <circle fill="#ffcc56" cx="119" cy="266" r="1.8"/>
+          <path fill="#102854" d="M51 157l154-4-6 19-21 10-37 6-48-3-35-13z"/>
+          <path fill="#356cc9" d="M51 157l154-4v11l-60 17-64-4-30-10z"/>
+          <path fill="#214995" d="M145 160l60-7v11l-60 17z"/>
+          <path fill="#f1b94c" d="M61 76h136v77l-23 10H75l-14-8z"/>
+          <path fill="url(#harbor-glass)" d="M70 81h100v82l-100-3z"/>
+          <path stroke="#172f5f" stroke-width="9" d="M70 81v79m100-79v82"/>
+          <g fill="#172849">
+            <ellipse cx="98" cy="123" rx="8.5" ry="15"/>
+            <ellipse cx="141" cy="123" rx="8.5" ry="15"/>
           </g>
-          <g stroke="#223f76" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M44 47q6-1 10 6 2-6 9-7m7-17q6 0 9 5 2-4 7-5m137 38q5-1 8 4 2-4 6-4"/>
-            <path fill="#456fbd" d="m98 106 11-11 18-2 8-9 28-4 21 9 21 2 24 15z"/>
-            <path fill="white" d="m145 90 6-49h20l6 49z"/>
-            <path fill="#3168dc" stroke="none" d="m148 64 24-13 1.6 13-27.2 14z"/>
-            <path d="m145 90 6-49h20l6 49"/>
-            <path fill="#2e5dc0" d="M147 40h28v5h-28z"/>
-            <path fill="#fff" d="M152 26h18v14h-18z"/>
-            <path fill="#ffcd62" d="M157 27h8v13h-8z"/>
-            <path fill="#3266d5" d="m149 26 12-9 12 9z"/>
-            <path d="M161 17v-6m0 40v3m0 17v3m-11-34h-4v-6h4m22 6h4v-6h-4"/>
-            <path fill="#223f76" d="M158 91v-7a3 3 0 0 1 6 0v7z"/>
-            <path fill="white" d="M177 91V79l10-8 11 8v13z"/>
-            <path d="m174 81 13-11 14 11m-13 2v3"/>
-            <path fill="#274e92" d="m118 106 8-8 15-1 9-7 24-1 12 8 15-1 15 10z"/>
-            <path fill="white" d="M48 92h17V69z"/>
-            <path fill="#4676cd" d="M70 92V78l10 14z"/>
-            <path fill="#2c58a8" d="M44 97h40l-7 6H51z"/>
-            <path d="M90 106h149"/>
-          </g>
+          <g fill="#fffdf6"><circle cx="95" cy="118" r="2.6"/><circle cx="138" cy="118" r="2.6"/></g>
+          <path fill="#163063" d="M53 74l29-2 65-1 56 1v10l-56 3H53zM124 34h8v14h-8z"/>
+          <path fill="#4185f1" d="M53 74l67-30h21l62 28-56 2z"/>
+          <path fill="#2553a8" d="M130 44h11l62 28-56 2z"/>
+          <path fill="#ffbc3c" d="M119 32l4-8h11l4 8-5 4h-10z"/>
         </svg>
       </span>
     </div>
