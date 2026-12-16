@@ -323,10 +323,16 @@ def _permanent_confirmations(outcome: Mapping[str, Any]) -> list[dict[str, Any]]
                 limit += f" (your {brief} allows at most {credits(rule['brief_cap'])})"
             if rule.get("mutated"):
                 version = f" (v{rule['version']})" if rule.get("version") else ""
+                reason = rule.get("reason")
+                kept = f" Your words are kept with it: “{reason['words']}”." if reason else ""
                 out.append(_confirm(
                     "long_term", True,
-                    f"Made permanent: {limit}, saved to Harbor’s long-term memory as a {kind}{version}.",
+                    f"Made permanent: {limit}, saved to Harbor’s long-term memory as a {kind}{version}.{kept}",
                 ))
+                if rule.get("reason_error"):
+                    out.append(_confirm(
+                        "long_term", False, f"The rule is saved, but {rule['reason_error']['message']}"
+                    ))
                 old = rule.get("replaced")
                 if old:
                     out.append(_confirm(
@@ -860,8 +866,13 @@ def create_web_app(
             if not (distill.get("ok") or distill.get("status") == "already"):
                 return [_confirm("pinned", False, "Not pinned, because the note didn’t reach long-term memory.")]
             mirrors, content = None, note["content"]
+        # The pin shows the buyer's own words: those kept with the rule it mirrors, else the note's.
+        reason = (rule or {}).get("reason") if mirrors is not None else None
+        said = {"words": reason["words"], "at": reason["said_at"]} if reason else outcome.get("said")
         try:
-            pin = Pin.make(content, pinned_at=pins.store.now(), rule=mirrors, source=(session_id, entry_id))
+            pin = Pin.make(
+                content, pinned_at=pins.store.now(), rule=mirrors, source=(session_id, entry_id), said=said
+            )
             placed = await pins.pin(pin, retire_rule=retire_rule)
         except PinConflict as exc:
             return [_confirm("pinned", False, f"Not pinned: {exc.message}")]

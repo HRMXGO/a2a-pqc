@@ -28,6 +28,11 @@ def _texts(data: dict[str, Any]) -> list[tuple[str, bool, str]]:
     return [(c["layer"], c["ok"], c["text"]) for c in data["chat"]["confirmations"]]
 
 
+def _from_note(record: str, note_id: str) -> str:
+    """A correction taught in the chat names the note it came from."""
+    return f"{record[:-1]}, from note {note_id}."
+
+
 def test_a_conversation_gets_a_signed_id_and_refinements_build_on_it(tmp_path: Path) -> None:
     market = Market(tmp_path)
 
@@ -273,17 +278,26 @@ def test_make_permanent_writes_the_caption_rule_and_distills_only_that_note(tmp_
         sid, note = await _note(post)
         writes = len(market.sdk.remember_calls)
         made = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"})
+        words = "From now on always speaker names, up to 4 credits, never Oak"
         assert _texts(made) == [
             ("long_term", True, "Made permanent: speaker names required within 4 credits, saved to Harbor’s "
-             "long-term memory as a caption rule (v1)."),
+             f"long-term memory as a caption rule (v1). Your words are kept with it: “{words}”."),
             ("long_term", True, f"Made permanent: “{note['content']}” Cognee saved and distilled it into Harbor’s "
              "long-term memory."),
             ("pinned", True, f"Pinned: new conversations start with “{note['content']}”."),
         ]
-        # 1. The caption correction path (F1) the deterministic ranking reads.
-        assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [F1_TEXT]
+        # 1. The caption correction path (F1) the deterministic ranking reads, naming its note.
+        assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [_from_note(F1_TEXT, note["id"])]
         searched = await post("ask", {"query": "captions with speaker names"})
         assert searched["decision"]["effective_rule"] == {"mode": "speakers", "cap": 4}
+        # The buyer's own words are kept beside that version and come back with every recall.
+        (version,) = [r for r in searched["decision"]["rules"] if r["kind"] == "feedback"]
+        reason = version["reason"]
+        assert (version["note"], reason["note"], reason["words"]) == (note["id"], note["id"], words)
+        said_turn = next(t for t in market.session_cognee.turns[sid] if t.question == words)
+        assert reason["said_at"] == said_turn.time and reason["said_at"]
+        pins = (await post("chat/pins", {}))["chat"]["pins"]["pins"]
+        assert pins[0]["said"] == {"words": words, "at": reason["said_at"]}
         # 2. improve() on the chat dataset, over the note's own session only.
         pid = permanent_session_id(sid, note["id"])
         assert market.session_cognee.improve_calls == [{"dataset": CHAT_DATASET, "session_ids": [pid], "kwargs": {}}]
@@ -315,7 +329,9 @@ def test_a_permanent_rule_never_loosens_the_brief_and_the_latest_replaces_the_ea
         sid, note = await _note(post, "From now on speaker names are required, max 9 credits")
         made = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"})
         assert _texts(made)[0][2] == ("Made permanent: speaker names required within 5 credits (your brief allows at "
-                                      "most 5 credits), saved to Harbor’s long-term memory as a caption rule (v1).")
+                                      "most 5 credits), saved to Harbor’s long-term memory as a caption rule (v1). "
+                                      "Your words are kept with it: “From now on speaker names are required, max 9 "
+                                      "credits”.")
         assert made["chat"]["permanent"]["rule"]["cap"] == 5
         # A later, different rule is the next version: it replaces the earlier one, history kept.
         sid2, other = await _note(post, "From now on speaker names must be included, within 3 credits")
@@ -324,16 +340,23 @@ def test_a_permanent_rule_never_loosens_the_brief_and_the_latest_replaces_the_ea
         assert newer["status"] == "ok"
         assert _texts(newer)[:2] == [
             ("long_term", True, "Made permanent: speaker names required within 3 credits, saved to Harbor’s "
-             "long-term memory as a caption rule (v2)."),
+             "long-term memory as a caption rule (v2). Your words are kept with it: “From now on speaker names "
+             "must be included, within 3 credits”."),
             ("long_term", True, "Replaced your earlier rule: speaker names within 5 credits (v1). Harbor follows "
              "the latest version; the history stays in Cognee."),
         ]
-        assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [
-            f"F1 v2 Harbor requires speakers WebVTT within 3 credits for B1, replacing v1, saved {SAVED}."
-        ]
+        assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [_from_note(
+            f"F1 v2 Harbor requires speakers WebVTT within 3 credits for B1, replacing v1, saved {SAVED}.", other["id"]
+        )]
         ranked = await post("ask", {"query": "captions with speaker names"})
         assert ranked["decision"]["effective_rule"] == {"mode": "speakers", "cap": 3}
-        assert [r["version"] for r in ranked["decision"]["rules"] if r["kind"] == "feedback"] == [1, 2]
+        versions = [r for r in ranked["decision"]["rules"] if r["kind"] == "feedback"]
+        assert [r["version"] for r in versions] == [1, 2]
+        # Each version keeps the words of its own note.
+        assert [r["reason"]["words"] for r in versions] == [
+            "From now on speaker names are required, max 9 credits",
+            "From now on speaker names must be included, within 3 credits",
+        ]
 
     _run(market, scenario)
 
@@ -443,16 +466,18 @@ def test_contract_preferences_are_taught_in_the_conversation_like_captions(tmp_p
         assert _texts(made)[0] == (
             "long_term", True,
             "Made permanent: a full clause review required within 6 credits, saved to Harbor’s long-term memory "
-            "as a contract rule (v1).",
+            f"as a contract rule (v1). Your words are kept with it: “{DEAL_BREAKER}”.",
         )
         assert made["chat"]["permanent"]["rule"]["product"] == "contract_review"
-        assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [
-            f"F2 v1 Harbor requires a full contract review within 6 credits for B2, saved {SAVED}."
-        ]
+        assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [_from_note(
+            f"F2 v1 Harbor requires a full contract review within 6 credits for B2, saved {SAVED}.", note["id"]
+        )]
         assert made["chat"]["spoken"].startswith("Saved to Harbor's long-term memory.")
         # The deterministic ranking reads it: a quick scan no longer qualifies, in any conversation.
         ranked = await post("ask", {"query": "contract review"})
         assert ranked["decision"]["effective_rule"] == {"mode": "full", "cap": 6}
+        (version,) = [r for r in ranked["decision"]["rules"] if r["kind"] == "feedback"]
+        assert (version["note"], version["reason"]["words"]) == (note["id"], DEAL_BREAKER)
         scan = next(o for o in ranked["decision"]["offers"] if o["record_id"] == "C1")
         assert (scan["eligible"], scan["status_label"]) == (False, "Quick scan only")
         # Captions are unaffected.
@@ -475,7 +500,8 @@ def test_a_contract_rule_never_loosens_brief_b2(tmp_path: Path) -> None:
         made = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"})
         assert _texts(made)[0][2] == (
             "Made permanent: a full clause review required within 6 credits (your contract brief allows at most "
-            "6 credits), saved to Harbor’s long-term memory as a contract rule (v1)."
+            "6 credits), saved to Harbor’s long-term memory as a contract rule (v1). Your words are kept with it: "
+            "“From now on contract reviews must be a full clause review, max 9 credits”."
         )
         assert made["chat"]["permanent"]["rule"]["cap"] == 6
 

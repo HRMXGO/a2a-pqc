@@ -167,7 +167,7 @@ h1 { font-size: clamp(1.77rem, 2.95vw, 2.47rem); letter-spacing: -.043em; text-w
 .tier:has(input:checked) { background: var(--wash); border-radius: .4rem; }
 .tier label { display: flex; align-items: center; gap: .75rem; min-height: 2.85rem; cursor: pointer; }
 .tier.rejected label, .tier.unscored label { cursor: default; }
-.tier input, #caption-style input, #review-depth input { width: 1.15rem; height: 1.15rem; flex: none; margin: 0; accent-color: var(--blue); }
+.tier input { width: 1.15rem; height: 1.15rem; flex: none; margin: 0; accent-color: var(--blue); }
 .tier strong { margin-left: auto; white-space: nowrap; font-weight: 600; }
 .tier button { padding-inline: .2rem; font-size: .94rem; justify-content: flex-end; }
 .tier button::after, summary::after {
@@ -195,9 +195,7 @@ h1 { font-size: clamp(1.77rem, 2.95vw, 2.47rem); letter-spacing: -.043em; text-w
 .workspace:has(#choice:not([hidden])) #btn-search:hover { background: var(--wash); }
 #choice-info, #test-hint { margin: .65rem 0 1rem; }
 #choice .primary { width: 100%; }
-#btn-change, #feedback-form { margin-top: 1rem; }
-#btn-change { background: white; }
-.test-actions button, #btn-change { padding-inline: .85rem; font-size: .96rem; }
+.test-actions button { padding-inline: .85rem; font-size: .96rem; }
 #receipt {
   border-radius: .75rem;
   padding: 1.2rem;
@@ -206,46 +204,6 @@ h1 { font-size: clamp(1.77rem, 2.95vw, 2.47rem); letter-spacing: -.043em; text-w
 }
 #receipt h3 { display: flex; gap: .5rem; align-items: center; color: var(--green); }
 #protection { color: #335449; margin-top: .5rem; }
-#feedback-form {
-  display: flex;
-  gap: .5rem;
-  align-items: center;
-  flex-wrap: wrap;
-  padding: 1.2rem;
-  border-radius: .75rem;
-  border: 1px solid var(--line);
-  background: #f8fafc;
-}
-#feedback-form p, #caption-style, #review-depth { width: 100%; }
-#caption-style, #review-depth { padding: 0; margin: 0; border: 0; min-width: 0; }
-#feedback-form label, #caption-style legend, #review-depth legend { font-weight: 600; }
-#caption-style legend, #review-depth legend { padding: 0; margin-bottom: .4rem; }
-#caption-style label, #review-depth label {
-  display: flex;
-  align-items: center;
-  gap: .65rem;
-  min-height: 2.75rem;
-  padding: .45rem .6rem;
-  border: 1px solid var(--line);
-  background: white;
-  border-radius: .5rem;
-  cursor: pointer;
-}
-#caption-style label + label, #review-depth label + label { margin-top: .4rem; }
-#caption-style label:has(:checked), #review-depth label:has(:checked) { border-color: var(--blue); background: var(--wash); }
-#caption-style small, #review-depth small { display: block; color: var(--muted); font-weight: 400; }
-#style-hint, #depth-hint { font-size: .94rem; margin-bottom: .25rem; }
-#btn-feedback:disabled { cursor: not-allowed; background: #52627a; opacity: 1; }
-#cap-input {
-  font: inherit;
-  width: 4.5rem;
-  padding: .55rem;
-  color: var(--ink);
-  border: 1px solid #8494ad;
-  border-radius: .45rem;
-}
-#cap-hint { font-size: .94rem; margin-top: .4rem; }
-#cap-hint.warning { color: var(--rust); font-weight: 600; }
 
 button, summary { cursor: pointer; }
 button {
@@ -264,7 +222,7 @@ button {
 }
 button:disabled { cursor: wait; opacity: .7; }
 button:enabled:active, summary:active { box-shadow: inset 0 0 0 100vmax #102b5226; }
-button[aria-busy="true"], #btn-feedback[aria-busy="true"] { cursor: wait; opacity: 1; }
+button[aria-busy="true"] { cursor: wait; opacity: 1; }
 button[aria-busy="true"]::before, #progress-time::before {
   content: "";
   width: 1em;
@@ -300,6 +258,25 @@ dl div { display: flex; justify-content: space-between; gap: 1rem; padding: .3re
 dd { margin: 0; font-weight: 600; text-align: right; }
 #rule { color: var(--ink); margin-top: 1.1rem; font-size: 1.18rem; text-wrap: pretty; }
 #source { color: #385887; margin-top: .65rem; font-size: .93rem; text-wrap: pretty; }
+/* What Harbor remembers is read-only: the rule, why it changed in the buyer's words, its history, the pins. */
+.memory .reason { margin-top: .5rem; font-size: .95rem; font-style: italic; color: var(--ink); text-wrap: pretty; }
+#rule-history { margin-top: .9rem; }
+#rule-history summary { display: flex; align-items: center; gap: .25rem; min-height: 2.75rem; font-weight: 600; color: var(--blue); }
+#rule-versions, #memory-pin-list { list-style: none; padding: 0; margin: .35rem 0 0; }
+#rule-versions li, #memory-pin-list li {
+  padding: .55rem .7rem;
+  margin-top: .4rem;
+  border: 1px solid #ccdcf5;
+  border-radius: .5rem;
+  background: white;
+}
+#rule-versions li.current { border-left: 4px solid var(--blue); }
+#rule-versions .version { font-size: .85rem; font-weight: 600; color: #385887; }
+#rule-versions .meta { margin-top: .3rem; font-size: .88rem; color: var(--muted); }
+#memory-pins { margin-top: .9rem; }
+#memory-pins h3 { font-size: 1rem; }
+#teach-hint { margin-top: .9rem; font-size: .93rem; color: #385887; text-wrap: pretty; }
+.note .reason { font-style: italic; }
 .caption-head { justify-content: space-between; flex-wrap: wrap; }
 #caption-info { margin-top: .8rem; font-size: 1rem; }
 .captions ul { margin-top: .65rem; }
@@ -377,7 +354,6 @@ summary:hover { color: var(--blue); }
   #choice-info, #test-hint { margin: .45rem 0 .7rem; }
   dl { margin-top: .65rem; }
   dl div { padding: .18rem 0; }
-  #btn-change { margin-top: .7rem; }
 }
 @media (max-width: 56rem) {
   .wrap { width: min(92%, 42rem); }

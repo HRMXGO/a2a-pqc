@@ -89,14 +89,6 @@ for (const match of html.matchAll(/<(\w+)([^>]*\sid="([\w-]+)"[^>]*)>/g)) {
   if (text && text[1].trim()) node._text = text[1].trim();
   nodes.set(attrs.id, node);
 }
-// Radio groups read through form.elements.namedItem(name).value.
-const groups = {};
-for (const m of html.matchAll(/<input type="radio" name="(\w+)"[^>]*value="(\w+)"([^>]*)>/g)) {
-  groups[m[1]] ||= { value: "" };
-  if (/\bchecked\b/.test(m[3])) groups[m[1]].value = m[2];
-}
-nodes.get("feedback-form").elements = { namedItem: (name) => groups[name] };
-
 const body = new El("body");
 globalThis.document = {
   body,
@@ -127,19 +119,39 @@ async function until(check, what, ms = 8000) {
   throw new Error(`Timed out waiting for ${what}; title=${byId("task-title").textContent}; problem=${byId("problem").textContent}`);
 }
 const titled = (prefix) => until(() => byId("task-title").textContent.startsWith(prefix), prefix);
+const rows = (id) => byId(id).childNodes.map((row) => row.childNodes.map((c) => c.textContent).join(" | "));
+// What Harbor remembers, read-only: the rule, the buyer's words, the version history, the pins.
 const memory = () => ({
   label: byId("style-label").textContent,
   style: text("style"),
   budget: text("budget"),
+  reason: text("rule-reason"),
   source: text("source"),
   rule: text("rule"),
-  change_hidden: byId("btn-change").hidden,
+  history_hidden: byId("rule-history").hidden,
+  versions: rows("rule-versions"),
+  pins: byId("memory-pins").hidden ? [] : rows("memory-pin-list"),
   testing_hidden: byId("testing").hidden,
   sources: byId("sources").textContent,
   excerpts: byId("excerpts").textContent,
 });
+const nodesOf = (node) => [node, ...(node.childNodes ?? []).flatMap((c) => (c instanceof El ? nodesOf(c) : []))];
+const button = (label) => nodesOf(byId("notes-list")).find((n) => n.tagName === "BUTTON" && n.textContent === label);
+const lines = () => byId("chat-log").childNodes.map((row) => row.childNodes.map((c) => c.textContent).join(" | "));
+const notes = () => byId("notes-list").childNodes.map((row) => row.childNodes.map((c) => c.textContent).join(" | "));
+const send = (message) => {
+  byId("chat-input").value = message;
+  byId("chat-form").dispatch("submit");
+};
+const idle = () => until(() => !byId("btn-chat").disabled, "idle");
+const search = async (words) => {
+  byId("query").value = words;
+  byId("search-form").dispatch("submit");
+  await titled("Harbor recommends");
+  await idle();
+};
 
-if (scenario === "pins") {
+if (scenario === "pins" || scenario === "teach") {
   // The conversation id lives in this tab's sessionStorage.
   const store = new Map();
   globalThis.sessionStorage = {
@@ -152,43 +164,41 @@ vm.runInThisContext(readFileSync(jsPath, "utf8"), { filename: "app.js" });
 const out = { steps: {} };
 await until(() => byId("memory-status").textContent === "Memory enabled", "page load");
 
-if (scenario === "contract-teach") {
-  byId("query").value = "contract review";
-  byId("search-form").dispatch("submit");
+if (scenario === "teach") {
+  // Harbor is taught only in the chat: a note, then Make this a permanent rule.
+  await search("contract review");
+  out.steps.search = { title: byId("task-title").textContent, ...memory() };
+
+  send("Quick risk scan of our NDA, up to 6 credits");
   await titled("Harbor recommends");
-  out.steps.search = { title: byId("task-title").textContent, pick: text("choice-info"), ...memory() };
+  await idle();
+  send("uncapped liability is a deal-breaker, always get a full review");
+  await until(() => button("Make this a permanent rule"), "a note");
+  await idle();
+  button("Make this a permanent rule").click();
+  await until(() => button("Unpin"), "a pin");
+  await idle();
+  out.steps.permanent = { log: lines().slice(-4), notes: notes() };
 
-  byId("btn-change").click();
-  out.steps.form = {
-    form_hidden: byId("feedback-form").hidden,
-    depth_hidden: byId("review-depth").hidden,
-    caption_style_hidden: byId("caption-style").hidden,
-    depth_hint: text("depth-hint"),
-    save_disabled: byId("btn-feedback").disabled,
-    budget: byId("cap-input").value,
-  };
-  out.steps.form.cap_hint = text("cap-hint");
-  groups.reviewDepth.value = "full";
-  byId("review-depth").dispatch("change");
-  out.steps.full = { depth_hint: text("depth-hint"), save_disabled: byId("btn-feedback").disabled, cap_hint: text("cap-hint") };
+  await search("contract review");
+  out.steps.taught = memory();
 
-  byId("feedback-form").dispatch("submit");
-  await titled("Harbor saved your preferences in Cognee");
-  out.steps.saved = { explanation: text("explanation"), ...memory() };
+  // The next rule replaces it: a new version with its own words, the history kept.
+  send("From now on a quick risk scan is enough for contracts, max 5 credits");
+  await until(() => notes().some((n) => n.includes("quick risk scan") && n.includes("Make this a permanent rule")), "a second note");
+  await idle();
+  const second = nodesOf(byId("notes-list")).filter((n) => n.tagName === "BUTTON" && n.textContent === "Make this a permanent rule");
+  second[second.length - 1].click();
+  await until(() => lines().some((l) => l.includes("Replaced your earlier rule")), "the replacement");
+  await idle();
+  await search("contract review");
+  out.steps.replaced = memory();
 
-  // Teach again: the new rule replaces the old one and the history grows.
-  byId("btn-change").click();
-  out.steps.again = { save_disabled: byId("btn-feedback").disabled, budget: byId("cap-input").value };
-  groups.reviewDepth.value = "scan";
-  byId("cap-input").value = "5";
-  byId("cap-input").dispatch("input");
-  byId("feedback-form").dispatch("submit");
-  await until(() => (text("explanation") || "").startsWith("Version 2"), "the second saved version");
-  out.steps.saved2 = { explanation: text("explanation"), ...memory() };
-
+  // A restarted buyer recalls the rules, then this tab's conversation, from Cognee.
   byId("btn-restart").click();
-  await titled("Harbor remembered your preferences");
-  out.steps.restarted = { explanation: text("explanation"), process: text("process-change"), ...memory() };
+  await until(() => (text("process-change") || "").startsWith("Restart"), "the restart");
+  await idle();
+  out.steps.restarted = { process: text("process-change"), log: lines().slice(-1), ...memory() };
 
   byId("btn-cutoff").click();
   await titled("Harbor’s memory is disconnected");
@@ -198,27 +208,7 @@ if (scenario === "contract-teach") {
   out.steps.refused = { explanation: text("explanation") };
   byId("btn-restore").click();
   await titled("Memory reconnected");
-} else if (scenario === "caption-teach") {
-  byId("query").value = "captions for a workshop";
-  byId("search-form").dispatch("submit");
-  await titled("Harbor recommends");
-  out.steps.search = memory();
-  byId("btn-change").click();
-  out.steps.form = { depth_hidden: byId("review-depth").hidden, caption_style_hidden: byId("caption-style").hidden };
-  groups.captionStyle.value = "speakers";
-  byId("caption-style").dispatch("change");
-  byId("feedback-form").dispatch("submit");
-  await titled("Harbor saved your preferences in Cognee");
-  out.steps.saved = { explanation: text("explanation"), ...memory() };
 } else if (scenario === "pins") {
-  const nodesOf = (node) => [node, ...(node.childNodes ?? []).flatMap((c) => (c instanceof El ? nodesOf(c) : []))];
-  const button = (label) => nodesOf(byId("notes-list")).find((n) => n.tagName === "BUTTON" && n.textContent === label);
-  const lines = () => byId("chat-log").childNodes.map((row) => row.childNodes.map((c) => c.textContent).join(" | "));
-  const notes = () => byId("notes-list").childNodes.map((row) => row.childNodes.map((c) => c.textContent).join(" | "));
-  const send = (message) => {
-    byId("chat-input").value = message;
-    byId("chat-form").dispatch("submit");
-  };
   out.steps.start = { log: lines(), notes_hidden: byId("notes").hidden };
   send("I need captions with speaker names for my workshop, max 5 credits");
   await titled("Harbor recommends");

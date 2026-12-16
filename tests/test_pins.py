@@ -166,7 +166,7 @@ def test_a_rule_in_long_term_memory_without_a_pin_is_rebuilt() -> None:
 def test_a_pin_whose_rule_is_gone_or_changed_follows_long_term_memory() -> None:
     board, _ = place(Board(), _pin(SPEAKERS_4, ("speakers", 4)), NOW)
     board, _ = place(board, _pin(FULL, ("full", 6), entry="n2"), NOW)
-    # Captions: a newer version (e.g. from the rule form). Contracts: back at the brief.
+    # Captions: a newer version (e.g. saved by an operator). Contracts: back at the brief.
     fixed, changes, complete = reconcile(board, _truth(captions={"mode": "speakers", "cap": 3}), NOW)
     assert complete
     assert [(p.content, p.rule) for p in fixed.pins] == [(rule_content("captions", "speakers", 3), ("speakers", 3))]
@@ -279,7 +279,7 @@ def test_the_keeper_serves_pins_only_once_they_agree_with_long_term_memory(tmp_p
         await keeper.load()
         assert len(calls) == 2  # checked once, then served from the file
         keeper.invalidate()
-        answers.append(_truth())  # the rule form put captions back at the brief
+        answers.append(_truth())  # an operator put captions back at the brief
         _, view = await keeper.load()
         assert view["pins"] == [] and view["history"][0]["reason"] == "not_in_long_term_memory"
 

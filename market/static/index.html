@@ -187,7 +187,7 @@
         </section>
       </section>
 
-      <aside class="side" id="sidebar" aria-label="Your order and preferences" hidden>
+      <aside class="side" id="sidebar" aria-label="Your order and what Harbor remembers" hidden>
         <section id="choice" class="card" aria-live="polite" aria-atomic="true" hidden>
           <h2 id="choice-title">Your choice</h2>
           <p id="choice-info"></p>
@@ -207,40 +207,18 @@
               <div><dt id="style-label">Caption style</dt><dd id="style"></dd></div>
               <div><dt>Budget per order</dt><dd id="budget"></dd></div>
             </dl>
+            <p id="rule-reason" class="reason" hidden></p>
           </div>
           <p id="source" hidden></p>
-          <button type="button" class="secondary" id="btn-change" hidden>Change my preferences</button>
-          <form id="feedback-form" hidden>
-            <fieldset id="caption-style" aria-describedby="style-hint">
-              <legend>Caption style</legend>
-              <label>
-                <input type="radio" name="captionStyle" id="basic" value="basic" checked>
-                <span>Basic captions <small>The lines and their timing</small></span>
-              </label>
-              <label>
-                <input type="radio" name="captionStyle" id="names" value="speakers">
-                <span>With speaker names <small>Each line starts with who is speaking</small></span>
-              </label>
-            </fieldset>
-            <p id="style-hint">Harbor follows the latest rule you save. Earlier versions stay in Cognee as history.</p>
-            <fieldset id="review-depth" aria-describedby="depth-hint" hidden>
-              <legend>Review depth</legend>
-              <label>
-                <input type="radio" name="reviewDepth" id="depth-scan" value="scan" checked>
-                <span>Quick risk scan <small>Four key risk checks</small></span>
-              </label>
-              <label>
-                <input type="radio" name="reviewDepth" id="depth-full" value="full">
-                <span>Full clause review <small>All 8 checks and a sign-or-negotiate verdict</small></span>
-              </label>
-            </fieldset>
-            <p id="depth-hint" hidden>A quick risk scan runs the four key risk checks and costs less.</p>
-            <label for="cap-input">Budget in credits</label>
-            <input id="cap-input" name="cap" type="number" min="1" max="5" value="5" aria-describedby="cap-hint" required>
-            <p id="cap-hint" role="status"></p>
-            <button type="submit" class="primary" id="btn-feedback" disabled>Save to Harbor’s memory</button>
-            <button type="button" id="btn-cancel" class="link">Cancel</button>
-          </form>
+          <details id="rule-history" hidden>
+            <summary>Rule history</summary>
+            <ol id="rule-versions"></ol>
+          </details>
+          <div id="memory-pins" hidden>
+            <h3>Pinned notes</h3>
+            <ul id="memory-pin-list"></ul>
+          </div>
+          <p id="teach-hint">To change what Harbor remembers, tell Harbor in the chat or by voice. A note becomes a rule when you tap Make this a permanent rule.</p>
         </section>
 
         <section class="card testing" id="testing" hidden>

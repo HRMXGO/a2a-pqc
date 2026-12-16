@@ -38,6 +38,7 @@ from market.buyer import (
     decide_contract_from_records,
     decide_from_records,
     MAX_CORRECTION_VERSIONS,
+    NOTE_ID_RE,
     format_contract_feedback_sentence,
     format_feedback_sentence,
     parse_contract_offer_record,
@@ -74,6 +75,11 @@ WRITE_TIMEOUT_S = 90.0
 # improve() cognifies the note's session and distills it with the LLM.
 IMPROVE_TIMEOUT_S = 180.0
 MAX_TURN_CHARS = 600
+# Why each rule changed (README "Why each rule changed"): a correction taught in the chat names its
+# note by id, and the buyer's own words are kept here, one session turn per rule version, so the
+# rule history can show them without an LLM call or a graph search.
+RULE_REASONS_SESSION = "harbor-rule-reasons"
+_REASON_KEYS = {"rule", "version", "note", "said_at"}
 _UNSAFE_ENV_KEYS = ("SSLKEYLOGFILE", "COGNEE_API_URL", "COGNEE_REMOTE_URL")
 # Keys Cognee reads that can redirect memory to a remote store, change endpoints or
 # disable per-dataset isolation. Any inherited key with one of these prefixes fails closed.
@@ -91,6 +97,23 @@ CUTOFF_FILE_NAME = "memory_cutoff.json"
 LOADING_MARKER_NAME = "loading.json"
 CONTRACT_LOADING_MARKER_NAME = "contracts_loading.json"
 _CONTRACT_KEYS = ("contract_offers_dataset_id", "contract_rules_dataset_id", "contract_expected_rule_count")
+
+
+def _check_taught(taught: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The link from a rule version to the chat note it was taught from, strictly shaped."""
+    if taught is None:
+        return None
+    if not isinstance(taught, Mapping) or set(taught) != {"note", "words", "said_at", "content"}:
+        raise MemoryError("bad_request", "A taught rule names its note, the words and when they were said.")
+    note, words, said_at, content = taught["note"], taught["words"], taught["said_at"], taught["content"]
+    if (
+        not isinstance(note, str) or not NOTE_ID_RE.fullmatch(note)
+        or not isinstance(words, str) or not 0 < len(words.strip()) <= MAX_TURN_CHARS
+        or not (said_at is None or (isinstance(said_at, str) and 0 < len(said_at) <= 40))
+        or not isinstance(content, str) or not 0 < len(content) <= MAX_TURN_CHARS
+    ):
+        raise MemoryError("bad_request", "A taught rule names its note, the words and when they were said.")
+    return {"note": note, "words": words.strip(), "said_at": said_at, "content": content}
 
 
 class MemoryError(RuntimeError):
@@ -1084,11 +1107,12 @@ class MemoryAdapter:
         async with self._lock:
             ready = self.read_readiness()
             recalled = await self._recall_unlocked(ready, include_graph=include_graph)
+            await self._attach_reasons(recalled)
             # A cut applied while recall was in flight must still stop the caller.
             self._require_connected()
             return recalled
 
-    async def record_feedback(self, mode: str, cap: int) -> dict[str, Any]:
+    async def record_feedback(self, mode: str, cap: int, *, taught: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Store a caption rule as the next version of F1 (README "Rule history")."""
         return await self._record_correction(
             mode,
@@ -1099,6 +1123,8 @@ class MemoryAdapter:
             dataset_key="rules_dataset_id",
             dataset_name=RULES_DATASET,
             sentence=format_feedback_sentence,
+            rule_id="F1",
+            taught=taught,
         )
 
     async def _record_correction(
@@ -1112,15 +1138,20 @@ class MemoryAdapter:
         dataset_key: str,
         dataset_name: str,
         sentence: Any,
+        rule_id: str,
+        taught: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Write a new rule as the next correction version; the rule Harbor already follows is a no-op.
 
         Readiness counts the brief plus every version, so a restarted buyer must recall the whole
         history (v1..vN) or fail closed. The brief's cap stays the ceiling for every version.
+        ``taught`` links a version made in the chat to its note: the record names the note by id
+        and the buyer's own words are kept beside it in session memory, under the same lock.
         """
         self._require_connected()
         if isinstance(cap, bool) or not isinstance(cap, int):
             raise MemoryError("invalid_feedback", "Budget cap must be an integer.")
+        taught = _check_taught(taught)
         if self._lock.locked():
             raise MemoryError("memory_busy", "Another memory operation is already in progress.")
         async with self._lock:
@@ -1131,6 +1162,7 @@ class MemoryAdapter:
             latest = history[-1] if history else brief
             if (mode, cap) == (latest["mode"], latest["cap"]):
                 verified = await recall(ready, include_graph=True)
+                await self._attach_reasons(verified)
                 verified.update(mutated=False, feedback_text=latest["text"], version=len(history))
                 return verified
             version = len(history) + 1
@@ -1144,6 +1176,7 @@ class MemoryAdapter:
                     max_cap=int(brief["cap"]),
                     version=min(version, MAX_CORRECTION_VERSIONS),
                     saved_at=saved,
+                    note=taught["note"] if taught else None,
                 )
             except ValueError as exc:
                 raise MemoryError("invalid_feedback", str(exc)) from exc
@@ -1163,8 +1196,80 @@ class MemoryAdapter:
             updated = {**ready, count_key: version + 1}
             verified = await recall(updated, include_graph=True, require_graph=True)
             _atomic_write_json(self.paths.ready_file, updated)
+            if taught:
+                # The rule is stored and verified; the words beside it can still fail on their own.
+                try:
+                    await asyncio.wait_for(
+                        self._write_reason(rule_id, version, taught), timeout=self._write_timeout_s
+                    )
+                except Exception as exc:
+                    _LOG.warning("rule_reason_write_failed (%s)", type(exc).__name__)
+                    verified["reason_error"] = {
+                        "code": "reason_not_saved",
+                        "message": "Cognee did not keep your words with this rule version.",
+                    }
+            await self._attach_reasons(verified)
             verified.update(mutated=True, feedback_text=text, version=version)
             return verified
+
+    # --- Why each rule changed: the buyer's words beside each version taught in the chat ---
+
+    async def _write_reason(self, rule_id: str, version: int, taught: Mapping[str, Any]) -> None:
+        """Keep the buyer's own words for one rule version, then confirm them by reading back."""
+        store = self._session()
+        context = json.dumps(
+            {"rule": rule_id, "version": version, "note": taught["note"], "said_at": taught["said_at"]},
+            sort_keys=True,
+        )
+        await store.write_turn(
+            RULE_REASONS_SESSION, question=taught["words"], answer=taught["content"], context=context
+        )
+        if (rule_id, version, taught["note"]) not in await self._read_reasons():
+            raise SessionStoreError("reason_not_saved", "Cognee did not confirm the words for this rule.")
+
+    async def _read_reasons(self) -> dict[tuple[str, int, str], dict[str, Any]]:
+        """Every kept reason, by (rule, version, note). Session cache read: no LLM, no graph."""
+        reasons: dict[tuple[str, int, str], dict[str, Any]] = {}
+        for turn in await self._session().read_turns(RULE_REASONS_SESSION):
+            try:
+                link = json.loads(turn["context"])
+            except (TypeError, ValueError):
+                continue
+            words = turn.get("question")
+            if (
+                not isinstance(link, dict) or set(link) != _REASON_KEYS
+                or link["rule"] not in ("F1", "F2")
+                or isinstance(link["version"], bool) or not isinstance(link["version"], int)
+                or not 1 <= link["version"] <= MAX_CORRECTION_VERSIONS
+                or not isinstance(link["note"], str) or not NOTE_ID_RE.fullmatch(link["note"])
+                or not (link["said_at"] is None or (isinstance(link["said_at"], str) and len(link["said_at"]) <= 40))
+                or not isinstance(words, str) or not 0 < len(words.strip()) <= MAX_TURN_CHARS
+            ):
+                continue
+            reasons[(link["rule"], link["version"], link["note"])] = {
+                "words": words.strip(), "said_at": link["said_at"], "note": link["note"],
+            }
+        return reasons
+
+    async def _attach_reasons(self, recalled: MutableMapping[str, Any]) -> None:
+        """Give each version taught in the chat its words, when the link to its note checks out.
+
+        Called with the memory lock held. A version shows words only when its record names the
+        same note as the kept reason; a missing or unreadable reason shows none and never stops
+        the recall.
+        """
+        rules = ((recalled.get("decision") or {}).get("rules")) or []
+        linked = [r for r in rules if r.get("kind") == "feedback" and r.get("note")]
+        if not linked:
+            return
+        try:
+            reasons = await asyncio.wait_for(self._read_reasons(), timeout=self._read_timeout_s)
+        except Exception as exc:
+            _LOG.warning("rule_reason_read_failed (%s)", type(exc).__name__)
+            recalled["reasons_error"] = "session_unavailable"
+            return
+        for row in linked:
+            row["reason"] = reasons.get((row["record_id"], int(row["version"]), row["note"]))
 
     # --- Chat session memory (Cognee session cache) ---------------------------------------
 
@@ -1346,7 +1451,10 @@ class MemoryAdapter:
                 raise SessionStoreError("rating_failed", "Cognee did not record your confirmation.")
             # Made permanent before in this conversation: improve() would find nothing new.
             already = promoted_entries(turns).get(entry_id)
-            return {"note": view, "permanent_session": pid, "already": already}
+            # What the buyer said that made this note, and when: the reason a rule keeps.
+            words = (source or {}).get("question", "").strip()
+            said = {"words": words, "at": (source or {}).get("time") or None} if words else None
+            return {"note": view, "permanent_session": pid, "already": already, "said": said}
 
         return await self._locked_session(work, timeout=self._write_timeout_s)
 
@@ -1574,10 +1682,13 @@ class MemoryAdapter:
         async with self._lock:
             ready = self._contract_ready(self.read_readiness())
             recalled = await self._recall_contract_unlocked(ready, include_graph=include_graph)
+            await self._attach_reasons(recalled)
             self._require_connected()
             return recalled
 
-    async def record_contract_feedback(self, mode: str, cap: int) -> dict[str, Any]:
+    async def record_contract_feedback(
+        self, mode: str, cap: int, *, taught: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
         """Store a contract review rule as the next version of F2, as captions do with F1."""
         return await self._record_correction(
             mode,
@@ -1588,6 +1699,8 @@ class MemoryAdapter:
             dataset_key="contract_rules_dataset_id",
             dataset_name=CONTRACT_RULES_DATASET,
             sentence=format_contract_feedback_sentence,
+            rule_id="F2",
+            taught=taught,
         )
 
     async def load_build_decision(self) -> dict[str, Any]:

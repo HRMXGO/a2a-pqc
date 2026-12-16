@@ -321,9 +321,8 @@ def test_page_ships_the_chat_without_inline_code() -> None:
     assert 'apiPost("/api/chat/note", { session_id: sessionId, entry_id: note.id, action })' in js
     assert "sessionStorage" in js
     assert "searchedBudget ? { budget: searchedBudget } : {}" in js
-    # The chat only fills in the form; saving still goes through the existing click handler.
-    assert 'if (canSavePreferences()) run("feedback", feedback)' in js
-    assert 'apiPost("/api/feedback"' not in js.split("async function chat(", 1)[1].split("function sendChat()", 1)[0]
+    # Rules are saved only by Make this a permanent rule (server side); the page never posts a rule.
+    assert "/api/feedback" not in js
 
 
 def test_chat_bubbles_do_not_reuse_the_lighthouse_class() -> None:

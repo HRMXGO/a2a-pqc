@@ -122,7 +122,7 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert "Tell Harbor what you need." in html
                     assert 'placeholder="Workshop captions or contract review"' in html
                     assert "value=" not in html.split('<input id="query"', 1)[1].split(">", 1)[0]
-                    assert 'id="sidebar" aria-label="Your order and preferences" hidden' in html
+                    assert 'id="sidebar" aria-label="Your order and what Harbor remembers" hidden' in html
                     # Keep the ticking clock outside the live status announcement.
                     assert 'id="progress-time" role="timer" aria-live="off" hidden' in html
                     assert 'id="duration" hidden' in html
@@ -130,8 +130,6 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     for control, label in {
                         "search": "Search",
                         "buy": "Buy selected tier",
-                        "change": "Change my preferences",
-                        "feedback": "Save to Harbor’s memory",
                         "restart": "Restart Harbor",
                         "cutoff": "Cut memory",
                         "restore": "Reconnect memory",
@@ -139,17 +137,15 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     }.items():
                         assert re.search(rf'<button [^>]*id="btn-{control}"[^>]*>{label}</button>', html)
                     assert 'id="btn-download"' in html and "Download .vtt" in html
-                    assert 'id="search-form"' in html and 'id="feedback-form"' in html
-                    assert 'id="cap-input"' in html and 'value="5"' in html
-                    styles = html.split('<fieldset id="caption-style"', 1)[1].split("</fieldset>", 1)[0]
-                    assert "<legend>Caption style</legend>" in styles
-                    radios = re.findall(r'<input type="radio" name="captionStyle" [^>]+>', styles)
-                    assert len(radios) == 2
-                    assert 'value="basic"' in radios[0] and "checked" in radios[0]
-                    assert 'value="speakers"' in radios[1] and "checked" not in radios[1]
-                    assert "Basic captions" in styles and "With speaker names" in styles
-                    assert "Harbor follows the latest rule you save. Earlier versions stay in Cognee as history." in html
-                    assert 'id="btn-feedback" disabled' in html
+                    assert 'id="search-form"' in html
+                    # Harbor is taught only in the chat or by voice: What Harbor remembers is read-only.
+                    memory = html.split('<section class="card memory"', 1)[1].split("</section>", 1)[0]
+                    assert not re.search(r"<(?:form|input|button|select|textarea|fieldset)\b", memory)
+                    for gone in ("feedback-form", "btn-change", "btn-feedback", "cap-input", "caption-style",
+                                 "review-depth", "depth-hint", "Change my preferences", "Save to Harbor’s memory"):
+                        assert gone not in html
+                    for shown in ('id="rule-reason"', 'id="rule-versions"', 'id="memory-pin-list"', 'id="teach-hint"'):
+                        assert shown in memory
                     assert 'id="catalog" role="radiogroup"' in html
                     assert 'src="/static/app.js"' in html
                     assert not re.search(r"<style\b|\s(?:style|on\w+)=|<script(?![^>]*\bsrc=)", html, re.I)
@@ -162,23 +158,21 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert r.status == 200
                     js = await r.text()
                     assert "localStorage" not in js and "innerHTML" not in js
-                    for action in ("ask", "buy", "feedback", "restart-buyer", "cognee-access", "build-answer"):
+                    for action in ("ask", "buy", "restart-buyer", "cognee-access", "build-answer"):
                         assert f'apiPost("/api/{action}"' in js
+                    # /api/feedback stays for the chat's own path and operators; the page never calls it.
+                    assert "/api/feedback" not in js
                     assert "too_many_corrections" in js and "not_loaded" in js
                     assert "conflicting_correction" not in js
                     assert "No selling agents are available" in js
                     assert "Ask Harbor to buy captions" in js and "Ask Harbor to buy a review" in js
                     assert "sample NDA" in js and "findings table" in js
                     assert "next step" not in js
-                    assert "Writing your rule into Cognee graph memory" in js
                     assert "Starting a brand-new process and reloading Harbor’s Cognee memory" in js
                     assert "performance.now()" in js and "clearInterval(" in js
                     assert 'radio.type = "radio"' in js and "tier.breakdown" in js
-                    assert "captionStyle.value = currentCaptionStyle" in js
-                    assert "chosenMode() !== mode || budget.valueAsNumber !== currentCap" in js
-                    assert "{ mode: captionStyle.value, cap: budget.valueAsNumber }" in js
-                    assert 'byId("btn-feedback").disabled = !canSavePreferences()' in js
-                    assert 'if (canSavePreferences()) run("feedback", feedback)' in js
+                    for gone in ("feedback-form", "btn-change", "canSavePreferences", "captionStyle", "reviewDepth"):
+                        assert gone not in js
                     for company in ("Mint", "Pine", "Oak"):
                         assert company not in html and company not in js
                 async with sess.get(f"{base_url}/static/../web.py") as r:

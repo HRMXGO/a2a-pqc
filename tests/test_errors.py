@@ -104,6 +104,7 @@ INTENDED_STATUS: dict[str, int] = {
     "invalid_rule_cap": 503,
     "worker_unavailable": 503,
     "session_unavailable": 503,
+    "reason_not_saved": 503,
     "session_write_failed": 503,
     "note_failed": 503,
     "rating_failed": 503,

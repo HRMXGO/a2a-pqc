@@ -222,6 +222,9 @@ def test_at_startup_pins_are_rebuilt_from_long_term_memory(tmp_path: Path) -> No
             assert [(p["content"], p["source"]) for p in rebuilt] == [
                 ("Workshop captions must include speaker names, within 4 credits.", None)
             ]
+            # Rebuilt from F1 v1, the pin still shows the words Cognee kept beside that version.
+            assert rebuilt[0]["said"]["words"] == "From now on always speaker names, up to 4 credits, never Oak"
+            assert start["chat"]["pins"]["pins"][0]["said"] == rebuilt[0]["said"]
             again = await _permanent(post2, sid2, oak)
             assert _texts(again)[-1] == ("pinned", True, f"Pinned: new conversations start with “{oak['content']}”.")
         finally:
@@ -277,16 +280,22 @@ def test_an_unsafe_pin_file_is_never_applied(tmp_path: Path) -> None:
     _run(market, scenario)
 
 
-def test_the_rule_form_and_the_pins_never_disagree(tmp_path: Path) -> None:
+def test_an_operator_rule_and_the_pins_never_disagree(tmp_path: Path) -> None:
     market = Market(tmp_path)
 
     async def scenario(post, session, base) -> None:
         sid, rule = await _note(post)
         await _permanent(post, sid, rule)
-        await post("feedback", {"mode": "speakers", "cap": 3})  # the manual rule form, F1 v2
+        await post("feedback", {"mode": "speakers", "cap": 3})  # an operator's rule (/api/feedback), F1 v2
         start = await post("chat/pins", {})
         assert start["chat"]["greeting"] == "I remember: speaker names, max 3 credits."
         assert start["chat"]["pins"]["history"][0]["content"] == SPEAKERS
+        # No words were said for the operator's version, so its pin shows none (none are made up).
+        assert start["chat"]["pins"]["pins"][0]["said"] is None
+        ranked = await post("ask", {"query": "captions"})
+        assert [(r["version"], r["note"], r["reason"] is None) for r in ranked["decision"]["rules"][1:]] == [
+            (1, rule["id"], False), (2, None, True),
+        ]
 
     _run(market, scenario)
 

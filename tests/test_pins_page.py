@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -59,8 +60,13 @@ def test_the_page_pins_a_permanent_note_greets_with_it_and_unpins_it(tmp_path: P
 
     pinned = steps["pinned"]
     content = "Workshop captions must include speaker names, within 4 credits, never from Oak."
-    assert pinned["notes"][0].startswith(f"Pinned rule | {content} | Your latest rule in Harbor’s long-term memory.")
-    assert pinned["notes"][0].endswith("| Unpin")
+    # The pin quotes the buyer's own words, as Cognee kept them, with the time they were said.
+    assert re.fullmatch(
+        rf"Pinned rule \| {re.escape(content)} \| “From now on always speaker names, up to 4 credits, never Oak” "
+        r"\(your words, \d\d:\d\d\) \| Your latest rule in Harbor’s long-term memory\. New conversations start "
+        r"with it\. \| Unpin",
+        pinned["notes"][0],
+    )
     assert any(f"Harbor · Pinned | Pinned: new conversations start with “{content}”." in line for line in pinned["log"])
 
     fresh = steps["fresh"]

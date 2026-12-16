@@ -93,9 +93,17 @@ _BRIEF_RE = re.compile(
 # (captions) or F2 (contract review). It names the version it replaces and when it was saved, and the
 # latest version is the rule Harbor follows. The brief stays the base and its cap the ceiling. The
 # pre-versioning form "F1 Harbor requires speakers ..." (no version, no time) still reads as v1.
+# A version taught in the chat ends with ", from note <id>": the Cognee note it came from. The
+# record carries only that id; the buyer's own words are kept beside it in Cognee session memory
+# (README "Why each rule changed"), so no free text ever enters the rules dataset.
 MAX_CORRECTION_VERSIONS = 20
 _SAVED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-_VERSIONED = r"(?:, replacing v([1-9][0-9]?))?, saved (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\.$"
+NOTE_ID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+NOTE_ID_RE = re.compile(NOTE_ID_PATTERN)
+_VERSIONED = (
+    r"(?:, replacing v([1-9][0-9]?))?, saved (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)"
+    r"(?:, from note (" + NOTE_ID_PATTERN + r"))?\.$"
+)
 _FEEDBACK_RE = re.compile(
     r"^F1 Harbor requires (speakers) WebVTT within ([1-9][0-9]?) credits for B1\.$"
 )
@@ -150,10 +158,12 @@ class RuleRecord:
     cap: int
     target_id: str | None
     text: str
-    # Corrections only: version 1, 2, ...; the version this one replaces; when it was saved (UTC).
+    # Corrections only: version 1, 2, ...; the version this one replaces; when it was saved (UTC);
+    # the Cognee note it was taught from in the chat (None when saved another way).
     version: int = 0
     saved_at: str | None = None
     replaces: int | None = None
+    note: str | None = None
 
 
 def _valid_saved_at(value: object) -> bool:
@@ -170,7 +180,7 @@ def _versioned_correction(
     record_id: str, target_id: str, mode: str, cap: str, groups: Sequence[str | None], text: str
 ) -> RuleRecord:
     """Build a versioned correction, checking it names the previous version and a real time."""
-    version_str, replaces_str, saved_at = groups
+    version_str, replaces_str, saved_at, note = groups
     version = int(str(version_str))
     replaces = int(replaces_str) if replaces_str else None
     expected = version - 1 if version > 1 else None
@@ -179,7 +189,7 @@ def _versioned_correction(
             "malformed_evidence",
             f"Correction {record_id} v{version} must replace the version before it and carry a valid time.",
         )
-    return RuleRecord(record_id, "feedback", mode, int(cap), target_id, text, version, saved_at, replaces)
+    return RuleRecord(record_id, "feedback", mode, int(cap), target_id, text, version, saved_at, replaces, note)
 
 
 def normalize_record_text(raw: str) -> str:
@@ -250,15 +260,15 @@ def parse_rule_record(raw: str) -> RuleRecord:
         )
     versioned = _FEEDBACK_V_RE.fullmatch(text)
     if versioned:
-        version, mode, cap_str, replaces, saved_at = versioned.groups()
-        return _versioned_correction("F1", "B1", mode, cap_str, (version, replaces, saved_at), text)
+        version, mode, cap_str, replaces, saved_at, note = versioned.groups()
+        return _versioned_correction("F1", "B1", mode, cap_str, (version, replaces, saved_at, note), text)
     raise EvidenceError(
         "malformed_evidence",
         "Rule record does not match the expected workshop brief or correction format.",
     )
 
 
-def _correction_suffix(cap: int, max_cap: int, version: int, saved_at: str) -> str:
+def _correction_suffix(cap: int, max_cap: int, version: int, saved_at: str, note: str | None = None) -> str:
     if isinstance(cap, bool) or not isinstance(cap, int):
         raise ValueError("Budget cap must be an integer.")
     if isinstance(max_cap, bool) or not isinstance(max_cap, int) or max_cap < 1 or max_cap > 99:
@@ -269,14 +279,19 @@ def _correction_suffix(cap: int, max_cap: int, version: int, saved_at: str) -> s
         raise ValueError(f"Correction version must be between 1 and {MAX_CORRECTION_VERSIONS}.")
     if not _valid_saved_at(saved_at):
         raise ValueError("Saved time must be UTC, as YYYY-MM-DDTHH:MM:SSZ.")
+    if note is not None and not (isinstance(note, str) and NOTE_ID_RE.fullmatch(note)):
+        raise ValueError("A rule taught in the chat names its Cognee note by id.")
     replacing = f", replacing v{version - 1}" if version > 1 else ""
-    return f"{replacing}, saved {saved_at}."
+    taught = f", from note {note}" if note else ""
+    return f"{replacing}, saved {saved_at}{taught}."
 
 
-def format_feedback_sentence(mode: str, cap: int, *, max_cap: int = 99, version: int, saved_at: str) -> str:
+def format_feedback_sentence(
+    mode: str, cap: int, *, max_cap: int = 99, version: int, saved_at: str, note: str | None = None
+) -> str:
     if mode not in ("basic", "speakers"):
         raise ValueError("Caption corrections are 'basic' or 'speakers'.")
-    suffix = _correction_suffix(cap, max_cap, version, saved_at)
+    suffix = _correction_suffix(cap, max_cap, version, saved_at, note)
     return f"F1 v{version} Harbor requires {mode} WebVTT within {cap} credits for B1{suffix}"
 
 
@@ -563,9 +578,9 @@ def parse_contract_rule_record(raw: str) -> RuleRecord:
         return RuleRecord("F2", "feedback", _REVIEW_WORD_TO_MODE[word], int(cap_str), "B2", text, 1)
     versioned = _CONTRACT_FEEDBACK_V_RE.fullmatch(text)
     if versioned:
-        version, word, cap_str, replaces, saved_at = versioned.groups()
+        version, word, cap_str, replaces, saved_at, note = versioned.groups()
         return _versioned_correction(
-            "F2", "B2", _REVIEW_WORD_TO_MODE[word], cap_str, (version, replaces, saved_at), text
+            "F2", "B2", _REVIEW_WORD_TO_MODE[word], cap_str, (version, replaces, saved_at, note), text
         )
     raise EvidenceError(
         "malformed_evidence", "Rule record does not match the expected contract brief or correction format."
@@ -573,11 +588,11 @@ def parse_contract_rule_record(raw: str) -> RuleRecord:
 
 
 def format_contract_feedback_sentence(
-    mode: str, cap: int, *, max_cap: int = 99, version: int, saved_at: str
+    mode: str, cap: int, *, max_cap: int = 99, version: int, saved_at: str, note: str | None = None
 ) -> str:
     if mode not in _MODE_TO_REVIEW_WORD:
         raise ValueError("Contract review corrections are 'scan' or 'full'.")
-    suffix = _correction_suffix(cap, max_cap, version, saved_at)
+    suffix = _correction_suffix(cap, max_cap, version, saved_at, note)
     word = _MODE_TO_REVIEW_WORD[mode]
     return f"F2 v{version} Harbor requires a {word} contract review within {cap} credits for B2{suffix}"
 
@@ -657,6 +672,10 @@ def _rule_rows(rules: Sequence[RuleRecord]) -> list[dict[str, Any]]:
             "version": r.version,
             "saved_at": r.saved_at,
             "replaces": r.replaces,
+            "note": r.note,
+            # The buyer's own words for a version taught in the chat, when memory still holds
+            # them beside the rule (filled in by the memory adapter; never written here).
+            "reason": None,
         }
         for r in rules
     ]
@@ -931,6 +950,7 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "invalid_note": 400,
     "note_not_found": 404,
     "pin_not_found": 404,
+    "reason_not_saved": 503,
     "note_not_usable": 409,
     "offer_changed": 409,
     "session_unavailable": 503,
@@ -1389,17 +1409,23 @@ class BuyerService:
         response["order"] = order
         return response
 
-    async def feedback(self, mode: str, cap: int, product: str = "captions") -> dict[str, Any]:
+    async def feedback(
+        self, mode: str, cap: int, product: str = "captions", *, taught: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Store the next version of a rule. ``taught`` (chat only, never the HTTP API) links it to its note."""
+        linked = {"taught": taught} if taught is not None else {}
         if product == "contract_review":
-            updated = await self.adapter.record_contract_feedback(mode, cap)
+            updated = await self.adapter.record_contract_feedback(mode, cap, **linked)
         elif product == "captions":
-            updated = await self.adapter.record_feedback(mode, cap)
+            updated = await self.adapter.record_feedback(mode, cap, **linked)
         else:
             raise EvidenceError("invalid_feedback", "Correction product must be 'captions' or 'contract_review'.")
         response = format_decision_response(updated, action="feedback")
         response["mutated"] = updated.get("mutated", True)
         response["feedback_text"] = updated.get("feedback_text")
         response["version"] = updated.get("version")
+        if updated.get("reason_error"):
+            response["reason_error"] = updated["reason_error"]
         return response
 
     async def load_build(self) -> dict[str, Any]:
@@ -1441,15 +1467,25 @@ class BuyerService:
 
         promoted = await self.adapter.note_promote(session_id, entry_id)
         note = promoted["note"]
-        outcome: dict[str, Any] = {"note": note, "rule": None, "distill": None, "session": None}
+        said = promoted.get("said")
+        outcome: dict[str, Any] = {"note": note, "rule": None, "distill": None, "session": None, "said": said}
         correction = rule_correction(note["content"])
         if correction is not None:
+            # The rule version names this note; the buyer's words are kept beside it in Cognee.
+            taught = None
+            if said and NOTE_ID_RE.fullmatch(entry_id):
+                taught = {"note": entry_id, "words": said["words"], "said_at": said["at"], "content": note["content"]}
             try:
                 state = await self.adapter.rule_state(correction.product)
                 brief_cap = state["brief"]["cap"]
                 cap = brief_cap if correction.cap is None else min(correction.cap, brief_cap)
-                updated = await self.feedback(correction.mode, cap, correction.product)
+                updated = await self.feedback(correction.mode, cap, correction.product, taught=taught)
                 mutated = bool(updated.get("mutated"))
+                follows = next(
+                    (r for r in updated["decision"]["rules"]
+                     if r["kind"] == "feedback" and r.get("version") == updated.get("version")),
+                    None,
+                )
                 outcome["rule"] = {
                     "ok": True,
                     "product": correction.product,
@@ -1463,6 +1499,10 @@ class BuyerService:
                     # The latest version replaces the one before; the history stays in Cognee.
                     "replaced": state["latest"] if mutated else None,
                     "text": updated.get("feedback_text"),
+                    # The words kept with the version Harbor follows now (an earlier note's when
+                    # this rule was already the latest).
+                    "reason": (follows or {}).get("reason"),
+                    "reason_error": updated.get("reason_error"),
                 }
             except (MarketMemoryError, EvidenceError) as exc:
                 outcome["rule"] = {
@@ -1525,9 +1565,13 @@ class BuyerService:
                 continue
             brief = next(r for r in decision["rules"] if r["kind"] == "brief")
             effective = decision["effective_rule"]
+            versions = [r for r in decision["rules"] if r["kind"] == "feedback"]
+            reason = versions[-1].get("reason") if versions else None
             rules[product] = {
                 "brief": {"mode": brief["mode"], "cap": int(brief["cap"])},
                 "effective": {"mode": effective["mode"], "cap": int(effective["cap"])},
+                # The buyer's words for the latest version, so a rebuilt pin shows them too.
+                "said": None if not reason else {"words": reason["words"], "at": reason["said_at"]},
             }
         checked = await self.adapter.permanent_notes(notes) if notes else {}
         return {"rules": rules, "notes": checked}

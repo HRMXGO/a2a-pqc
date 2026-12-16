@@ -16,6 +16,9 @@ Long-term memory stays the source of truth:
 * at startup (and after any rule change), pins are checked against long-term memory and
   rebuilt from it on any mismatch. Until that check passes, no pin is applied.
 
+Each pin also keeps what the buyer said that made the note, and when: the same words a rule
+version keeps beside it in Cognee (README "Why each rule changed").
+
 Stored in ``<run>/pinned_notes.json``, mode 0600, written atomically, refused when group- or
 world-readable. The web process is the only writer.
 """
@@ -49,6 +52,8 @@ from market.chat_session import (
 PINS_FILE = "pinned_notes.json"
 PINS_VERSION = 1
 MAX_PINS = 12
+MAX_SAID_CHARS = 600
+_PIN_KEYS = {"id", "content", "rule", "source", "pinned_at"}
 MAX_HISTORY = 50
 REMOVAL_REASONS = ("replaced", "unpinned", "harmful", "not_in_long_term_memory")
 _MAX_FILE_BYTES = 64 * 1024
@@ -96,6 +101,7 @@ class Pin:
     rule: tuple[str, int] | None  # the correction it mirrors: (mode, cap)
     source: tuple[str, str] | None  # (conversation id, note id); None when rebuilt from a rule
     pinned_at: str
+    said: tuple[str, str | None] | None = None  # the buyer's own words and when they were said
 
     @classmethod
     def make(
@@ -105,6 +111,7 @@ class Pin:
         pinned_at: str,
         rule: tuple[str, int] | None = None,
         source: tuple[str, str] | None = None,
+        said: Mapping[str, Any] | None = None,
     ) -> "Pin":
         parsed = parse_note(content)
         if parsed is None:
@@ -119,7 +126,21 @@ class Pin:
             check_session_id_shape(source[0])
             if not isinstance(source[1], str) or not 0 < len(source[1]) <= 100:
                 raise PinError("pin_invalid", "A pin must name the note it came from.")
-        return cls(pin_id(parsed.product, content), parsed.product, parsed.kind, content, parsed, rule, source, pinned_at)
+        words: tuple[str, str | None] | None = None
+        if said is not None:
+            if (
+                not isinstance(said, Mapping) or set(said) != {"words", "at"}
+                or not isinstance(said["words"], str) or not 0 < len(said["words"].strip()) <= MAX_SAID_CHARS
+                or not (said["at"] is None or (isinstance(said["at"], str) and 0 < len(said["at"]) <= 40))
+            ):
+                raise PinError("pin_invalid", "A pin keeps the buyer's words and when they were said.")
+            words = (said["words"].strip(), said["at"])
+        return cls(
+            pin_id(parsed.product, content), parsed.product, parsed.kind, content, parsed, rule, source, pinned_at, words
+        )
+
+    def said_view(self) -> dict[str, Any] | None:
+        return None if self.said is None else {"words": self.said[0], "at": self.said[1]}
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,11 +149,13 @@ class Pin:
             "rule": None if self.rule is None else {"mode": self.rule[0], "cap": self.rule[1]},
             "source": None if self.source is None else {"session_id": self.source[0], "entry_id": self.source[1]},
             "pinned_at": self.pinned_at,
+            "said": self.said_view(),
         }
 
     @classmethod
     def from_dict(cls, raw: Any) -> "Pin":
-        if not isinstance(raw, Mapping) or set(raw) != {"id", "content", "rule", "source", "pinned_at"}:
+        # Pins written before the words were kept have no "said".
+        if not isinstance(raw, Mapping) or set(raw) not in (_PIN_KEYS, _PIN_KEYS | {"said"}):
             raise PinError("pins_invalid", "The pinned notes file is not valid.")
         rule = raw["rule"]
         source = raw["source"]
@@ -148,8 +171,9 @@ class Pin:
                 pinned_at=raw["pinned_at"],
                 rule=None if rule is None else (rule["mode"], rule["cap"]),
                 source=None if source is None else (source["session_id"], source["entry_id"]),
+                said=raw.get("said"),
             )
-        except (PinError, ChatSessionError, KeyError, TypeError) as exc:
+        except (PinError, ChatSessionError, KeyError, TypeError, AttributeError) as exc:
             raise PinError("pins_invalid", "The pinned notes file is not valid.") from exc
         if pin.id != raw["id"]:
             raise PinError("pins_invalid", "The pinned notes file is not valid.")
@@ -164,6 +188,7 @@ class Pin:
             "content": self.content,
             "rule": self.rule is not None,
             "pinned_at": self.pinned_at,
+            "said": self.said_view(),
         }
 
 
@@ -327,8 +352,13 @@ def reconcile(board: Board, truth: Mapping[str, Any], now: str) -> tuple[Board, 
             continue
         if current is not None and current.rule == expected:
             continue
-        # A newer rule in long-term memory (e.g. saved with the rule form) replaces the pin.
-        rebuilt = Pin.make(rule_content(product, *expected), pinned_at=now, rule=expected)
+        # A newer rule in long-term memory (e.g. saved by an operator) replaces the pin, with the
+        # words kept beside that version when it was taught in the chat.
+        said = known.get("said")
+        rebuilt = Pin.make(
+            rule_content(product, *expected), pinned_at=now, rule=expected,
+            said=said if isinstance(said, Mapping) else None,
+        )
         board, placed = place(board, rebuilt, now, limit=False)
         changes.append({"rebuilt": rebuilt.view(), "replaced": [p.view() for p in placed.replaced]})
     notes = truth.get("notes") or {}
@@ -428,7 +458,7 @@ class PinKeeper:
         self.last_changes: list[dict[str, Any]] = []
 
     def invalidate(self) -> None:
-        """Long-term memory changed elsewhere (e.g. the rule form): check again before use."""
+        """Long-term memory changed elsewhere (e.g. an operator saved a rule): check again before use."""
         self.verified = False
 
     async def check(self) -> bool:

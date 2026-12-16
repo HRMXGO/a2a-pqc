@@ -352,7 +352,10 @@ def test_promotion_copies_only_the_confirmed_note_into_its_own_session(tmp_path:
     entry = _with_note(adapter)
     promoted = _run(adapter.note_promote(SESSION, entry))
     pid = permanent_session_id(SESSION, entry)
-    assert promoted == {"note": promoted["note"], "permanent_session": pid, "already": None}
+    assert promoted == {"note": promoted["note"], "permanent_session": pid, "already": None, "said": promoted["said"]}
+    # What the buyer said that made the note, and when: the reason a rule version keeps.
+    (turn,) = [t for t in cognee.turns[SESSION] if t.question == "speaker names from now on, max 4"]
+    assert promoted["said"] == {"words": "speaker names from now on, max 4", "at": turn.time} and turn.time
     (p_turn,) = cognee.turns[pid]
     assert p_turn.answer == RULE["content"] and p_turn.question == "speaker names from now on, max 4"
     (p_note,) = manager.notes(pid)

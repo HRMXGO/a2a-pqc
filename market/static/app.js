@@ -4,12 +4,8 @@
   const byId = (id) => document.getElementById(id);
   const query = byId("query");
   const chatInput = byId("chat-input");
-  const budget = byId("cap-input");
-  const captionStyle = byId("feedback-form").elements.namedItem("captionStyle");
-  const reviewDepth = byId("feedback-form").elements.namedItem("reviewDepth");
-  const DEPTH_HINTS = {
-    scan: "A quick risk scan runs the four key risk checks and costs less.",
-    full: "Uncapped liability is a deal-breaker, so Harbor needs the full clause review: every check plus a sign-or-negotiate verdict.",
+  const RULE_LABELS = {
+    speakers: "Speaker names required", basic: "Basic captions", full: "Full clause review", scan: "Quick risk scan",
   };
   const NEEDS = {
     speakers: "speaker names", basic: "basic captions", full: "a full clause review", scan: "a quick risk scan",
@@ -26,11 +22,6 @@
   let searched = "";
   let lastOrder = null;
   let downloadNotice;
-  let canChange = false;
-  let currentCaptionStyle = "basic";
-  let currentReviewDepth = "scan";
-  let currentCap = 5;
-  let lowestPrice = {};
   let namedPrice = null;
   // The budget the chat read for the offers on screen. Buy sends it back so the
   // server re-ranks with the same limit; it can only tighten the remembered cap.
@@ -124,13 +115,11 @@
   function showProduct(kind) {
     product = kind;
     byId("sidebar").hidden = !kind;
-    byId("rules").hidden = byId("btn-change").hidden = byId("feedback-form").hidden = true;
-    byId("testing").hidden = true;
+    byId("rules").hidden = byId("rule-history").hidden = byId("testing").hidden = true;
     showText("source", "");
     const contract = kind === "contract_review";
     byId("style-label").textContent = contract ? "Review depth" : "Caption style";
-    byId("caption-style").hidden = byId("style-hint").hidden = contract;
-    byId("review-depth").hidden = byId("depth-hint").hidden = !contract;
+    showMemoryPins();
     if (contract) {
       showText("headline", "Get a contract review for the sample NDA.");
       showText("description", "You’ll receive a findings table with risks, the clauses involved and suggested fixes.");
@@ -160,12 +149,11 @@
     namedPrice = null;
     voiceOffer = false;
     voiceChallenge = null;
-    lowestPrice = {};
   }
 
   function choose(tier) {
     selected = tier;
-    byId("choice").hidden = !byId("feedback-form").hidden;
+    byId("choice").hidden = false;
     showText("choice-title", tier.selected ? "Harbor’s pick" : "Your selection");
     showText("choice-info", `${tier.company} · ${tier.label} · ${credits(tier.credits)}`);
     byId("btn-buy").textContent = tier.deliverable_kind === "contract_review"
@@ -263,19 +251,18 @@
     return companies.size;
   }
 
-  function rules(rule, source) {
-    byId("rule").hidden = true;
-    byId("rules").hidden = false;
-    showText("style", {
-      speakers: "Speaker names required",
-      basic: "Basic captions",
-      full: "Full clause review",
-      scan: "Quick risk scan",
-    }[rule.mode]);
-    showText("budget", `Up to ${credits(rule.cap)}`);
-    showText("source", source);
+  // The buyer's own words, exactly as Cognee kept them with the note or the rule version.
+  function saidText(said) {
+    if (!said?.words) return "";
+    const at = clock(said.at);
+    return `“${said.words}” (your words${at ? `, ${at}` : ""})`;
   }
 
+  function reasonOf(record) {
+    return record?.reason ? saidText({ words: record.reason.words, at: record.reason.said_at }) : "";
+  }
+
+  // What Harbor remembers is read-only: the buyer teaches Harbor in the chat or by voice.
   function recall(data) {
     const decision = data.decision;
     showProduct(decision.product ?? "captions");
@@ -286,21 +273,57 @@
     const history = decision.rules.filter((record) => record.kind === "feedback");
     const rule = decision.effective_rule;
     // Every saved rule is a new version in Cognee; Harbor follows the latest one.
-    canChange = true;
-    if (contract) currentReviewDepth = rule.mode;
-    else currentCaptionStyle = rule.mode;
-    currentCap = rule.cap;
-    budget.max = String(brief.cap);
-    budget.value = String(rule.cap);
-    // A full review covers a quick scan and speaker names cover basic captions, as Harbor scores them.
-    const upgrade = contract ? "full" : "speakers";
-    const prices = (mode) => decision.offers
-      .filter((tier) => mode !== upgrade || tier.mode === upgrade).map((tier) => tier.credits);
-    lowestPrice = Object.fromEntries((contract ? ["scan", "full"] : ["basic", "speakers"])
-      .map((mode) => [mode, prices(mode).length ? Math.min(...prices(mode)) : null]));
-    rules(rule, ruleSource(brief, history, contract));
-    byId("btn-change").hidden = !canChange;
+    const latest = history.length ? history[history.length - 1] : brief;
+    byId("rule").hidden = true;
+    byId("rules").hidden = false;
+    showText("style", RULE_LABELS[rule.mode]);
+    showText("budget", `Up to ${credits(rule.cap)}`);
+    showText("rule-reason", reasonOf(latest));
+    showText("source", ruleSource(brief, history, contract));
+    byId("rule-versions").replaceChildren(
+      ...[brief, ...history].reverse().map((record) => versionRow(record, record === latest, contract)));
+    byId("rule-history").hidden = false;
     byId("testing").hidden = false;
+    showMemoryPins();
+  }
+
+  function versionRow(record, current, contract) {
+    const row = document.createElement("li");
+    if (current) row.className = "current";
+    const head = element("span", record.kind === "brief"
+      ? `${record.record_id} · your ${contract ? "contract" : "workshop"} brief`
+      : `v${record.version}${record.saved_at ? ` · ${clock(record.saved_at)}` : ""}`);
+    head.className = "version";
+    row.append(head, element("p", `${RULE_LABELS[record.mode]}, up to ${credits(record.cap)}`));
+    const why = reasonOf(record);
+    if (why) {
+      const words = element("p", why);
+      words.className = "reason";
+      row.append(words);
+    }
+    if (current) {
+      const follows = element("p", "Harbor follows this one.");
+      follows.className = "meta";
+      row.append(follows);
+    }
+    return row;
+  }
+
+  // The pinned notes for this product, read-only here; Unpin lives under What Harbor noted.
+  function showMemoryPins() {
+    const pins = (pinnedView?.pins ?? []).filter((pin) => pin.product === product);
+    byId("memory-pin-list").replaceChildren(...pins.map((pin) => {
+      const row = document.createElement("li");
+      row.append(element("p", pin.content));
+      const why = saidText(pin.said);
+      if (why) {
+        const words = element("p", why);
+        words.className = "reason";
+        row.append(words);
+      }
+      return row;
+    }));
+    byId("memory-pins").hidden = !pins.length;
   }
 
   function clock(savedAt) {
@@ -314,7 +337,7 @@
   function ruleSource(brief, history, contract) {
     const briefName = contract ? "contract brief" : "workshop brief";
     if (!history.length) {
-      return `From your ${briefName} (${brief.record_id}) in Cognee. Change it any time: Harbor follows your latest rule and keeps the history.`;
+      return `From your ${briefName} (${brief.record_id}) in Cognee. Harbor follows your latest rule and keeps the history.`;
     }
     const latest = history[history.length - 1];
     const previous = history[history.length - 2];
@@ -431,7 +454,6 @@
   function clearDecision() {
     clearOffers();
     showProduct(null);
-    canChange = false;
     byId("responses").hidden = true;
     showText("rule", "");
     showText("build-answer", "");
@@ -571,6 +593,7 @@
     const rows = [...(pinnedView?.pins ?? []).map(pinRow), ...sessionNotes.map(noteRow)];
     byId("notes-list").replaceChildren(...rows);
     byId("notes").hidden = !rows.length;
+    showMemoryPins();
   }
 
   function pinRow(pin) {
@@ -582,6 +605,10 @@
       ? "Your latest rule in Harbor’s long-term memory. New conversations start with it."
       : "In Harbor’s long-term memory. New conversations start with it.");
     meta.className = "meta";
+    const said = saidText(pin.said);
+    const words = element("p", said);
+    words.className = "reason";
+    words.hidden = !said;
     const actions = document.createElement("div");
     actions.className = "note-actions";
     const button = element("button", "Unpin");
@@ -591,7 +618,7 @@
     button.disabled = busy || !connected;
     button.addEventListener("click", () => run("unpin", () => unpin(pin)));
     actions.append(button);
-    row.append(kind, element("p", pin.content), meta, actions);
+    row.append(kind, element("p", pin.content), words, meta, actions);
     return row;
   }
 
@@ -958,62 +985,6 @@
     return { text: spoken };
   }
 
-  function editPreferences(open) {
-    byId("feedback-form").hidden = !open;
-    byId("btn-change").hidden = open || !canChange;
-    byId("choice").hidden = open || !selected;
-    if (open) {
-      const contract = product === "contract_review";
-      captionStyle.value = currentCaptionStyle;
-      reviewDepth.value = currentReviewDepth;
-      budget.value = String(currentCap);
-      updatePreferences();
-      byId(contract ? "review-depth" : "caption-style").querySelector(":checked").focus();
-    }
-  }
-
-  function chosenMode() {
-    return product === "contract_review" ? reviewDepth.value : captionStyle.value;
-  }
-
-  // Saving the rule Harbor already follows would store nothing, so only a change can be saved.
-  function ruleChanged() {
-    const mode = product === "contract_review" ? currentReviewDepth : currentCaptionStyle;
-    return chosenMode() !== mode || budget.valueAsNumber !== currentCap;
-  }
-
-  function canSavePreferences() {
-    return !busy && connected && canChange && !byId("feedback-form").hidden && budget.checkValidity() && ruleChanged();
-  }
-
-  function updatePreferences() {
-    const contract = product === "contract_review";
-    byId("btn-feedback").disabled = !canSavePreferences();
-    if (contract) showText("depth-hint", DEPTH_HINTS[reviewDepth.value]);
-    const lowest = lowestPrice[chosenMode()] ?? null;
-    const tooLow = ruleChanged() && lowest !== null && budget.valueAsNumber < lowest;
-    byId("cap-hint").classList.toggle("warning", tooLow);
-    let hint = "Saving replaces Harbor’s current rule. Cognee keeps the earlier versions, and Harbor remembers the new one after a restart.";
-    if (!ruleChanged()) hint = "This is the rule Harbor follows now. Change it to save a new version.";
-    else if (tooLow) hint = `The lowest offer for ${NEEDS[chosenMode()]} is ${credits(lowest)}.`;
-    showText("cap-hint", hint);
-  }
-
-  async function feedback() {
-    const contract = product === "contract_review";
-    const data = await apiPost("/api/feedback", contract
-      ? { product: "contract_review", mode: reviewDepth.value, cap: budget.valueAsNumber }
-      : { mode: captionStyle.value, cap: budget.valueAsNumber });
-    clearDecision();
-    recall(data);
-    const rule = data.decision.effective_rule;
-    const need = `${NEEDS[rule.mode]} within ${credits(rule.cap)}`;
-    outcome(data.mutated ? "Harbor saved your preferences in Cognee" : "Harbor already remembers these preferences",
-      data.mutated
-        ? `Version ${data.version} of your rule: Harbor now looks for ${need}. Earlier versions stay in Cognee. Restart Harbor to test its memory, or search again.`
-        : `Harbor already looks for ${need}. Nothing new was saved.`);
-  }
-
   async function restart() {
     const contract = product === "contract_review";
     const lastQuery = searched || "contract review";
@@ -1102,7 +1073,6 @@
     memoryStatus("Check connection", "off");
     const message = {
       buy: "Harbor couldn’t confirm the order. Check its status before ordering again.",
-      feedback: "Harbor couldn’t confirm your correction. Search again to check your saved rules.",
       restart: "Harbor couldn’t confirm the rules after restarting. Search again to check memory.",
       search: "Harbor couldn’t check the directory and your rules. Try searching again.",
       chat: "Harbor couldn’t finish your request. Try again in the chat.",
@@ -1122,7 +1092,6 @@
     byId("btn-buy").disabled = busy || !selected || !connected;
     // Voice can always be switched off; switching it on needs a connected, idle Harbor.
     byId("btn-voice").disabled = !voice || (voice.state === "off" && (busy || !connected));
-    byId("btn-feedback").disabled = !canSavePreferences();
     build.disabled = busy || !connected;
     for (const radio of catalog.querySelectorAll("input")) {
       radio.disabled = busy || Boolean(radio.closest(".rejected, .unscored"));
@@ -1153,13 +1122,12 @@
     // Note ratings and the conversation recall have no button of their own.
     const button = byId(`btn-${action === "state" ? "retry" : action}`);
     button?.setAttribute("aria-busy", "true");
-    const timed = action === "feedback" || action === "restart" || action === "permanent";
+    const timed = action === "restart" || action === "permanent";
     const label = button?.textContent;
     let finishTimer;
     const pending = {
       buy: "Checking the selected tier and placing your order…",
       restart: "Restarting Harbor…",
-      feedback: "Saving your preferences…",
       cutoff: "Disconnecting Harbor’s memory…",
       restore: "Reconnecting Harbor’s memory…",
       test: "Asking Harbor to buy without memory…",
@@ -1176,7 +1144,7 @@
           ? "Starting a brand-new process and reloading Harbor’s Cognee memory…"
           : action === "permanent"
             ? "Cognee improve() is distilling this note into Harbor’s long-term memory. This can take a minute…"
-            : "Writing your rule into Cognee graph memory…");
+            : "Writing into Harbor’s memory…");
         finishTimer = startMemoryTimer(action);
       }
       byId("outcome").scrollIntoView({ block: "nearest" });
@@ -1232,18 +1200,6 @@
     }
   });
   byId("btn-buy").addEventListener("click", () => run("buy", buy));
-  byId("btn-change").addEventListener("click", () => editPreferences(true));
-  byId("btn-cancel").addEventListener("click", () => {
-    editPreferences(false);
-    byId("btn-change").focus();
-  });
-  byId("caption-style").addEventListener("change", updatePreferences);
-  byId("review-depth").addEventListener("change", updatePreferences);
-  budget.addEventListener("input", updatePreferences);
-  byId("feedback-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (canSavePreferences()) run("feedback", feedback);
-  });
   byId("btn-restart").addEventListener("click", () => run("restart", restart));
   byId("btn-cutoff").addEventListener("click", () => run("cutoff", () => changeAccess(false)));
   byId("btn-restore").addEventListener("click", () => run("restore", () => changeAccess(true)));
