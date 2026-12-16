@@ -1083,7 +1083,9 @@ async def run_buyer_worker_loop(
                 elif op == "feedback":
                     out = {
                         "ok": True,
-                        "payload": await service.feedback(str(msg.get("mode", "")), msg.get("cap")),
+                        "payload": await service.feedback(
+                            str(msg.get("mode", "")), msg.get("cap"), str(msg.get("product", "captions"))
+                        ),
                     }
                 elif op == "ask_build":
                     out = {"ok": True, "payload": await service.ask_build()}

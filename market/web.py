@@ -111,7 +111,9 @@ class InProcessBuyerBackend:
             elif op == "buy":
                 res = await self._service.buy()
             elif op == "feedback":
-                res = await self._service.feedback(str(kwargs["mode"]), kwargs["cap"])
+                res = await self._service.feedback(
+                    str(kwargs["mode"]), kwargs["cap"], str(kwargs.get("product", "captions"))
+                )
             elif op == "ask_build":
                 res = await self._service.ask_build()
             else:
@@ -396,13 +398,26 @@ def create_web_app(
     async def handle_feedback(request: web.Request) -> web.Response:
         try:
             body = await _parse_api_body(request)
-            if set(body.keys()) != {"mode", "cap"}:
-                raise WireError("bad_request", "/api/feedback requires exact keys 'mode' and 'cap'.")
+            # Captions keep the original body; contract review adds an explicit product.
+            if set(body.keys()) not in ({"mode", "cap"}, {"product", "mode", "cap"}):
+                raise WireError(
+                    "bad_request", "/api/feedback requires exact keys 'mode' and 'cap', plus optional 'product'."
+                )
+            product = body.get("product", "captions")
             mode = body["mode"]
             cap = body["cap"]
-            if mode != "speakers" or isinstance(cap, bool) or not isinstance(cap, int) or not (1 <= cap <= 99):
-                raise WireError("invalid_feedback", "Correction requires mode='speakers' and integer cap 1..99.")
-            data = await backend.call("feedback", mode=mode, cap=cap)
+            required = {"captions": "speakers", "contract_review": "full"}
+            if product not in required:
+                raise WireError("invalid_feedback", "Correction product must be 'captions' or 'contract_review'.")
+            if mode != required[product] or isinstance(cap, bool) or not isinstance(cap, int) or not (1 <= cap <= 99):
+                raise WireError(
+                    "invalid_feedback",
+                    f"Correction requires mode='{required[product]}' and integer cap 1..99.",
+                )
+            if product == "captions":
+                data = await backend.call("feedback", mode=mode, cap=cap)
+            else:
+                data = await backend.call("feedback", mode=mode, cap=cap, product=product)
             return web.json_response(data)
         except (MemoryError, WireError, EvidenceError) as exc:
             return _json_error(exc.code, exc.message, run=paths.run, pid=backend.pid)

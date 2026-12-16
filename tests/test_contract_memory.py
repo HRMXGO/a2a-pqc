@@ -348,3 +348,98 @@ def test_feedback_product_is_strict(market) -> None:
     with pytest.raises(EvidenceError) as err:
         asyncio.run(service.feedback("full", 6, product="boba"))
     assert err.value.code == "invalid_feedback"
+
+
+# --- API, worker pipe and CLI ------------------------------------------------------------
+
+def test_api_feedback_accepts_the_contract_correction_strictly(tmp_path: Path) -> None:
+    import aiohttp
+    from aiohttp import web
+
+    from market.web import CSRF_HEADER, CSRF_VALUE, InProcessBuyerBackend, create_web_app
+    from tests.test_peers import _free_port_block
+
+    adapter, _sdk = _loaded(tmp_path)
+    backend = InProcessBuyerBackend(BuyerService(adapter), initial_pid=4200)
+    port = _free_port_block(1)
+
+    async def run() -> None:
+        app = create_web_app(adapter.paths, backend, host="127.0.0.1", port=port, env={})
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", port).start()
+        base = f"http://127.0.0.1:{port}"
+        headers = {"Origin": base, CSRF_HEADER: CSRF_VALUE, "Content-Type": "application/json"}
+        try:
+            async with aiohttp.ClientSession() as session:
+                async def post(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+                    async with session.post(f"{base}/api/feedback", json=body, headers=headers) as r:
+                        return r.status, await r.json()
+
+                for body, code in (
+                    ({"product": "contract_review", "mode": "speakers", "cap": 6}, "invalid_feedback"),
+                    ({"product": "contract_review", "mode": "full", "cap": "6"}, "invalid_feedback"),
+                    ({"product": "contract_review", "mode": "full", "cap": True}, "invalid_feedback"),
+                    ({"product": "boba", "mode": "full", "cap": 6}, "invalid_feedback"),
+                    ({"product": "contract_review", "mode": "full"}, "bad_request"),
+                    ({"product": "contract_review", "mode": "full", "cap": 6, "why": "x"}, "bad_request"),
+                    ({"mode": "full", "cap": 6}, "invalid_feedback"),
+                ):
+                    status, data = await post(body)
+                    assert status == 400 and data["reason_code"] == code, body
+                status, data = await post({"product": "contract_review", "mode": "full", "cap": 7})
+                assert status == 400 and data["reason_code"] == "invalid_feedback"
+
+                status, data = await post({"product": "contract_review", "mode": "full", "cap": 6})
+                assert status == 200, data
+                assert data["decision"]["selected"]["record_id"] == "W1"
+                assert data["feedback_text"] == F2 and data["mutated"] is True
+                status, data = await post({"product": "contract_review", "mode": "full", "cap": 5})
+                assert status == 409 and data["reason_code"] == "conflicting_correction"
+
+                # The caption correction is unchanged and independent.
+                status, data = await post({"mode": "speakers", "cap": 4})
+                assert status == 200 and data["decision"]["selected"]["record_id"] == "P1"
+                status, data = await post({"product": "captions", "mode": "speakers", "cap": 4})
+                assert status == 200 and data["mutated"] is False
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(run())
+
+
+def test_worker_pipe_passes_the_contract_product(tmp_path: Path) -> None:
+    import os
+
+    from market.peers import run_buyer_worker_loop
+
+    service = AsyncMock()
+    service.feedback.return_value = {"status": "selected"}
+    req_r, req_w = os.pipe()
+    resp_r, resp_w = os.pipe()
+    with os.fdopen(req_w, "w") as stream:
+        stream.write(json.dumps({"op": "feedback", "mode": "full", "cap": 6, "product": "contract_review"}) + "\n")
+        stream.write(json.dumps({"op": "feedback", "mode": "speakers", "cap": 4}) + "\n")
+    asyncio.run(run_buyer_worker_loop(req_r, resp_w, service))
+    with os.fdopen(resp_r) as stream:
+        replies = [json.loads(line) for line in stream]
+    assert [r["ok"] for r in replies] == [True, True]
+    assert [c.args for c in service.feedback.call_args_list] == [
+        ("full", 6, "contract_review"), ("speakers", 4, "captions"),
+    ]
+
+
+def test_cli_loads_contracts_and_records_the_contract_correction(tmp_path: Path, capsys) -> None:
+    from market.__main__ import run_cli
+
+    sdk = FakeCogneeSDK()
+    adapter = _adapter(tmp_path, sdk)
+    asyncio.run(adapter.load_seeds(*_write_seed_files(tmp_path)))
+    factory = lambda _run: MemoryAdapter(adapter.paths, sdk=sdk)  # noqa: E731
+    assert run_cli(["--json", "load-contracts", "--contracts", str(REPO_DATA)], adapter_factory=factory) == 0
+    loaded = json.loads(capsys.readouterr().out)
+    assert loaded["status"] == "loaded" and loaded["decision"]["selected"]["record_id"] == "C1"
+    assert run_cli(["--json", "feedback", "full", "--cap", "6"], adapter_factory=factory) == 0
+    fixed = json.loads(capsys.readouterr().out)
+    assert fixed["decision"]["selected"]["record_id"] == "W1"
+    assert fixed["job"]["title"] == "Harbor contract review"

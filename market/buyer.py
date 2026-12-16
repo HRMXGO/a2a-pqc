@@ -1052,6 +1052,9 @@ class BuyerService:
     async def load(self, offers_path: Any, brief_path: Any) -> dict[str, Any]:
         return await self.adapter.load_seeds(offers_path, brief_path)
 
+    async def load_contracts(self, contracts_path: Any) -> dict[str, Any]:
+        return await self.adapter.load_contracts(contracts_path)
+
     async def ask(self) -> dict[str, Any]:
         recalled = await self.adapter.recall_evidence(include_graph=True)
         return format_decision_response(recalled, action="ask")
