@@ -363,7 +363,10 @@ _CAPTION_RE = re.compile(
     r"\b(?:closed[\s-]?captions?|captions?|captioning|captioned|subtitles?|subtitling|subtitled|web[\s-]?vtt|vtt)\b"
 )
 _CONTRACT_RE = re.compile(
-    r"\b(?:contracts?|ndas?|non[\s-]?disclosure|agreements?|clauses?|legal\s+review|terms\s+and\s+conditions)\b"
+    r"\b(?:contracts?|ndas?|non[\s-]?disclosure|agreements?|clauses?|legal\s+review|terms\s+and\s+conditions"
+    # Contract risks, and the review tiers by name: no caption is a "full review" or a "risk scan".
+    r"|liabilit(?:y|ies)|indemnit(?:y|ies)|indemnification|warrant(?:y|ies)|governing\s+law|non[\s-]?competes?"
+    r"|(?:full|thorough|complete|detailed|in[\s-]depth|quick|risk)\s+(?:clause\s+|legal\s+)?(?:review|scan))\b"
 )
 _SPEAKER_NEG_RE = re.compile(
     r"\b(?:without|no|not|skip|don't\s+need|do\s+not\s+need|dont\s+need)\s+(?:any\s+|the\s+)?"
@@ -385,7 +388,7 @@ _FULL_RE = re.compile(
 )
 _REMEMBER_NEG_RE = re.compile(
     r"\b(?:don't|do\s+not|dont|never)\s+(?:remember|save|store|keep)\b[^.!?\n]*"
-    r"|\b(?:just|only)\s+(?:for\s+)?this\s+(?:once|time|order|one)\b"
+    r"|\b(?:just|only)\s+(?:for\s+)?this\s+(?:once|time|order|one|purchase|request|search|job)\b"
     r"|\bone[\s-]off\b|\bthis\s+time\s+only\b"
 )
 _REMEMBER_POS_RE = re.compile(
@@ -777,7 +780,9 @@ def plan_chat(
 
     ``prior`` is what this conversation asked for before (recalled from Cognee session
     memory). A message that only refines ("under 3 credits", "not Oak") keeps its product,
-    style and budget; anything the message names replaces the earlier value.
+    style and budget; anything the message names replaces the earlier value. A one-off
+    ("just this time", "only for this purchase") applies to this search alone: the plan says
+    ``once`` and it is never stored, as the conversation's filters, a note or a rule.
     """
     sellers = sellers or SellerFilter()
 
@@ -798,6 +803,7 @@ def plan_chat(
             "filters": None,
             "note": None,
             "refined": False,
+            "once": False,
         }
 
     slots = intent.slots
@@ -830,6 +836,7 @@ def plan_chat(
             "filters": None,
             "note": None,
             "refined": False,
+            "once": False,
         }
     same = prior is not None and prior.product == product
     if product == "captions" and style_slot.confidence < threshold:
@@ -898,8 +905,9 @@ def plan_chat(
     reply = describe_filters(state)
     if inherited or kept:
         reply = "Refining this conversation’s search. " + reply
-    if lasting_slot.value == "just_this_time":
-        reply += " Just for this order."
+    once = lasting_slot.value == "just_this_time"
+    if once:
+        reply += " Just for this order: Harbor won’t keep it in this conversation’s memory, a note or a rule."
     if note_skipped:
         reply += " " + note_skipped
     return {
@@ -912,4 +920,5 @@ def plan_chat(
         "filters": state.to_dict(),
         "note": note.to_dict() if note else None,
         "refined": inherited or kept,
+        "once": once,
     }

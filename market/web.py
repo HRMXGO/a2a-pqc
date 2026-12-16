@@ -302,15 +302,19 @@ def _permanent_confirmations(outcome: Mapping[str, Any]) -> list[dict[str, Any]]
     out: list[dict[str, Any]] = []
     rule = outcome.get("rule")
     if rule is not None:
+        contract = rule.get("product") == "contract_review"
+        kind = "contract rule" if contract else "caption rule"
         if rule["ok"]:
             cap = rule["cap"]
-            limit = f"speaker names required within {credits(cap)}"
+            need = "a full clause review" if contract else "speaker names"
+            limit = f"{need} required within {credits(cap)}"
             if rule.get("requested") is not None and rule["requested"] > rule["brief_cap"]:
-                limit += f" (your brief allows at most {credits(rule['brief_cap'])})"
+                brief = "contract brief" if contract else "brief"
+                limit += f" (your {brief} allows at most {credits(rule['brief_cap'])})"
             if rule.get("mutated"):
                 out.append(_confirm(
                     "long_term", True,
-                    f"Made permanent: {limit}, saved to Harbor’s long-term memory as a caption rule.",
+                    f"Made permanent: {limit}, saved to Harbor’s long-term memory as a {kind}.",
                 ))
             else:
                 out.append(_confirm(
@@ -319,7 +323,7 @@ def _permanent_confirmations(outcome: Mapping[str, Any]) -> list[dict[str, Any]]
         else:
             out.append(_confirm(
                 "long_term", False,
-                f"Harbor couldn’t save the caption rule to long-term memory: {rule['message']}",
+                f"Harbor couldn’t save the {kind} to long-term memory: {rule['message']}",
             ))
     distill = outcome.get("distill") or {}
     if distill.get("status") == "already":
@@ -611,7 +615,8 @@ def create_web_app(
                 return web.json_response({"status": plan["status"], "chat": chat, "run": paths.run, "pid": backend.pid})
             state = FilterState.from_dict(plan["filters"])
             data = await backend.call("search", query=plan["query"], **narrowing_kwargs(plan))
-            if state != prior or plan["note"] is not None:
+            # A one-off applies to this search only: the conversation keeps its earlier filters.
+            if not plan["once"] and (state != prior or plan["note"] is not None):
                 await _store_turn(chat, session_id, req.turns, plan, state)
             # What Harbor says aloud in voice mode: one or two sentences, then the memory lines.
             chat["spoken"] = spoken_reply(chat, data)
@@ -662,9 +667,8 @@ def create_web_app(
             if note is not None:
                 confirmations.append(_confirm("note", False, "Harbor didn’t add the note, because the session memory write failed."))
             return
-        once = " (just this order)" if not state.lasting and chat["intent"]["slots"]["lasting"]["value"] == "just_this_time" else ""
         confirmations.append(_confirm(
-            "session", True, f"Saved to this conversation’s session memory: {state.describe()}{once}."
+            "session", True, f"Saved to this conversation’s session memory: {state.describe()}."
         ))
         chat["session"] = {key: stored[key] for key in ("session_id", "turns", "filters", "notes")}
         if note is None:

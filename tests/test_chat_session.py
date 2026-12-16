@@ -113,3 +113,25 @@ def test_the_panel_shows_only_live_rule_and_preference_notes() -> None:
     for hidden in [{"section": "goals"}, {"expired_at": "2026-12-15"}, {"context_profile": "agent"},
                    {"id": None}, {"content": 5}]:
         assert note_view({**base, **hidden}) is None
+
+
+def test_only_harbors_own_rule_notes_map_onto_a_correction() -> None:
+    from market.chat_session import Correction, rule_correction, speaker_rule_cap
+
+    assert rule_correction("Workshop captions must include speaker names, within 4 credits, never from Oak.") == (
+        Correction("captions", "speakers", 4)
+    )
+    assert rule_correction("Contract reviews must be a full clause review.") == Correction("contract_review", "full", None)
+    assert rule_correction("You prefer full clause reviews for contracts, within 5 credits.") == (
+        Correction("contract_review", "full", 5)
+    )
+    for other in [
+        "Contract reviews should be a quick risk scan, within 3 credits.",  # F2 only knows "full"
+        "Never hire Oak for contract reviews.",
+        "Contract reviews must be a full clause review and also something else.",
+        "Workshop captions must stay within 3 credits.",
+        None,
+    ]:
+        assert rule_correction(other) is None
+    assert speaker_rule_cap("Contract reviews must be a full clause review.") == (False, None)
+    assert speaker_rule_cap("Workshop captions must include speaker names.") == (True, None)

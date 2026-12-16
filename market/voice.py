@@ -123,6 +123,8 @@ def spoken_reply(chat: Mapping[str, Any], data: Mapping[str, Any] | None = None)
             parts = [count, f"{pick['seller_name']} fits best at {say_credits(int(pick['credits']))}. Should I buy it?"]
         else:
             parts = [count, "None of them fits your rules and budget, so I won't buy anything."]
+    if chat.get("once"):
+        parts.append("That's just for this order, so I won't keep it.")
     parts.extend(spoken_confirmations(chat.get("confirmations") or []))
     return " ".join(p for p in parts if p)
 

@@ -1328,11 +1328,19 @@ class MemoryAdapter:
 
         return await self._locked_session(work, timeout=self._write_timeout_s)
 
-    async def brief_cap(self) -> int:
-        """The workshop brief's budget (B1), freshly recalled: a permanent rule can only lower it."""
-        recalled = await self.recall_evidence(include_graph=False)
+    async def brief_cap(self, product: str = "captions") -> int:
+        """The brief's budget (B1 for captions, B2 for contract review), freshly recalled.
+
+        A permanent rule from the chat can only lower it.
+        """
+        if product == "contract_review":
+            recalled = await self.recall_contract_evidence(include_graph=False)
+            brief = "B2"
+        else:
+            recalled = await self.recall_evidence(include_graph=False)
+            brief = "B1"
         rules = {r["record_id"]: r for r in recalled["decision"]["rules"]}
-        return int(rules["B1"]["cap"])
+        return int(rules[brief]["cap"])
 
     # --- contract review memory: same proof as captions, in two more datasets -------------
 

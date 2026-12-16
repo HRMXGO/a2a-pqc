@@ -1347,33 +1347,38 @@ class BuyerService:
 
         1. The note is confirmed (rated helpful) and copied into its own session.
         2. A speaker-names note also goes through the existing caption correction path (F1),
-           which the deterministic ranking reads. It can only lower the brief's budget.
+           and a full-review note through the contract correction path (F2). The deterministic
+           ranking reads both. Neither can raise the brief's budget (B1 or B2).
         3. Cognee ``improve(dataset, session_ids=[that session])`` distills it into long-term
            memory (dataset ``harbor_chat_v1``, never the offers or rules datasets).
         Each step reports its own result; a later failure never hides an earlier success.
         """
-        from market.chat_session import speaker_rule_cap
+        from market.chat_session import rule_correction
         from market.memory import MemoryError as MarketMemoryError
 
         promoted = await self.adapter.note_promote(session_id, entry_id)
         note = promoted["note"]
         outcome: dict[str, Any] = {"note": note, "rule": None, "distill": None, "session": None}
-        is_speaker_rule, wanted_cap = speaker_rule_cap(note["content"])
-        if is_speaker_rule:
+        correction = rule_correction(note["content"])
+        if correction is not None:
             try:
-                brief_cap = await self.adapter.brief_cap()
-                cap = brief_cap if wanted_cap is None else min(wanted_cap, brief_cap)
-                updated = await self.feedback("speakers", cap)
+                brief_cap = await self.adapter.brief_cap(correction.product)
+                cap = brief_cap if correction.cap is None else min(correction.cap, brief_cap)
+                updated = await self.feedback(correction.mode, cap, correction.product)
                 outcome["rule"] = {
                     "ok": True,
+                    "product": correction.product,
+                    "mode": correction.mode,
                     "cap": cap,
-                    "requested": wanted_cap,
+                    "requested": correction.cap,
                     "brief_cap": brief_cap,
                     "mutated": bool(updated.get("mutated")),
                     "text": updated.get("feedback_text"),
                 }
             except (MarketMemoryError, EvidenceError) as exc:
-                outcome["rule"] = {"ok": False, "code": exc.code, "message": exc.message}
+                outcome["rule"] = {
+                    "ok": False, "product": correction.product, "code": exc.code, "message": exc.message,
+                }
         already = promoted.get("already") or {}
         if already.get("distilled"):
             outcome["distill"] = {"ok": True, "status": "already"}

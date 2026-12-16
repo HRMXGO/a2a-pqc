@@ -349,16 +349,46 @@ _SPEAKER_RULE_RE = re.compile(
 )
 
 
-def speaker_rule_cap(content: str) -> tuple[bool, int | None]:
-    """Whether a note is one of Harbor's own speaker-names notes, and the cap it names.
+_FULL_REVIEW_RULE_RE = re.compile(
+    r"^(?:Contract reviews must be a full clause review|You prefer full clause reviews for contracts)"
+    r"(?:, within ([1-9][0-9]?) credits?)?(?:, (?:never|not) from [A-Za-z ,]+)?\.$"
+)
 
-    Only these notes map onto the caption correction grammar (F1: speakers within N credits);
-    every other note becomes long-term memory through Cognee distillation alone.
+
+@dataclass(frozen=True)
+class Correction:
+    """The correction a note maps onto: F1 (captions, speakers) or F2 (contract review, full)."""
+
+    product: str
+    mode: str
+    cap: int | None  # None: the note names no budget, so the brief's cap applies
+
+
+def rule_correction(content: str) -> Correction | None:
+    """The correction one of Harbor's own notes stands for, if any.
+
+    Only these notes map onto the correction grammars the deterministic ranking reads
+    (F1: speaker names within N credits; F2: a full contract review within N credits).
+    Every other note becomes long-term memory through Cognee distillation alone.
     """
-    match = _SPEAKER_RULE_RE.fullmatch(content) if isinstance(content, str) else None
-    if not match:
+    if not isinstance(content, str):
+        return None
+    for product, mode, pattern in (
+        ("captions", "speakers", _SPEAKER_RULE_RE),
+        ("contract_review", "full", _FULL_REVIEW_RULE_RE),
+    ):
+        match = pattern.fullmatch(content)
+        if match:
+            return Correction(product, mode, int(match.group(1)) if match.group(1) else None)
+    return None
+
+
+def speaker_rule_cap(content: str) -> tuple[bool, int | None]:
+    """Whether a note is one of Harbor's own speaker-names notes, and the cap it names."""
+    found = rule_correction(content)
+    if found is None or found.product != "captions":
         return False, None
-    return True, int(match.group(1)) if match.group(1) else None
+    return True, found.cap
 
 
 def promotion_context(entry_id: str, outcome: Mapping[str, Any]) -> str:

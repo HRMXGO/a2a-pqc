@@ -173,10 +173,24 @@ def test_a_lasting_statement_becomes_a_note_with_a_confirmation(tmp_path: Path) 
         assert again["chat"]["confirmations"][-1] == {
             "layer": "note", "ok": True, "text": f"Note already kept: {content} (confidence 1.00)."
         }
+        # A one-off applies to this search only and is never stored: no turn, no note, no rule.
+        turns = len(market.session_cognee.turns[sid])
+        writes = len(market.sdk.remember_calls)
         once = await post("chat", {"message": "just this time, max 3 credits", "session_id": sid})
-        assert [c["layer"] for c in once["chat"]["confirmations"]] == ["session"]
-        assert once["chat"]["confirmations"][0]["text"].endswith("(just this order).")
+        assert once["chat"]["once"] is True and once["chat"]["budget"] == 3 and once["job"]["applied_cap"] == 3
+        assert once["chat"]["confirmations"] == [] and once["chat"]["note"] is None
+        assert once["chat"]["reply"].endswith(
+            "Just for this order: Harbor won’t keep it in this conversation’s memory, a note or a rule."
+        )
+        assert once["chat"]["spoken"].endswith("That's just for this order, so I won't keep it.")
+        assert len(market.session_cognee.turns[sid]) == turns and len(market.sdk.remember_calls) == writes
         assert len(market.session_cache.notes(sid)) == 1 and market.session_cognee.improve_calls == []
+        # The next message builds on the conversation's lasting filters, not on the one-off.
+        after = await post("chat", {"message": "not Pine", "session_id": sid})
+        assert after["chat"]["recalled"]["cap"] == 4 and after["chat"]["budget"] == 4
+        assert after["chat"]["exclude"] == ["oak", "pine"]
+        resumed = await post("chat/resume", {"session_id": sid})
+        assert resumed["chat"]["budget"] == 4
 
     _run(market, scenario)
 
@@ -378,5 +392,90 @@ def test_the_chat_model_never_writes_long_term_memory(tmp_path: Path) -> None:
         assert len(market.sdk.remember_calls) == writes
         assert market.session_cognee.improve_calls == []
         assert json.dumps(market.session_cognee.remember_calls, default=str).count("harbor_rules") == 0
+
+    _run(market, scenario)
+
+
+CONTRACT_FIRST = "Quick risk scan of our NDA, up to 6 credits"
+DEAL_BREAKER = "uncapped liability is a deal-breaker, always get a full review"
+
+
+def test_contract_preferences_are_taught_in_the_conversation_like_captions(tmp_path: Path) -> None:
+    market = Market(tmp_path)
+
+    async def scenario(post, session, base) -> None:
+        first = await post("chat", {"message": CONTRACT_FIRST})
+        sid = first["chat"]["session_id"]
+        assert first["decision"]["selected"]["record_id"] == "C1"  # brief B2 accepts a quick scan
+        taught = await post("chat", {"message": DEAL_BREAKER, "session_id": sid})
+        chat = taught["chat"]
+        content = "Contract reviews must be a full clause review."
+        assert chat["filters"]["depth"] == "full_review" and chat["budget"] == 6
+        assert _texts(taught) == [
+            ("session", True, "Saved to this conversation’s session memory: full clause review, max 6 credits."),
+            ("note", True, f"New note: {content} (confidence 1.00)."),
+        ]
+        (note,) = chat["session"]["notes"]
+        assert (note["kind"], note["content"]) == ("rule", content)
+        assert taught["decision"]["selected"]["record_id"] == "W1"
+        assert [c["data"] for c in market.sdk.remember_calls if "F2" in str(c.get("data"))] == []  # nothing long-term yet
+
+        # Make this a permanent rule: F2 through the existing contract correction path.
+        writes = len(market.sdk.remember_calls)
+        made = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"})
+        assert _texts(made)[0] == (
+            "long_term", True,
+            "Made permanent: a full clause review required within 6 credits, saved to Harbor’s long-term memory "
+            "as a contract rule.",
+        )
+        assert made["chat"]["permanent"]["rule"]["product"] == "contract_review"
+        assert [c["data"] for c in market.sdk.remember_calls[writes:]] == [
+            "F2 Harbor requires a full contract review within 6 credits for B2."
+        ]
+        assert made["chat"]["spoken"].startswith("Saved to Harbor's long-term memory.")
+        # The deterministic ranking reads it: a quick scan no longer qualifies, in any conversation.
+        ranked = await post("ask", {"query": "contract review"})
+        assert ranked["decision"]["effective_rule"] == {"mode": "full", "cap": 6}
+        scan = next(o for o in ranked["decision"]["offers"] if o["record_id"] == "C1")
+        assert (scan["eligible"], scan["status_label"]) == (False, "Quick scan only")
+        # Captions are unaffected.
+        captions = await post("ask", {"query": "captions"})
+        assert captions["decision"]["effective_rule"] == {"mode": "basic", "cap": 5}
+        assert market.client.execute_order.await_count == 0
+
+    _run(market, scenario)
+
+
+def test_a_contract_rule_never_loosens_brief_b2(tmp_path: Path) -> None:
+    market = Market(tmp_path)
+
+    async def scenario(post, session, base) -> None:
+        sid = (await post("chat", {"message": CONTRACT_FIRST}))["chat"]["session_id"]
+        data = await post("chat", {"message": "From now on contract reviews must be a full clause review, max 9 credits",
+                                   "session_id": sid})
+        note = data["chat"]["session"]["notes"][0]
+        assert note["content"] == "Contract reviews must be a full clause review, within 9 credits."
+        made = await post("chat/note", {"session_id": sid, "entry_id": note["id"], "action": "permanent"})
+        assert _texts(made)[0][2] == (
+            "Made permanent: a full clause review required within 6 credits (your contract brief allows at most "
+            "6 credits), saved to Harbor’s long-term memory as a contract rule."
+        )
+        assert made["chat"]["permanent"]["rule"]["cap"] == 6
+
+    _run(market, scenario)
+
+
+def test_a_one_off_contract_request_is_never_noted_or_stored(tmp_path: Path) -> None:
+    market = Market(tmp_path)
+
+    async def scenario(post, session, base) -> None:
+        sid = (await post("chat", {"message": CONTRACT_FIRST}))["chat"]["session_id"]
+        turns = len(market.session_cognee.turns[sid])
+        once = await post("chat", {"message": "just this time, a full review", "session_id": sid})
+        assert once["chat"]["once"] is True and once["chat"]["note"] is None
+        assert once["decision"]["selected"]["record_id"] == "W1"  # it applies to this search
+        assert len(market.session_cognee.turns[sid]) == turns and market.session_cache.notes(sid) == []
+        resumed = await post("chat/resume", {"session_id": sid})
+        assert resumed["chat"]["filters"]["depth"] == "quick_scan"  # the conversation kept its own filters
 
     _run(market, scenario)

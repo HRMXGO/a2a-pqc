@@ -275,7 +275,9 @@ def test_only_lasting_statements_make_a_note_and_only_when_confident() -> None:
     assert pref["note"]["kind"] == "preference"
     assert pref["note"]["content"] == "You prefer basic workshop captions without speaker names."
     once = _plan("just this time, max 3 credits", state)
-    assert once["note"] is None and _state(once).lasting is False and once["reply"].endswith("Just for this order.")
+    assert once["note"] is None and once["once"] is True and _state(once).lasting is False
+    assert once["reply"].endswith("Just for this order: Harbor won’t keep it in this conversation’s memory, a note or a rule.")
+    assert pref["once"] is False and _plan("captions with speaker names", None)["once"] is False
     # Gemini fairly sure but below Cognee's 0.75 note gate: the search runs, no note, and Harbor says why.
     unsure = _plan("speaker names from now on", state, lasting=("lasting", 0.72))
     assert unsure["status"] == "search" and unsure["note"] is None
@@ -629,3 +631,20 @@ def test_real_sdk_errors_fall_back_once_without_retries(status: int, code: str, 
     assert expected.code == code
     assert intent.parser == "keywords" and intent.notice == expected.notice
     assert hits == [status]  # one attempt: a failing call never adds retry latency
+
+
+def test_contract_risks_and_review_tiers_by_name_point_to_a_contract_review() -> None:
+    for text in [
+        "uncapped liability is a deal-breaker, always get a full review",
+        "check the indemnity terms",
+        "a quick risk scan please",
+        "I want a full clause review",
+    ]:
+        assert keyword_slots(text)["product"].value == "contract_review", text
+    # "quick" or "full" alone is not a product: a caption conversation stays captions.
+    for text in ["make it quick", "the full thing, max 4 credits", "full captions with speaker names"]:
+        assert keyword_slots(text)["product"].value != "contract_review", text
+    deal = keyword_slots("uncapped liability is a deal-breaker, always get a full review")
+    assert (deal["contract_depth"].value, deal["lasting"].value, deal["note_kind"].value) == ("full_review", "lasting", "rule")
+    once = keyword_slots("only for this purchase, go up to 6 credits")
+    assert once["lasting"].value == "just_this_time"
