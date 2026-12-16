@@ -64,13 +64,16 @@ p { color: var(--muted); }
 h1 { font-size: clamp(1.77rem, 2.95vw, 2.47rem); letter-spacing: -.043em; text-wrap: balance; }
 .intro p { font-size: 1.105rem; margin-top: .7rem; text-wrap: pretty; }
 .intro .role { color: var(--blue); font-weight: 600; margin: 0 0 .25rem; font-size: 1rem; }
-.harbor { width: 20%; }
+.harbor { position: relative; flex: none; width: 20%; pointer-events: none; }
+.harbor svg { display: block; width: 100%; }
+.harbor canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.harbor canvas:not([hidden]) + svg { visibility: hidden; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(20rem, 1fr); gap: 1.35rem; }
 .workspace:has(#sidebar[hidden]) .shop { grid-column: 1 / -1; }
 @media (min-width: 56.01rem) {
-  main:has(#guide:not([hidden])) .intro { padding-block: clamp(2rem, 6vh, 4rem) 2rem; }
-  main:has(#guide:not([hidden])) .harbor { width: 24%; }
+  main:has(#sidebar[hidden]) .intro { padding-block: clamp(1.5rem, 3.5vh, 3rem) 1.25rem; }
+  main:has(#sidebar[hidden]) .harbor { width: 30%; }
 }
 .guide { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space); margin-top: 1.5rem; }
 .guide li + li { border-left: 1px solid var(--line); padding-left: var(--space); }
@@ -381,7 +384,8 @@ summary:hover { color: var(--blue); }
 @media (max-width: 56rem) {
   .wrap { width: min(92%, 42rem); }
   .bar { min-height: 4rem; }
-  .security, .harbor { display: none; }
+  .security { display: none; }
+  .harbor { width: 32%; }
   .intro { padding: 1.45rem 0; }
   .intro p { font-size: 1rem; }
   .workspace, .proof-content { grid-template-columns: minmax(0,1fr); }
@@ -396,6 +400,8 @@ summary:hover { color: var(--blue); }
   .brand { font-size: 1.15rem; gap: .4rem; }
   .brand svg { width: 1.8rem; height: 1.8rem; }
   #memory-status { margin-left: .25rem; }
+  .intro { flex-direction: column-reverse; gap: .6rem; padding-top: .9rem; }
+  .harbor { width: min(60%, 14rem); }
   #search-form { flex-direction: column; }
   h1 { font-size: clamp(1.66rem, 7.3vw, 2rem); }
   .intro p { font-size: .98rem; margin-top: .45rem; }

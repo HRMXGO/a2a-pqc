@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +19,31 @@ from market.web import (
     APP_ID,
     CSRF_HEADER,
     CSRF_VALUE,
+    STATIC_ALLOWLIST,
+    STATIC_DIR,
     InProcessBuyerBackend,
     create_web_app,
 )
 from market.wire import WireError, init_run_crypto
 from tests.test_memory import FakeCogneeSDK
 from tests.test_peers import _free_port_block, _start_inprocess_cluster, _stop_inprocess_cluster
+
+
+def test_page_scripts_are_local() -> None:
+    scripts: list[str | None] = []
+
+    class ScriptParser(HTMLParser):
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag == "script":
+                scripts.append(dict(attrs).get("src"))
+
+    ScriptParser().feed((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+    assert {"/static/app.js", "/static/lighthouse.js"}.issubset(scripts)
+    for src in scripts:
+        assert src and src.startswith("/static/") and src in STATIC_ALLOWLIST
+        filename, content_type = STATIC_ALLOWLIST[src]
+        assert content_type.startswith("application/javascript")
+        assert (STATIC_DIR / filename).is_file()
 
 
 def _write_demo_files(tmp_path: Path) -> tuple[Path, Path, Path]:
