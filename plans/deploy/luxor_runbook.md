@@ -3,11 +3,11 @@
 Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. Implementer: AGYBLD (Caption Desk,
 `plans/codex/a2a_market_build_state_20261215_121457.md`, handoff `plans/codex/a2a_market_handoff_20261215_121457.md:195-205`).
 
-Status 16:05 PST, 2026-12-15: **demo live.** The sandbox serves main `d10aa3f275b69833383ceefe906180fed29e87a6`
-(UIX rename to "A2A SS Marketplace" and the caption-style fix, UI only) on the fresh, never-corrected run `MARKET_RUN=demo`, which was loaded from
-`6b2a29e` (UIX new UI, live directory and Oak; CRX contract-review sellers, Trail 27; FIXF decision
-checkpoint, Trail 22). `stage` stays the corrected rehearsal store. Every
-read-only check passed; see "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4,
+Status 21:35 PST, 2026-12-15: **demo over; sandbox left serving `demo2`.** The sandbox serves main
+`cab8100c4fbb2adb9ce959e7c726bc1d8021a59d` (UIX neutral search, product-specific offers, save/restart
+progress; UI only since `6b2a29e`) on `MARKET_RUN=demo2`, a fresh run created at 16:51 when the user asked to
+start the demo over. Nothing was deleted: `demo` (corrected during the live demo) and `stage` (the corrected
+rehearsal store) are kept. See "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4,
 trail_8_9_10 I2) are in Trails 23-25.
 
 ## Live deployment
@@ -15,10 +15,10 @@ trail_8_9_10 I2) are in Trails 23-25.
 | Item | Value |
 |---|---|
 | Public URL | Not recorded in the repo. Print it with `deploy/luxor_deploy.sh url`. The coordinator has it. `GET /health` is open; everything else needs the demo Basic Auth. |
-| Release | `d10aa3f275b69833383ceefe906180fed29e87a6` on `MARKET_RUN=demo` (previous release `07907ad`, for rollback). `4fb0139` served `stage` at P8. |
+| Release | `cab8100c4fbb2adb9ce959e7c726bc1d8021a59d` on `MARKET_RUN=demo2` (previous release `d10aa3f`, for rollback). `4fb0139` served `stage` at P8. |
 | Sandbox | name `a2a-pqc` (id: `luxor sandbox get a2a-pqc`; not recorded here), 2 vCPU / 4096 MB / 10 GiB, created 12:30 PST |
 | Lifetime | `timeout_at` 2026-12-16 20:30 UTC (24h, not sticky). After that it pauses, keeping disk and memory. |
-| Credits | $100.00 in event credits and $0 paid at 12:30. Spend was $0.02 by 12:37. No payment, top-up or upgrade. |
+| Credits | $100.00 in event credits and $0 paid at 12:30. At 21:35: $98.50 available, $1.50 spent, $0 paid. No payment, top-up or upgrade. |
 | Guest | Ubuntu 24.04.5 x86_64, user `tenki`, HOME `/home/tenki`, system Python 3.12.3, `uv` preinstalled. The venv uses uv Python 3.13.14. |
 | Verified | cognee 1.6.13 installs and imports; `cognee[anthropic]==1.6.13` comes from requirements. MiniLM is warm: 384 dims, 87 MB in `~/state/models`. Disk is 4.4 of 9.8 GB used. |
 
@@ -125,13 +125,32 @@ prompt.
 
 | Run | State | Use |
 |---|---|---|
-| `demo` | Loaded and built on `6b2a29e`, **never corrected** (`rules=1`). Protected: tooling refuses feedback/cut/restore. | Served for the live demo, which opens on Mint and learns Pine live. |
+| `demo2` | Loaded and built at 16:51 on release `cab8100`, uncorrected at 21:35 (`rules=1`). Protected. | **Served now.** Created to restart the demo from the beginning. |
+| `demo` | Loaded and built on `6b2a29e`; **corrected during the live demo** (`rules=2` at 21:35). Protected. | Served the demo until 16:50. Kept as evidence; never serve it for a fresh demo. |
 | `stage` | Loaded at P8 on `4fb0139`, then **corrected** (F1 written by the P8 verifier), so it picks Pine. | Rehearsal of writing steps only (`--allow-writes`). Never serve it for the demo. |
 | `rehearsal` | Initialized, never loaded. | Spare name for a bootstrap. |
 | `*.aborted-*`, `*.reset-*` | Moved-aside state. | Evidence only; delete after the demo. |
 
 F1 is permanent per run: re-applying it is a no-op and a different correction is `conflicting_correction`,
 so a corrected run can never show the learning moment again. A new run name is the only reset.
+
+**What "protected" covers.** `PROTECTED_RUNS` (now `demo demo2`, saved in `app.conf`) makes the deploy tooling
+and the verifier refuse `feedback`, `cut` and `restore` on those runs. It does not and must not block the app:
+the page's own "save correction" writes F1 into the served run by design. That is the live learning moment,
+and it is how `demo` became corrected. To show the demo again from the start, reset as below.
+
+**Reset the demo to the beginning (about 70 s of downtime; nothing deleted):**
+
+```bash
+deploy/luxor_deploy.sh stop
+deploy/luxor_deploy.sh bootstrap-run demo3           # fresh name: check-config, init, load, load-build; never feedback
+PROTECTED_RUNS='demo demo2 demo3' deploy/luxor_deploy.sh switch-run demo3
+python3 -I deploy/luxor_verify_app.py --expect-run=demo3 --protected-runs=demo,demo2,demo3 \
+  "$(deploy/luxor_deploy.sh url)" health search:captions:Mint
+```
+
+`bootstrap-run` works from the release already deployed (no redeploy). With the app left running instead of
+stopped, the downtime is only the `switch-run` restart (a few seconds), because runs have separate stores.
 
 ## Demo procedure (fresh uncorrected run; replaces the P8 switch procedure)
 
@@ -210,6 +229,29 @@ searches gave the same scores, `run-state demo` was identical before and after, 
 `index.html` matches `d10aa3f` byte for byte. The verifier's page title and app id are parameters since
 Trail #32, so a rename no longer fails the page check.
 
+**16:29:45 code-only redeploy of `cab8100`** (UIX `c5a2d4e` neutral search with product-specific offers and
+rules, `cab8100` progress and elapsed time on save and restart; `market/static/{app.js,index.html,style.css}`
+only; `/health` app id still `caption-market`). The coordinator asked for it NOW at 16:29, a minute before the
+demo, so the offline gate was skipped before deploying after a manual check that only static files changed;
+it ran right after (296 passed). Same saved config (`run=demo`), no init, load, load-build or feedback; live
+at 16:30:04. Recheck on the public URL passed: `anon`, `page` (title `A2A SS Marketplace*`), `health`
+(`run=demo`, `memory_connected true`), and search "contract review" (Cedar C1 100 selected, Willow W1 96,
+Cedar C2 94). `run-state demo` afterwards: `rules=1 corrected=0`.
+
+**16:50 reset to `demo2`** (the user: "I need to delete harbor's memory to start the demo from the
+beginning"; the coordinator chose the safe path: delete nothing, new run). `demo` held the correction made
+during the demo.
+
+| PST | Step | Result |
+|---|---|---|
+| 16:50:49 | `stop` | App down (public URL unavailable from here) |
+| 16:50:51 | `bootstrap-run demo2` on release `cab8100` | Before: `demo2` absent. `check-config` OK; `init` gave roles broker, mint, pine, oak, cedar, willow; live `load` and `load-build` (checkpoint `01M9XVCCJDESHFF8V6NTQWWMRK`). After: `loaded=1 built=1 rules=1 corrected=0`. |
+| 16:51:55 | `PROTECTED_RUNS='demo demo2' switch-run demo2` | Guards passed. Public `/health`: `run=demo2`, `memory_connected true` at 16:52:01. |
+| 16:52:10 | Read-only check | `health` PASS; search "captions" selected **Mint M1** (100), then Pine P2 98, Pine P1 96, Oak O1 94 |
+
+Downtime: 16:50:49 to 16:52:01, about 72 s. Protected runs since then: `demo demo2`. At 21:35 the sandbox
+still serves `cab8100` on `demo2` (`rules=1 corrected=0`), as the coordinator asked.
+
 A code-only redeploy onto a loaded run: `DEPLOY_REF=<sha> deploy/luxor_deploy.sh` (no `START_CMD` or
 `APP_EXTRA_ENV` needed; the saved config keeps the run), then the read-only recheck and `run-state`. If the
 change touches `data/`, `market/memory.py`, the seller registry or dependencies, a fresh run is needed instead.
@@ -271,7 +313,8 @@ Dec 17, after the sandbox's 24 h timeout. If they ever need rotating:
 
 **Leftovers, kept on purpose and safe to delete after the demo:**
 - `~/state/*/stage.aborted-fa6f4c8-221612`, the load aborted on hold
-- the `stage` run (corrected at P8) and the `rehearsal` run (never loaded)
+- the `stage` run (corrected at P8), the `demo` run (corrected in the live demo) and the `rehearsal` run
+  (never loaded)
 - `~/.deploy/auditvenv`, the SCA tooling, kept out of the app venv
 
 ### App compatibility with the supervisor env (checked against `market/memory.py` and `market/web.py`)
