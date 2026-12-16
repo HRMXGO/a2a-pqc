@@ -3,21 +3,22 @@
 Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. Implementer: AGYBLD (Caption Desk,
 `plans/codex/a2a_market_build_state_20261215_121457.md`, handoff `plans/codex/a2a_market_handoff_20261215_121457.md:195-205`).
 
-Status 22:06 PST, 2026-12-15: **contract memory live on `demo3`.** The sandbox serves main
-`dc0d4643cae490fd24d0aaa7591a091ab0aa6e21` (CRX contract memory in Cognee, `3e5e4ec`, merged with UIX's UI)
-on the fresh run `MARKET_RUN=demo3`: offers, brief and rules for captions and for contract review are both in
-Cognee, uncorrected. Nothing was deleted: `demo` (corrected in the live demo), `demo2` and `stage` are kept.
-See "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4, trail_8_9_10 I2) are in Trails 23-25.
+Status 01:02 PST, 2026-12-16: **final main live on `demo4`.** The sandbox serves main
+`2d6a80b028dfaa58368b39e71aa778027258423e` (Trail #44, the 💡House rename, on top of chat, voice, session
+memory, pinned notes, rule history, the lighthouse avatar and contract memory) on the fresh run
+`MARKET_RUN=demo4`: captions and contract review in Cognee, uncorrected, and the chat reads messages with
+Gemini Decision 2. Nothing was deleted: `demo`, `demo2`, `demo3` and `stage` are kept. See "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4, trail_8_9_10 I2) are in Trails 23-25.
 
 ## Live deployment
 
 | Item | Value |
 |---|---|
 | Public URL | Not recorded in the repo. Print it with `deploy/luxor_deploy.sh url`. The coordinator has it. `GET /health` is open; everything else needs the demo Basic Auth. |
-| Release | `dc0d4643cae490fd24d0aaa7591a091ab0aa6e21` on `MARKET_RUN=demo3` (previous release `cab8100`, for rollback; it predates contract memory, so roll back together with `switch-run demo2`). `4fb0139` served `stage` at P8. |
+| Release | `2d6a80b028dfaa58368b39e71aa778027258423e` on `MARKET_RUN=demo4` (previous release `dc0d464`, for rollback; it has no chat, and it was never run against `demo4`'s store, so prefer a fresh run over a rollback). `dc0d464` served `demo3`; `4fb0139` served `stage` at P8. |
+| Chat intent reader | Gemini Decision 2: `GEMINI_API_KEY` reaches the release's `.env` through `~/.deploy/intent.env` (600), the only place the app reads it (see the 00:59 log). Without the key the chat uses keyword rules. `deploy/luxor_deploy.sh status` prints which. |
 | Sandbox | name `a2a-pqc` (id: `luxor sandbox get a2a-pqc`; not recorded here), 2 vCPU / 4096 MB / 10 GiB, created 12:30 PST |
 | Lifetime | `timeout_at` 2026-12-16 20:30 UTC (24h, not sticky). After that it pauses, keeping disk and memory. |
-| Credits | $100.00 in event credits and $0 paid at 12:30. At 22:06: $98.41 available, $1.58 spent, $0 paid. (Cognee's LLM calls bill the provider key, not Luxor.) No payment, top-up or upgrade. |
+| Credits | $100.00 in event credits and $0 paid at 12:30. At 22:06: $98.41 available, $1.58 spent, $0 paid. At 00:59 on 2026-12-16: $97.94 available, $2.06 spent, $0 paid. (Cognee's LLM calls bill the provider key, not Luxor.) No payment, top-up or upgrade. |
 | Guest | Ubuntu 24.04.5 x86_64, user `tenki`, HOME `/home/tenki`, system Python 3.12.3, `uv` preinstalled. The venv uses uv Python 3.13.14. |
 | Verified | cognee 1.6.13 installs and imports; `cognee[anthropic]==1.6.13` comes from requirements. MiniLM is warm: 384 dims, 87 MB in `~/state/models`. Disk is 4.4 of 9.8 GB used. |
 
@@ -124,7 +125,8 @@ prompt.
 
 | Run | State | Use |
 |---|---|---|
-| `demo3` | Loaded at 22:04 on release `dc0d464`: captions (`rules=1`) **and contract memory** (`contracts=1 contract_rules=1`), built, uncorrected. Protected. | **Served now.** |
+| `demo4` | Loaded at 00:59 on 2026-12-16 on release `2d6a80b`: captions (`rules=1`) and contract memory (`contracts=1 contract_rules=1`), built, uncorrected. Protected. | **Served now.** |
+| `demo3` | Loaded at 22:04 on release `dc0d464` with contract memory. A caption rule was saved through the app after 22:06 (`rules=2 corrected=1` at 00:58; no tooling wrote it). Protected. | Served from 22:05 to 00:59. Kept; never serve it for a fresh demo. |
 | `demo2` | Loaded and built at 16:51 on release `cab8100`, uncorrected (`rules=1`), no contract memory. Protected. | Served from 16:52 to 22:04 (the demo restart). Kept. |
 | `demo` | Loaded and built on `6b2a29e`; **corrected during the live demo** (`rules=2` at 21:35). Protected. | Served the demo until 16:50. Kept as evidence; never serve it for a fresh demo. |
 | `stage` | Loaded at P8 on `4fb0139`, then **corrected** (F1 written by the P8 verifier), so it picks Pine. | Rehearsal of writing steps only (`--allow-writes`). Never serve it for the demo. |
@@ -136,19 +138,21 @@ Corrections are versioned per run (README "Rule history"): a different rule is s
 per product per run). A corrected run can be taught back to the brief's rule as a new version, but its
 history keeps every step, so a new run name is still the only clean reset.
 
-**What "protected" covers.** `PROTECTED_RUNS` (now `demo demo2 demo3`, saved in `app.conf`) makes the deploy tooling
+**What "protected" covers.** `PROTECTED_RUNS` (now `demo demo2 demo3 demo4`, saved in `app.conf`) makes the deploy tooling
 and the verifier refuse `feedback`, `cut` and `restore` on those runs. It does not and must not block the app:
-the page's own "save correction" writes F1 into the served run by design. That is the live learning moment,
-and it is how `demo` became corrected. To show the demo again from the start, reset as below.
+the page saves a rule into the served run by design (since `2d6a80b`: teach 💡House in the chat or by voice,
+then **Make this a permanent rule**). That is the live learning moment, and it is how `demo` and `demo3`
+became corrected. To show the demo again from the start, reset as below.
 
 **Reset the demo to the beginning (about 70 s of downtime; nothing deleted):**
 
 ```bash
 deploy/luxor_deploy.sh stop
-deploy/luxor_deploy.sh bootstrap-run demo4           # fresh name: check-config, init, load, load-contracts, load-build; never feedback
-PROTECTED_RUNS='demo demo2 demo3 demo4' deploy/luxor_deploy.sh switch-run demo4
-python3 -I deploy/luxor_verify_app.py --expect-run=demo4 --protected-runs=demo,demo2,demo3,demo4 \
-  "$(deploy/luxor_deploy.sh url)" health state search:captions:Mint "search:contract review:Cedar,Willow"
+deploy/luxor_deploy.sh bootstrap-run demo5           # fresh name: check-config, init, load, load-contracts, load-build; never feedback
+PROTECTED_RUNS='demo demo2 demo3 demo4 demo5' deploy/luxor_deploy.sh switch-run demo5
+python3 -I deploy/luxor_verify_app.py --expect-run=demo5 --protected-runs=demo,demo2,demo3,demo4,demo5 \
+  "$(deploy/luxor_deploy.sh url)" health state:gemini search:captions:Mint "search:contract review:Cedar,Willow" \
+  "chat:I need a full clause review of a contract:Cedar,Willow"
 ```
 
 `bootstrap-run` works from the release already deployed (no redeploy). With the app left running instead of
@@ -167,6 +171,11 @@ python3 -I deploy/luxor_verify_app.py --expect-run=demo "$(deploy/luxor_deploy.s
 ```
 
 (From another checkout, add `--env-file=<path to deploy/.env.luxor>`; the verifier reads the demo login there.)
+
+Since `2d6a80b` the verifier also has `state[:PARSER]` (prints and checks the chat's intent parser, e.g.
+`state:gemini`), `page-has:TEXT`, `page-lacks:TEXT` and `chat:MESSAGE[:EXPECT]` (a new conversation through
+`/api/chat`, as the chat box sends it; EXPECT as for `search`). A chat message may keep that conversation's
+filters in Cognee session memory; it never buys and never saves a rule, so it is safe on a protected run.
 
 Read-only verification only: `buy:Mint` asserts the pre-correction winner. The demo itself performs the
 correction, the restart and the cut in front of the audience. Never run `feedback`, `cut` or `restore`
@@ -286,6 +295,55 @@ change touches `data/`, `market/memory.py`, the seller registry or dependencies,
 
 The first scripted verification attempt (15:36:32) did not start: the verifier ran from the tooling
 checkout without `--env-file` and stopped before sending a request. It was rerun at 15:37 with the flag.
+
+**00:59 (2026-12-16) final main on a fresh run `demo4`** (the coordinator's GO, approved by the user: "I need
+everything finished by the time I wake up."; the coordinator approved the few cents of paid Cognee calls). Main
+`2d6a80b` (Trail #44) adds chat, voice, Cognee session memory, pinned notes, rule history and the lighthouse
+avatar to contract memory, and `google-genai==3.10.0`. Checked before deploying: the app id is still
+`caption-market`; the title is `A2A SS Marketplace* · LightHouse`; setup is still `init`, `load`,
+`load-contracts`, `load-build`; each saved rule version adds one to `expected_rule_count`, so `run-state` still
+reports corrected runs. Gate: offline suite on `2d6a80b`, 653 passed, 1 skipped; with this Trail's tooling, 656
+passed, 1 skipped.
+
+**The Gemini key.** The chat's intent reader reads `GEMINI_API_KEY` only from the release's `.env`
+(`market/intent.py`), never from the process env, and a release never ships a `.env`. Without a change, every
+Luxor release would have read chat messages with keyword rules even with the key in `app.env`. Now
+`luxor_deploy.sh` sends only the `GEMINI_API_KEY` line to `~/.deploy/intent.env` (600, value never printed)
+and drops it from `app.env`; `unpack` links `~/app/.env` to that file. Cognee reads only `COGNEE_ENV_FILE`, and
+the buyer worker's env never carries the key. `generativelanguage.googleapis.com` resolves from the sandbox
+(HTTP 404 to a bare GET), so it is on the allowlist. Checked in the sandbox, booleans only: `~/app/.env ->
+~/.deploy/intent.env`, mode 600, one key name; no Gemini line in `app.env`; `google-genai 3.10.0` installed.
+
+| PST | Step | Result |
+|---|---|---|
+| 00:59:27 | `NO_START` deploy of `2d6a80b` with this Trail's tooling, `PROTECTED_RUNS='demo demo2 demo3 demo4'` | 74 files; Gemini key to `intent.env`; deps installed; MiniLM warm; app stopped at 00:59:37 (downtime starts) |
+| 00:59:40 | `bootstrap-run demo4` | Before: `demo4` absent. `check-config` OK; `init` roles broker, mint, pine, oak, cedar, willow; `load` 15 s; `load-contracts`; `load-build` 15 s, checkpoint `01M9XVCCJDESHFF8V6NTQWWMRK`. After: `loaded=1 built=1 rules=1 contracts=1 contract_rules=1 corrected=0`. Never feedback. Done at 01:01:09. |
+| 01:01:12 | `switch-run demo4` | Guards passed. Public `/health` `run=demo4`, `memory_connected true` at 01:01:22 (downtime ends) |
+| 01:01:46 | Read-only verifier on the public URL | Every step passed (below) |
+
+Downtime: 00:59:37 to 01:01:22, about 1 min 45 s.
+
+| Check | Result |
+|---|---|
+| `anon` | `/health` open, `app=caption-market`; anonymous `GET /` and `POST /api/buy` 401 |
+| `health` | `run=demo4`, `memory_connected true` |
+| `state:gemini` | `status ok`, `run=demo4`, `cutoff false`, `memory_connected true`, intent parser `gemini-decision-2` ("Gemini Decision 2"), no fallback reason |
+| `page` | 200, title `A2A SS Marketplace* · LightHouse`, CSP, assets 200 (`style.css`, `voice.js`, `app.js`, `lighthouse.js`) |
+| `page-has:💡House`, `page-lacks:feedback-form`, `page-lacks:Change my preferences` | 💡House is shown; the old preferences form is gone |
+| Chat "I need basic captions for my workshop" | Read by Gemini Decision 2 (704 ms); captions: Mint M1 basic 2 cr 100 (selected), Pine P2 basic 3 cr 98 |
+| Chat "I need a full clause review of a contract" | Read by Gemini Decision 2 (137 ms); contract review: Willow W1 full 5 cr 100 (selected), Cedar C2 full 6 cr 98 |
+| Search "captions" | Mint M1 100 (selected), Pine P2 98, Pine P1 96, Oak O1 94; recalled from `caption_offers_v1`, `harbor_rules_v1` |
+| Search "contract review" | Cedar C1 100 (selected), Willow W1 96, Cedar C2 94; recalled from `contract_offers_v1`, `contract_rules_v1` |
+| `build` | checkpoint `01M9XVCCJDESHFF8V6NTQWWMRK` |
+| `run-state demo4` after the checks | `rules=1 contracts=1 contract_rules=1 corrected=0`: no rule and no purchase on `demo4` |
+| Other runs | Unchanged from before the deploy and kept on disk: `demo` `rules=2 corrected=1`, `demo2` `rules=1 corrected=0`, `stage` corrected, `demo3` `rules=2 corrected=1` (a caption rule saved through the app after 22:06; no tooling wrote it) |
+
+The two chat messages kept their conversations' filters in Cognee session memory; that is not a rule.
+
+Deadlines: `init` issued `demo4`'s TLS leaves at 00:59:41 PST, so they expire about 00:59 PST on 2026-12-18.
+Before that, rotate in place (README "Expiry deadline on Luxor"). The sandbox `timeout_at` comes first:
+2026-12-16 20:30 UTC (12:30 PST, not sticky). Then it pauses, keeping disk and memory. Extending it is the
+coordinator's call.
 
 ### P8 procedure as run at 14:29 (historical; it caused trail_13 B1)
 
