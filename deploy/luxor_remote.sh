@@ -2,7 +2,8 @@
 # Runs INSIDE the Luxor sandbox. Uploaded to ~/.deploy/ by deploy/luxor_deploy.sh; not meant to be run locally.
 #
 # Layout in the sandbox (user tenki, HOME=/home/tenki):
-#   ~/app            current release (git archive of the deployed commit; ~/app/.venv -> ~/venv)
+#   ~/app            current release (git archive of the deployed commit; ~/app/.venv -> ~/venv;
+#                    ~/app/.env -> ~/.deploy/intent.env when the operator's .env has GEMINI_API_KEY)
 #   ~/app.prev       previous release, for `luxor_deploy.sh rollback`
 #   ~/venv           Python venv, outside the release dirs so a redeploy keeps it
 #   ~/state          ONE persistent folder for all runtime data (APP_STATE_DIR):
@@ -11,7 +12,7 @@
 #                    Survives app restarts, redeploys, rollbacks and pause/resume. Mount a Luxor volume here
 #                    to also survive sandbox termination.
 #   ~/.deploy (700)  this script, app.conf (non-secret), app.env (secrets, 600), cognee.env (empty, 600),
-#                    RELEASE, supervisor.pid, logs/app.log
+#                    intent.env (only GEMINI_API_KEY, 600), RELEASE, supervisor.pid, logs/app.log
 #
 # app.conf is the source of truth for what is served (START_CMD, APP_EXTRA_ENV with MARKET_RUN, EXPECT_APP...).
 # The local script only sends the keys an operator set explicitly (conf-merge), so a restart or rollback from a
@@ -42,6 +43,8 @@ mkdir -p "$DEPLOY_DIR/logs" "$STATE/cognee/system" "$STATE/cognee/data" "$STATE/
 chmod 700 "$DEPLOY_DIR" "$DEPLOY_DIR/logs"
 [ -f "$DEPLOY_DIR/cognee.env" ] || : >"$DEPLOY_DIR/cognee.env"
 [ -f "$ENVFILE" ] && chmod 600 "$ENVFILE"
+INTENT_ENV=$DEPLOY_DIR/intent.env
+[ -f "$INTENT_ENV" ] && chmod 600 "$INTENT_ENV"
 
 log() { printf '[remote] %s\n' "$*"; }
 
@@ -181,6 +184,10 @@ cmd_unpack() {
   base64 -d "$DEPLOY_DIR/bundle.tgz.b64" | tar -xzf - -C "$APP_DIR.new"
   rm -f "$DEPLOY_DIR/bundle.tgz.b64"
   ln -sfn "$VENV" "$APP_DIR.new/.venv"
+  # The chat's intent reader takes GEMINI_API_KEY only from the release's .env (market/intent.py), never from the
+  # process env, and Cognee reads only COGNEE_ENV_FILE. Link the private one-key file in; the release never ships
+  # a .env and the key never lands in a release dir or any process env. No key: the chat uses keyword rules.
+  if [ -f "$INTENT_ENV" ]; then ln -sfn "$INTENT_ENV" "$APP_DIR.new/.env"; fi
   if [ -d "$APP_DIR" ]; then
     rm -rf "$APP_DIR.prev"; mv "$APP_DIR" "$APP_DIR.prev"
     if [ -f "$DEPLOY_DIR/RELEASE" ]; then mv "$DEPLOY_DIR/RELEASE" "$DEPLOY_DIR/RELEASE.prev"; else echo unknown >"$DEPLOY_DIR/RELEASE.prev"; fi
@@ -302,6 +309,7 @@ cmd_status() {
   load_conf
   log "served run: $(conf_run); start: ${START_CMD:-uvicorn ${APP_MODULE:-deploy.smoke_app:app} (SMOKE)}; protected runs: $PROTECTED_RUNS"
   log "release $(cat "$DEPLOY_DIR/RELEASE" 2>/dev/null || echo '?') (previous: $(cat "$DEPLOY_DIR/RELEASE.prev" 2>/dev/null || echo none))"
+  if [ -f "$APP_DIR/.env" ]; then log "chat intent key: linked (GEMINI_API_KEY in the release .env)"; else log "chat intent key: none (keyword rules)"; fi
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then log "supervisor pid $(cat "$PIDFILE") running"; else log "supervisor not running"; fi
   curl -fsS -m 3 "http://127.0.0.1:$APP_PORT$HEALTH_PATH" && echo || log "health check failed on :$APP_PORT"
   log "state: $(du -sh "$STATE/cognee" 2>/dev/null | cut -f1) cognee, $(du -sh "$STATE/models" 2>/dev/null | cut -f1) models, disk $(df -h "$HOME_DIR" | awk 'NR==2{print $3" used / "$2}')"

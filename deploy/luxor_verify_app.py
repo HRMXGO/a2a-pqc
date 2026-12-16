@@ -3,9 +3,10 @@
 Usage: python3 -I deploy/luxor_verify_app.py [--expect-run=RUN] [--allow-writes] [--protected-runs=demo]
          [--expect-app=caption-market] [--expect-title=TEXT] [--env-file=deploy/.env.luxor] URL STEP...
 
-Read-only steps (safe on the demo run): anon, page, health, ask, buy[:SELLER], search:QUERY[:EXPECT],
-purchase:QUERY[:SELLER], restart-buyer, build[:ID]. (Orders and searches never write the Cognee store; only
-load, load-build and feedback do.)
+Read-only steps (safe on the demo run): anon, page, page-has:TEXT, page-lacks:TEXT, health, state[:PARSER], ask,
+buy[:SELLER], search:QUERY[:EXPECT], chat:MESSAGE[:EXPECT], purchase:QUERY[:SELLER], restart-buyer, build[:ID].
+(Orders, searches and chat messages never write a rule into the Cognee store; only load, load-build and feedback
+do. A chat message may keep that conversation's filters in Cognee session memory; it never buys or saves a rule.)
 Write steps change the run's Cognee store or persisted state: feedback (stores the next version of a rule;
 versions are never removed), cut and restore (persisted memory cutoff). They need --allow-writes and are ALWAYS refused when /health reports a
 protected run (default: demo), because a corrected demo store opens on Pine and loses the live learning
@@ -14,12 +15,18 @@ moment (P8 review B1). The run is read from the anonymous /health before any ste
   anon            GET /health is open and says app=caption-market; GET / and POST /api/buy without auth -> 401
   page            authenticated GET / (HTML + CSP) and its static assets -> 200; non-empty <title>
                   (containing --expect-title if given; the product name changes, so it is not hard-coded)
+  page-has:TEXT   authenticated GET / contains TEXT (e.g. the agent's on-screen name)
+  page-lacks:TEXT authenticated GET / does not contain TEXT (e.g. a removed form's id)
   health          print run, buyer_pid, memory_connected
-  state           authenticated GET /api/state -> status ok, same run as /health, memory_connected true
+  state[:PARSER]  authenticated GET /api/state -> status ok, same run as /health, memory_connected true; prints the
+                  chat's intent parser (and why it fell back); PARSER, if given, must appear in its name or label
+                  (e.g. gemini, keywords)
   ask             POST /api/ask -> show which seller qualifies
   buy[:SELLER]    POST /api/buy -> status selected (and seller name == SELLER if given)
   search:QUERY[:EXPECT]  POST /api/ask {"query": QUERY} (directory search, scored by recalled rules).
                   EXPECT: none (no matches) | any (at least one offer) | A,B,... (each seller name appears)
+  chat:MESSAGE[:EXPECT]  POST /api/chat {"message": MESSAGE} (a new conversation; MESSAGE has no ':'), as the
+                  page's chat box does -> prints the parser that read it and the scored offers; EXPECT as for search
   purchase:QUERY[:SELLER]  search QUERY, then POST /api/buy {"query", "offer_id"} for the top eligible offer,
                   as the page's Buy button does -> status selected (seller == SELLER if given)
   feedback[:MODE[:CAP]]  POST /api/feedback (default speakers:5). MODE speakers|basic is a caption rule (F1),
@@ -94,6 +101,29 @@ def hget(headers: dict, name: str) -> str:
 def seller_of(p) -> str | None:
     sel = (p.get("decision") or {}).get("selected") if isinstance(p, dict) else None
     return (sel or {}).get("seller_name") or (sel or {}).get("seller_id")
+
+
+def offers_of(p) -> tuple[dict, list]:
+    d = p.get("decision") if isinstance(p, dict) and isinstance(p.get("decision"), dict) else {}
+    return d, d.get("offers") or (p.get("offers") if isinstance(p, dict) else None) or []
+
+
+def shown_offers(offers: list) -> str:
+    return "; ".join(
+        f"{o.get('seller_name') or o.get('seller_id')} {o.get('record_id')} {o.get('mode')} "
+        f"{o.get('credits')}cr score={o.get('score')}{' eligible' if o.get('eligible') else ''}"
+        f"{' SELECTED' if o.get('selected') else ''}" for o in offers
+    )
+
+
+def offers_match(offers: list, expect: str) -> bool:
+    """EXPECT: none (no offers) | '' or any (at least one) | A,B,... (each name appears in some seller name)."""
+    names = [str(o.get("seller_name") or o.get("seller_id") or "?") for o in offers]
+    if expect == "none":
+        return not offers
+    if expect in ("", "any"):
+        return bool(offers)
+    return all(any(w.lower() in n.lower() for n in names) for w in expect.split(","))
 
 
 def badges_of(p) -> str:
@@ -175,22 +205,11 @@ def main(argv: list[str]) -> int:
         elif name in ("search", "purchase"):
             query, _, expect = want.partition(":")
             s, _, p, ms = c.req("POST", "/api/ask", {"query": query})
-            d = p.get("decision") if isinstance(p, dict) and isinstance(p.get("decision"), dict) else {}
-            offers = d.get("offers") or (p.get("offers") if isinstance(p, dict) else None) or []
-            names = [str(o.get("seller_name") or o.get("seller_id") or "?") for o in offers]
-            shown = "; ".join(
-                f"{o.get('seller_name') or o.get('seller_id')} {o.get('record_id')} {o.get('mode')} "
-                f"{o.get('credits')}cr score={o.get('score')}{' eligible' if o.get('eligible') else ''}"
-                f"{' SELECTED' if o.get('selected') else ''}" for o in offers
-            )
+            d, offers = offers_of(p)
+            shown = shown_offers(offers)
             status = p.get("status") if isinstance(p, dict) else None
             if name == "search":
-                if expect == "none":
-                    ok = s == 200 and not offers
-                elif expect in ("", "any"):
-                    ok = s == 200 and bool(offers)
-                else:
-                    ok = s == 200 and all(any(w.lower() in n.lower() for n in names) for w in expect.split(","))
+                ok = s == 200 and offers_match(offers, expect)
                 scored = all(o.get("score") is not None for o in offers)
                 ev = p.get("evidence") if isinstance(p, dict) and isinstance(p.get("evidence"), dict) else {}
                 srcs = ", ".join(str(x.get("dataset_name") or x.get("label")) for x in ev.get("sources") or [])
@@ -211,11 +230,34 @@ def main(argv: list[str]) -> int:
                 report(step, ok, f"best match {sel.get('seller_name')} {sel.get('record_id')}; buy HTTP {s2} in "
                                  f"{ms2:.0f} ms status={p2.get('status') if isinstance(p2, dict) else '?'} "
                                  f"seller={seller} {badges_of(p2)}")
+        elif name in ("page-has", "page-lacks"):
+            s, _, body, ms = c.req("GET", "/")
+            html = body if isinstance(body, str) else ""
+            found = bool(want) and want in html
+            ok = s == 200 and bool(html) and (found if name == "page-has" else not found)
+            report(step, ok, f"GET / {s} in {ms:.0f} ms: {want!r} {'found' if found else 'not found'}")
+        elif name == "chat":
+            message, _, expect = want.partition(":")
+            s, _, p, ms = c.req("POST", "/api/chat", {"message": message})
+            d, offers = offers_of(p)
+            chat = p.get("chat") if isinstance(p, dict) and isinstance(p.get("chat"), dict) else {}
+            intent = chat.get("intent") if isinstance(chat.get("intent"), dict) else {}
+            parser = intent.get("parser") if isinstance(intent.get("parser"), dict) else {}
+            ok = s == 200 and bool(chat) and offers_match(offers, expect)
+            scored = all(o.get("score") is not None for o in offers)
+            note = f" notice={parser.get('notice')!r}" if parser.get("notice") else ""
+            report(step, ok, f"HTTP {s} in {ms:.0f} ms status={p.get('status') if isinstance(p, dict) else p!r:.80} "
+                             f"plan={chat.get('status')} read_by={parser.get('label')} "
+                             f"({parser.get('latency_ms')} ms){note} product={d.get('product')} scored={scored} "
+                             f"offers [{shown_offers(offers)}]")
         elif name == "state":
             s, _, st, _ = c.req("GET", "/api/state")
+            it = st.get("intent") if isinstance(st, dict) and isinstance(st.get("intent"), dict) else {}
+            parser_ok = not want or want.lower() in f"{it.get('parser')} {it.get('label')}".lower()
             ok = (s == 200 and isinstance(st, dict) and st.get("status") == "ok" and st.get("run") == run
-                  and st.get("memory_connected") is True)
-            report(step, ok, f"HTTP {s} {json.dumps(st)[:400]}")
+                  and st.get("memory_connected") is True and parser_ok)
+            report(step, ok, f"HTTP {s} {json.dumps(st, ensure_ascii=False)[:500]}"
+                             f"{'' if parser_ok else f' (expected parser {want!r})'}")
         elif name == "health":
             s, _, h, _ = c.req("GET", "/health", auth=False)
             report(step, s == 200, json.dumps(h)[:200])

@@ -403,3 +403,106 @@ def test_switch_run_refuses_protected_run_with_f2_correction(tmp_path: Path) -> 
     r = _deploy(cli, home, "switch-run", "demo3")
     assert r.returncode != 0 and "already holds a correction (F1 or F2)" in r.stderr
     assert "APP_EXTRA_ENV=MARKET_RUN=demo2" in conf.read_text()
+
+
+# ---------- demo4: the chat's Gemini key reaches the one file the app reads, and only that file ----------
+
+
+def _bundle(home: Path, files: dict[str, str]) -> None:
+    import base64
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    deploy = home / ".deploy"
+    deploy.mkdir(parents=True, exist_ok=True)
+    (deploy / "bundle.tgz.b64").write_text(base64.b64encode(buf.getvalue()).decode())
+
+
+def _gnu_base64(tmp_path: Path) -> dict[str, str]:
+    """The sandbox has GNU `base64 -d`; macOS's base64 spells it differently, so shim it for the test."""
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    b64 = shim / "base64"
+    b64.write_text("#!/bin/sh\nexec python3 -c 'import base64, sys; "
+                   "sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read()))'\n")
+    b64.chmod(0o755)
+    return {"PATH": f"{shim}:{os.environ['PATH']}"}
+
+
+def test_unpack_links_the_private_intent_key_as_the_release_env(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _gnu_base64(tmp_path)
+    _bundle(home, {"market/__init__.py": ""})
+    r = _remote(home, "unpack", env=env)
+    assert r.returncode == 0, r.stderr
+    assert not os.path.lexists(home / "app" / ".env")  # no key file: no link, keyword rules
+
+    intent = home / ".deploy" / "intent.env"
+    intent.write_text("GEMINI_API_KEY=test-only\n")
+    intent.chmod(0o644)
+    _bundle(home, {"market/__init__.py": ""})
+    assert _remote(home, "unpack", env=env).returncode == 0
+    link = home / "app" / ".env"
+    assert link.is_symlink() and Path(os.readlink(link)) == intent
+    assert stat.S_IMODE(intent.stat().st_mode) == 0o600  # tightened on every run of the script
+    assert not os.path.lexists(home / "app.prev" / ".env")  # the previous release had no key
+    status = _remote(home, "status", env={"APP_PORT": "9"})
+    assert "chat intent key: linked" in status.stderr + status.stdout
+    assert "test-only" not in status.stderr + status.stdout
+
+
+def test_deploy_ships_the_gemini_key_only_to_intent_env() -> None:
+    text = DEPLOY.read_text()
+    strip = re.search(r"grep -vE '([^']+)' \"\$ENV_FILE\"", text)
+    assert strip and "GEMINI_API_KEY" in strip.group(1)  # kept out of app.env and every process env
+    assert re.search(r"grep -E '[^']*GEMINI_API_KEY[^']*' \\\n\s*\"\$ENV_FILE\" \| tail -n 1", text)
+    assert '--path "$RDEPLOY/intent.env"' in text and 'chmod 600 $RDEPLOY/intent.env' in text
+
+
+class _ChatClient(_FakeClient):
+    HTML = ('<html><head><title>A2A SS Marketplace* · LightHouse</title><script src="/static/app.js"></script>'
+            '</head><body><h1>Tell 💡House what you need.</h1><form id="chat-form"></form></body></html>')
+    STATE = {"status": "ok", "app": "caption-market", "run": "demo4", "pid": 7, "cutoff": False,
+             "memory_connected": True,
+             "intent": {"parser": "gemini-decision-2", "label": "Gemini Decision 2", "reason": None}}
+
+    def req(self, method: str, path: str, body: Any = None, auth: bool = True) -> Any:
+        _FakeClient.calls.append((method, path))
+        if path == "/":
+            return 200, {}, self.HTML, 1.0
+        if path == "/api/state":
+            return 200, {}, self.STATE, 1.0
+        if path == "/api/chat":
+            assert set(body) == {"message"}  # a new conversation; never resolved slots or a session id
+            contract = "contract" in body["message"]
+            offers = ([{"seller_name": "Cedar Contracts", "record_id": "C1", "score": 100, "selected": True},
+                       {"seller_name": "Willow Legal", "record_id": "W1", "score": 96}] if contract else
+                      [{"seller_name": "Mint Captions", "record_id": "M1", "score": 100, "selected": True}])
+            chat = {"status": "search", "intent": {"parser": {"name": "gemini-decision-2",
+                                                              "label": "Gemini Decision 2", "latency_ms": 812}}}
+            return 200, {}, {"status": "selected", "decision": {"product": "x", "offers": offers}, "chat": chat}, 1.0
+        return super().req(method, path, body, auth)
+
+
+def test_verifier_chat_page_text_and_intent_parser_steps(verifier: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(verifier, "Client", _ChatClient)
+    _FakeClient.run = "demo4"
+    url = "https://caption-desk-demo.example"
+    prot = "--protected-runs=demo,demo2,demo3,demo4"
+    assert verifier.main([prot, "--expect-run=demo4", url, "page-has:💡House", "page-lacks:feedback-form",
+                          "state:gemini", "chat:I need captions for my workshop:Mint",
+                          "chat:I need a contract review:Cedar,Willow"]) == 0
+    assert verifier.main([prot, url, "page-has:Change my preferences"]) == 1
+    assert verifier.main([prot, url, "page-lacks:chat-form"]) == 1
+    assert verifier.main([prot, url, "state:keywords"]) == 1
+    assert verifier.main([prot, url, "chat:I need captions:Cedar"]) == 1
+    # Every check above is read-only: nothing but GETs and chat messages was sent.
+    assert {p for m, p in _FakeClient.calls if m == "POST"} == {"/api/chat"}

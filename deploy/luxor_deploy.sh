@@ -33,7 +33,9 @@
 #
 # Other env vars:
 #   ENV_FILE       local dotenv with secrets (default <repo>/.env); uploaded to ~/.deploy/app.env (600), never
-#                  bundled or committed; local path keys (Cognee roots, model caches) are stripped
+#                  bundled or committed; local path keys (Cognee roots, model caches) are stripped. Its
+#                  GEMINI_API_KEY line alone goes to ~/.deploy/intent.env (600), linked as the release .env: the
+#                  chat's intent reader reads the key only there, so it is kept out of app.env and every process env
 #   EXTRA_ENV_FILE second private dotenv appended after ENV_FILE (default deploy/.env.luxor if it exists;
 #                  gitignored by .env.*): MARKET_DEMO_USER / MARKET_DEMO_PASSWORD for the exposed app
 #   NO_START=1     deploy without starting: the app is left stopped for one-time bootstrap via `run`
@@ -172,7 +174,7 @@ print(f"release: {n} files", file=sys.stderr)' "$TMP_DIR/bundle.tgz"
   ( umask 077
     if [ -f "$ENV_FILE" ]; then
       say "injecting $(basename "$ENV_FILE") -> $RDEPLOY/app.env (mode 600; values never printed)"
-      grep -vE '^[[:space:]]*(export[[:space:]]+)?(SYSTEM_ROOT_DIRECTORY|DATA_ROOT_DIRECTORY|COGNEE_LOGS_DIR|COGNEE_ENV_FILE|FASTEMBED_CACHE_PATH|HF_HOME|APP_STATE_DIR)[[:space:]]*=' "$ENV_FILE" || true
+      grep -vE '^[[:space:]]*(export[[:space:]]+)?(SYSTEM_ROOT_DIRECTORY|DATA_ROOT_DIRECTORY|COGNEE_LOGS_DIR|COGNEE_ENV_FILE|FASTEMBED_CACHE_PATH|HF_HOME|APP_STATE_DIR|GEMINI_API_KEY|GOOGLE_API_KEY)[[:space:]]*=' "$ENV_FILE" || true
     else
       say "no $ENV_FILE found; app starts without secrets (create it locally; it is gitignored)"
     fi
@@ -182,6 +184,18 @@ print(f"release: {n} files", file=sys.stderr)' "$TMP_DIR/bundle.tgz"
     fi ) >"$TMP_DIR/app.env"
   lx sandbox write --session "$SANDBOX" --path "$RDEPLOY/app.env" --data-file "$TMP_DIR/app.env" >/dev/null
   rexec "chmod 600 $RDEPLOY/app.env" >/dev/null
+  # The chat's intent reader takes GEMINI_API_KEY only from the release's .env (market/intent.py). Ship that one
+  # line to its own private file; `unpack` links it in as ~/app/.env. Values are never printed.
+  ( [ -f "$ENV_FILE" ] && grep -E '^[[:space:]]*(export[[:space:]]+)?GEMINI_API_KEY[[:space:]]*=[[:space:]]*[^[:space:]#]' \
+      "$ENV_FILE" | tail -n 1 ) >"$TMP_DIR/intent.env" || true
+  if [ -s "$TMP_DIR/intent.env" ]; then
+    say "GEMINI_API_KEY -> $RDEPLOY/intent.env (mode 600, linked as the release .env; value never printed)"
+    lx sandbox write --session "$SANDBOX" --path "$RDEPLOY/intent.env" --data-file "$TMP_DIR/intent.env" >/dev/null
+    rexec "chmod 600 $RDEPLOY/intent.env" >/dev/null
+  else
+    say "no GEMINI_API_KEY in $(basename "$ENV_FILE"): the chat will read messages with keyword rules"
+    rexec "rm -f $RDEPLOY/intent.env" >/dev/null
+  fi
   rm -rf "$TMP_DIR"; TMP_DIR=""
   remote unpack
 }
