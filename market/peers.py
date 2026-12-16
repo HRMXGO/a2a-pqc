@@ -1046,6 +1046,8 @@ ALLOWED_WORKER_OPS = frozenset({
     "ping", "ask", "buy", "search", "purchase", "feedback", "ask_build", "shutdown",
     # Chat session memory (Cognee session cache) and its notes.
     "session_read", "session_write", "note_rate", "note_permanent",
+    # Pinned notes: checked against long-term memory at startup and after rule changes.
+    "pins_truth",
 })
 # Ops that unlink ready.json before writing to Cognee (memory.record_feedback).
 MUTATING_WORKER_OPS = frozenset({"feedback", "note_permanent"})
@@ -1126,6 +1128,8 @@ async def run_buyer_worker_loop(
                     }
                 elif op == "note_permanent":
                     out = {"ok": True, "payload": await service.note_permanent(msg["session_id"], msg["entry_id"])}
+                elif op == "pins_truth":
+                    out = {"ok": True, "payload": await service.pins_truth(msg.get("notes") or [])}
                 elif op == "buy":
                     out = {"ok": True, "payload": await service.buy()}
                 elif op == "feedback":

@@ -159,6 +159,8 @@ class InProcessBuyerBackend:
                 res = await self._service.note_rate(kwargs["session_id"], kwargs["entry_id"], kwargs["rating"])
             elif op == "note_permanent":
                 res = await self._service.note_permanent(kwargs["session_id"], kwargs["entry_id"])
+            elif op == "pins_truth":
+                res = await self._service.pins_truth(kwargs.get("notes") or [])
             elif op == "buy":
                 res = await self._service.buy()
             elif op == "feedback":

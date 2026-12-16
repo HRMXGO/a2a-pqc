@@ -261,6 +261,24 @@ class NoteCandidate:
         return {"kind": self.kind, "section": self.section, "content": self.content, "confidence": round(self.confidence, 3)}
 
 
+# Harbor's note wording, shared by compose_note and parse_note: (product, kind, style or depth).
+NOTE_HEADS: dict[tuple[str, str, str], str] = {
+    ("captions", "rule", "speakers"): "Workshop captions must include speaker names",
+    ("captions", "rule", "basic"): "Workshop captions should be basic, without speaker names",
+    ("captions", "rule", "not_mentioned"): "Workshop captions",
+    ("captions", "preference", "speakers"): "You prefer workshop captions with speaker names",
+    ("captions", "preference", "basic"): "You prefer basic workshop captions without speaker names",
+    ("captions", "preference", "not_mentioned"): "You prefer workshop captions",
+    ("contract_review", "rule", "full_review"): "Contract reviews must be a full clause review",
+    ("contract_review", "rule", "quick_scan"): "Contract reviews should be a quick risk scan",
+    ("contract_review", "rule", "not_mentioned"): "Contract reviews",
+    ("contract_review", "preference", "full_review"): "You prefer full clause reviews for contracts",
+    ("contract_review", "preference", "quick_scan"): "You prefer quick risk scans for contracts",
+    ("contract_review", "preference", "not_mentioned"): "You prefer contract reviews",
+}
+NOTE_SUBJECTS = {"captions": "workshop captions", "contract_review": "contract reviews"}
+
+
 def compose_note(state: FilterState, mentioned: set[str], kind: str, confidence: float) -> NoteCandidate | None:
     """Word a lasting statement as one short sentence. Only what the message named goes in.
 
@@ -277,34 +295,15 @@ def compose_note(state: FilterState, mentioned: set[str], kind: str, confidence:
     if names:
         limits.append(("never from " if kind == "rule" else "not from ") + join_names(names))
     if state.product == "captions":
-        style = state.style if "style" in fields else "not_mentioned"
-        if kind == "rule":
-            head = {
-                "speakers": "Workshop captions must include speaker names",
-                "basic": "Workshop captions should be basic, without speaker names",
-            }.get(style, "Workshop captions")
-        else:
-            head = {
-                "speakers": "You prefer workshop captions with speaker names",
-                "basic": "You prefer basic workshop captions without speaker names",
-            }.get(style, "You prefer workshop captions")
+        key = state.style if "style" in fields else "not_mentioned"
     else:
-        depth = state.depth if "depth" in fields else "not_mentioned"
-        if kind == "rule":
-            head = {
-                "full_review": "Contract reviews must be a full clause review",
-                "quick_scan": "Contract reviews should be a quick risk scan",
-            }.get(depth, "Contract reviews")
-        else:
-            head = {
-                "full_review": "You prefer full clause reviews for contracts",
-                "quick_scan": "You prefer quick risk scans for contracts",
-            }.get(depth, "You prefer contract reviews")
-    bare = head in ("Workshop captions", "Contract reviews", "You prefer workshop captions", "You prefer contract reviews")
+        key = state.depth if "depth" in fields else "not_mentioned"
+    head = NOTE_HEADS[(state.product, kind, key)]
+    bare = key == "not_mentioned"
     if bare and not limits:
         return None
     if bare and len(limits) == 1 and names:
-        subject = "workshop captions" if state.product == "captions" else "contract reviews"
+        subject = NOTE_SUBJECTS[state.product]
         who = join_names(names)
         content = f"Never hire {who} for {subject}." if kind == "rule" else f"You’d rather not hire {who} for {subject}."
     elif bare:
@@ -313,6 +312,98 @@ def compose_note(state: FilterState, mentioned: set[str], kind: str, confidence:
     else:
         content = head + (", " + ", ".join(limits) if limits else "") + "."
     return NoteCandidate(kind, content[:NOTE_MAX_CHARS], confidence, state)
+
+
+@dataclass(frozen=True)
+class NoteFilters:
+    """What one of Harbor's own notes says, read back from its wording (see ``parse_note``)."""
+
+    product: str
+    kind: str
+    key: str = "not_mentioned"  # the caption style or contract depth the note names
+    cap: int | None = None
+    exclude: tuple[str, ...] = ()
+
+    @property
+    def slots(self) -> frozenset[str]:
+        """The single-valued filters this note decides ("style" or "depth", "cap")."""
+        named = set()
+        if self.key != "not_mentioned":
+            named.add("style" if self.product == "captions" else "depth")
+        if self.cap is not None:
+            named.add("cap")
+        return frozenset(named)
+
+    def state(self, cap: int | None = None) -> FilterState:
+        """These filters as conversation filters (``cap`` overrides the note's own budget)."""
+        captions = self.product == "captions"
+        return FilterState(
+            self.product,
+            style=self.key if captions else "not_mentioned",
+            depth="not_mentioned" if captions else self.key,
+            cap=self.cap if cap is None else cap,
+            exclude=self.exclude,
+            lasting=True,
+        )
+
+    def content(self, cap: int | None = None) -> str:
+        """Harbor's wording for these filters, e.g. with the budget a brief allowed."""
+        mentioned = {"style", "depth"} if self.key != "not_mentioned" else set()
+        state = self.state(cap)
+        if state.cap is not None:
+            mentioned.add("cap")
+        if self.exclude:
+            mentioned.add("exclude")
+        note = compose_note(state, mentioned, self.kind, 1.0)
+        if note is None:  # pragma: no cover - a parsed note always names something
+            raise ChatSessionError("This note names nothing to keep.")
+        return note.content
+
+
+_SELLER_IDS = {name: sid for sid, name in SELLER_NAMES.items()}
+_NAME = "(?:" + "|".join(re.escape(n) for n in sorted(_SELLER_IDS, key=len, reverse=True)) + ")"
+_NAMES = rf"(?P<names>{_NAME}(?:(?:, | or ){_NAME})*)"
+_CAP = r"within (?P<cap>[1-9][0-9]?) credits?"
+
+
+def _note_patterns() -> list[tuple[re.Pattern[str], str, str, str]]:
+    patterns: list[tuple[re.Pattern[str], str, str, str]] = []
+    for product, subject in NOTE_SUBJECTS.items():
+        patterns.append((re.compile(rf"^Never hire {_NAMES} for {subject}\.$"), product, "rule", "not_mentioned"))
+        patterns.append((
+            re.compile(rf"^You’d rather not hire {_NAMES} for {subject}\.$"), product, "preference", "not_mentioned",
+        ))
+    for (product, kind, key), head in NOTE_HEADS.items():
+        sellers = ("never" if kind == "rule" else "not") + rf" from {_NAMES}"
+        limits = [_CAP, rf"{_CAP}, {sellers}", sellers]
+        if key == "not_mentioned":
+            lead = re.escape(head) + (" must stay " if kind == "rule" else " ")
+            forms = [lead + limit for limit in limits]
+        else:
+            forms = [re.escape(head)] + [f"{re.escape(head)}, {limit}" for limit in limits]
+        patterns.extend((re.compile(rf"^{form}\.$"), product, kind, key) for form in forms)
+    return patterns
+
+
+_NOTE_PATTERNS = _note_patterns()
+
+
+def parse_note(content: Any) -> NoteFilters | None:
+    """Read one of Harbor's own notes back into filters; anything else gives None.
+
+    The inverse of ``compose_note``: a pinned note applies exactly what its words say.
+    """
+    if not isinstance(content, str) or len(content) > NOTE_MAX_CHARS:
+        return None
+    for pattern, product, kind, key in _NOTE_PATTERNS:
+        match = pattern.fullmatch(content)
+        if not match:
+            continue
+        found = match.groupdict()
+        names = re.split(r", | or ", found["names"]) if found.get("names") else []
+        exclude = tuple(sorted({_SELLER_IDS[name] for name in names}))
+        return NoteFilters(product, kind, key, int(found["cap"]) if found.get("cap") else None, exclude)
+    return None
 
 
 def note_view(entry: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -343,16 +434,11 @@ def note_view(entry: Mapping[str, Any]) -> dict[str, Any] | None:
 # --- Permanent notes ------------------------------------------------------------------------
 
 PROMOTION_PREFIX = "harbor-chat-permanent v1 "
-_SPEAKER_RULE_RE = re.compile(
-    r"^(?:Workshop captions must include speaker names|You prefer workshop captions with speaker names)"
-    r"(?:, within ([1-9][0-9]?) credits?)?(?:, (?:never|not) from [A-Za-z ,]+)?\.$"
-)
-
-
-_FULL_REVIEW_RULE_RE = re.compile(
-    r"^(?:Contract reviews must be a full clause review|You prefer full clause reviews for contracts)"
-    r"(?:, within ([1-9][0-9]?) credits?)?(?:, (?:never|not) from [A-Za-z ,]+)?\.$"
-)
+# The style each correction grammar can store (F1 for captions, F2 for contract review).
+CORRECTION_MODES: dict[tuple[str, str], str] = {
+    ("captions", "speakers"): "speakers",
+    ("contract_review", "full_review"): "full",
+}
 
 
 @dataclass(frozen=True)
@@ -371,16 +457,11 @@ def rule_correction(content: str) -> Correction | None:
     (F1: speaker names within N credits; F2: a full contract review within N credits).
     Every other note becomes long-term memory through Cognee distillation alone.
     """
-    if not isinstance(content, str):
+    parsed = parse_note(content)
+    if parsed is None:
         return None
-    for product, mode, pattern in (
-        ("captions", "speakers", _SPEAKER_RULE_RE),
-        ("contract_review", "full", _FULL_REVIEW_RULE_RE),
-    ):
-        match = pattern.fullmatch(content)
-        if match:
-            return Correction(product, mode, int(match.group(1)) if match.group(1) else None)
-    return None
+    mode = CORRECTION_MODES.get((parsed.product, parsed.key))
+    return None if mode is None else Correction(parsed.product, mode, parsed.cap)
 
 
 def speaker_rule_cap(content: str) -> tuple[bool, int | None]:

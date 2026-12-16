@@ -775,6 +775,7 @@ def plan_chat(
     prior: FilterState | None = None,
     sellers: SellerFilter | None = None,
     threshold: float = CONFIDENCE_THRESHOLD,
+    pinned: Mapping[str, FilterState] | None = None,
 ) -> dict[str, Any]:
     """Decide Harbor's next step: ask, decline, or run a canonical search with merged filters.
 
@@ -783,6 +784,10 @@ def plan_chat(
     style and budget; anything the message names replaces the earlier value. A one-off
     ("just this time", "only for this purchase") applies to this search alone: the plan says
     ``once`` and it is never stored, as the conversation's filters, a note or a rule.
+
+    ``pinned`` holds each product's pinned filters (permanent notes, see market.pins). A
+    conversation that has not asked for this product yet starts from them; what the message
+    says still wins, and the plan says ``pinned`` when any of them applied.
     """
     sellers = sellers or SellerFilter()
 
@@ -804,6 +809,7 @@ def plan_chat(
             "note": None,
             "refined": False,
             "once": False,
+            "pinned": False,
         }
 
     slots = intent.slots
@@ -837,8 +843,11 @@ def plan_chat(
             "note": None,
             "refined": False,
             "once": False,
+            "pinned": False,
         }
     same = prior is not None and prior.product == product
+    # This conversation's own filters for the product, or else the pinned ones.
+    base = prior if same else (pinned or {}).get(product)
     if product == "captions" and style_slot.confidence < threshold:
         return _clarify("caption_style")
     if product == "contract_review" and depth_slot.confidence < threshold:
@@ -861,20 +870,22 @@ def plan_chat(
         if style_slot.value != "not_mentioned":
             style = style_slot.value
             mentioned.add("style")
-        elif same:
-            style = prior.style
+        elif base is not None:
+            style = base.style
     else:
         if depth_slot.value != "not_mentioned":
             depth = depth_slot.value
             mentioned.add("depth")
-        elif same:
-            depth = prior.depth
+        elif base is not None:
+            depth = base.depth
     if intent.budget.status == "ok":
         cap = intent.budget.value
         mentioned.add("cap")
     else:
-        cap = prior.cap if same else None
+        cap = base.cap if base is not None else None
     excluded = set(prior.exclude) if prior is not None else set()
+    if base is not None and not same:
+        excluded |= set(base.exclude)
     excluded = (excluded | set(sellers.exclude)) - set(sellers.include)
     if sellers.exclude:
         mentioned.add("exclude")
@@ -902,9 +913,17 @@ def plan_chat(
         or ("cap" not in mentioned and prior.cap is not None)
         or bool(prior.exclude)
     )
+    from_pins = base is not None and not same and (
+        (product == "captions" and "style" not in mentioned and base.style != "not_mentioned")
+        or (product == "contract_review" and "depth" not in mentioned and base.depth != "not_mentioned")
+        or ("cap" not in mentioned and base.cap is not None)
+        or bool(set(base.exclude) & set(state.exclude))
+    )
     reply = describe_filters(state)
     if inherited or kept:
         reply = "Refining this conversation’s search. " + reply
+    elif from_pins:
+        reply = "Starting from your pinned notes. " + reply
     once = lasting_slot.value == "just_this_time"
     if once:
         reply += " Just for this order: Harbor won’t keep it in this conversation’s memory, a note or a rule."
@@ -921,4 +940,5 @@ def plan_chat(
         "note": note.to_dict() if note else None,
         "refined": inherited or kept,
         "once": once,
+        "pinned": from_pins,
     }

@@ -10,7 +10,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, MutableMapping
+from typing import Any, Mapping, MutableMapping, Sequence
 from uuid import UUID
 
 from dotenv import dotenv_values
@@ -1327,6 +1327,39 @@ class MemoryAdapter:
             return self._session_view(sid, await store.read_turns(sid), await store.notes(sid))
 
         return await self._locked_session(work, timeout=self._write_timeout_s)
+
+    async def permanent_notes(self, items: Sequence[Mapping[str, Any]]) -> dict[str, bool]:
+        """Whether each pinned note is still confirmed in the session improve() distilled it from.
+
+        True: its own permanent session holds it with a helpful rating and no harmful one, and
+        the conversation's note was never rated harmful. Session cache reads only: no LLM call
+        and no graph search, so pins can be checked at every startup.
+        """
+        checked: list[tuple[str, str, str, str]] = []
+        for item in items:
+            if not isinstance(item, Mapping) or set(item) != {"pin_id", "session_id", "entry_id", "content"}:
+                raise MemoryError("bad_request", "Check pinned notes by pin, conversation, note and wording.")
+            pid, sid, eid, content = item["pin_id"], item["session_id"], item["entry_id"], item["content"]
+            if (
+                not isinstance(pid, str) or not 0 < len(pid) <= 40
+                or not isinstance(eid, str) or not 0 < len(eid) <= 100
+                or not isinstance(content, str) or not 0 < len(content) <= 400
+            ):
+                raise MemoryError("bad_request", "Check pinned notes by pin, conversation, note and wording.")
+            checked.append((pid, check_session_id_shape(sid), eid, content))
+
+        async def work(store: Any) -> dict[str, bool]:
+            out: dict[str, bool] = {}
+            for pin, sid, eid, content in checked:
+                kept = [note_view(n) for n in await store.notes(permanent_session_id(sid, eid))]
+                confirmed = any(
+                    v is not None and v["content"] == content and v["helpful"] >= 1 and v["harmful"] == 0 for v in kept
+                )
+                source = next((note_view(n) for n in await store.notes(sid) if n.get("id") == eid), None)
+                out[pin] = confirmed and (source is None or source["harmful"] == 0)
+            return out
+
+        return await self._locked_session(work, timeout=self._read_timeout_s)
 
     async def brief_cap(self, product: str = "captions") -> int:
         """The brief's budget (B1 for captions, B2 for contract review), freshly recalled.

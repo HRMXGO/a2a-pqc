@@ -1411,6 +1411,38 @@ class BuyerService:
                 outcome["session_error"] = {"code": exc.code, "message": exc.message}
         return outcome
 
+    async def pins_truth(self, notes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """What pinned notes are checked against: long-term memory, read without the graph.
+
+        For each product, the brief and the rule Harbor follows now (the latest correction, or
+        the brief when there is none); for each pinned note, whether it is still confirmed in
+        the Cognee session improve() distilled it from.
+        """
+        from market.memory import MemoryError as MarketMemoryError
+
+        rules: dict[str, Any] = {}
+        for product, recall in (
+            ("captions", self.adapter.recall_evidence),
+            ("contract_review", self.adapter.recall_contract_evidence),
+        ):
+            try:
+                decision = (await recall(include_graph=False))["decision"]
+            except (MarketMemoryError, EvidenceError) as exc:
+                if exc.code == "not_loaded":
+                    # No contract memory in this run: no contract rule can exist.
+                    rules[product] = {"brief": None, "effective": None}
+                else:
+                    rules[product] = {"error": exc.code}
+                continue
+            brief = next(r for r in decision["rules"] if r["kind"] == "brief")
+            effective = decision["effective_rule"]
+            rules[product] = {
+                "brief": {"mode": brief["mode"], "cap": int(brief["cap"])},
+                "effective": {"mode": effective["mode"], "cap": int(effective["cap"])},
+            }
+        checked = await self.adapter.permanent_notes(notes) if notes else {}
+        return {"rules": rules, "notes": checked}
+
     async def ask_build(self) -> dict[str, Any]:
         return await self.adapter.ask_build_decision()
 
