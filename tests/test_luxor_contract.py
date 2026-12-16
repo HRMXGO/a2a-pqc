@@ -299,7 +299,7 @@ def test_buyer_worker_scrubs_demo_password_and_serve_sigterm(
             req = Request(f"http://127.0.0.1:{base}/", headers={"Authorization": auth_val})
             with urlopen(req, timeout=2.0) as resp:
                 assert resp.status == 200
-                assert b"Caption Desk" in resp.read()
+                assert b"A2A SS Marketplace*" in resp.read()
         finally:
             proc.send_signal(signal.SIGTERM)
             exit_code = proc.wait(timeout=10.0)
