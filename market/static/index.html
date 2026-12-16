@@ -73,16 +73,22 @@
           <div class="chat-head">
             <h2 id="chat-heading">Chat with Harbor</h2>
             <p id="chat-reader">Checking how Harbor reads messages…</p>
+            <button type="button" id="btn-new-chat" class="secondary" hidden>New conversation</button>
           </div>
           <ol id="chat-log" role="log" aria-label="Conversation with Harbor" hidden></ol>
           <div id="chat-options" role="group" aria-label="Quick answers" hidden></div>
+          <section id="notes" aria-labelledby="notes-heading" hidden>
+            <h3 id="notes-heading">What Harbor noted</h3>
+            <p class="hint">Notes from what you said should last. They stay in this conversation until you make one permanent.</p>
+            <ul id="notes-list"></ul>
+          </section>
           <form id="chat-form">
             <label for="chat-input" class="sr-only">Message to Harbor</label>
             <textarea id="chat-input" rows="2" maxlength="280" aria-describedby="chat-note"
                       placeholder="I need captions with speaker names for my workshop, max 5 credits" required></textarea>
             <button type="submit" id="btn-chat" class="primary" disabled>Send</button>
           </form>
-          <p id="chat-note">Harbor reads your request and searches for you. It buys or saves a rule only when you click.</p>
+          <p id="chat-note">Harbor reads your request and searches for you. It keeps this conversation’s filters in session memory. It buys or saves a rule only when you click.</p>
         </section>
         <p class="or-search">Or search the directory yourself</p>
         <form id="search-form" role="search">

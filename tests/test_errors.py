@@ -22,7 +22,7 @@ from market.memory import resolve_run_paths
 from market.web import CSRF_HEADER, CSRF_VALUE, create_web_app
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_ERROR_CALLS = ("MemoryError", "EvidenceError", "WireError", "error_payload", "_json_error")
+_ERROR_CALLS = ("MemoryError", "EvidenceError", "WireError", "SessionStoreError", "error_payload", "_json_error")
 
 # Intended status for every reason code (v2.1:150): invalid input 400, busy or
 # ineligible 409, invalid peer 502, memory or local service unavailable 503,
@@ -30,6 +30,11 @@ _ERROR_CALLS = ("MemoryError", "EvidenceError", "WireError", "error_payload", "_
 INTENDED_STATUS: dict[str, int] = {
     # Invalid client or operator input.
     "bad_request": 400,
+    "invalid_session": 400,
+    "invalid_note": 400,
+    # A note the conversation doesn't have.
+    "note_not_found": 404,
+    "note_not_usable": 409,
     "invalid_feedback": 400,
     "invalid_run_name": 400,
     "invalid_build_excerpt": 400,
@@ -96,6 +101,10 @@ INTENDED_STATUS: dict[str, int] = {
     "conflicting_evidence": 503,
     "invalid_rule_cap": 503,
     "worker_unavailable": 503,
+    "session_unavailable": 503,
+    "session_write_failed": 503,
+    "note_failed": 503,
+    "rating_failed": 503,
     "restart_failed": 503,
     "not_initialized": 503,
     "invalid_keys": 503,

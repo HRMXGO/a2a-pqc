@@ -5,7 +5,8 @@ Harbor asks the same fixed questions of every message:
 * product: captions, contract review, or not offered here;
 * caption style: basic, speaker names, or not mentioned;
 * contract depth: quick scan, full review, or not mentioned;
-* remember: whether to keep the request as a rule (yes or no).
+* lasting: a standing preference or rule, just this time, or not stated;
+* note kind: a rule (a hard requirement) or a preference (a liking).
 
 Gemini Decision 2 (the Gemini Decisions API) answers them when the repo ``.env`` holds a
 ``GEMINI_API_KEY``. Otherwise, or whenever that call fails, deterministic keyword rules
@@ -13,10 +14,14 @@ answer them, so the chat works offline. The budget is always read by a determini
 parser, never by a model. Below ``CONFIDENCE_THRESHOLD`` Harbor asks a clarifying question
 instead of guessing.
 
-The intent only chooses a canonical directory search and an optional budget. The model never
-scores offers, never buys and never writes memory: the existing deterministic ranking scores
-the offers, and purchases and memory saves still need the buyer's click and go through the
-existing API and validation.
+Excluded sellers ("not Oak") are read by a deterministic name matcher. Within one conversation a
+message refines the filters Harbor recalled from Cognee session memory, so "under 3 credits"
+keeps the product and style asked for earlier.
+
+The intent only chooses a canonical directory search, an optional budget and excluded sellers.
+The model never scores offers, never buys and never writes long-term memory: the existing
+deterministic ranking scores the offers, and purchases and permanent rules still need the
+buyer's click and go through the existing API and validation.
 """
 
 from __future__ import annotations
@@ -30,6 +35,17 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
+
+from market.chat_session import (
+    CANONICAL_QUERIES,
+    NOTE_GATE,
+    SELLER_NAMES,
+    FilterState,
+    NoteCandidate,
+    compose_note,
+    credits as _credits,
+    join_names,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -52,12 +68,14 @@ MAX_BUDGET = 99
 PRODUCTS = ("captions", "contract_review", "not_offered")
 CAPTION_STYLES = ("basic", "speakers", "not_mentioned")
 CONTRACT_DEPTHS = ("quick_scan", "full_review", "not_mentioned")
-YES_NO = ("yes", "no")
+LASTING = ("lasting", "just_this_time", "not_stated")
+NOTE_KINDS = ("rule", "preference")
 SLOT_VALUES: dict[str, tuple[str, ...]] = {
     "product": PRODUCTS,
     "caption_style": CAPTION_STYLES,
     "contract_depth": CONTRACT_DEPTHS,
-    "remember": YES_NO,
+    "lasting": LASTING,
+    "note_kind": NOTE_KINDS,
 }
 
 # The only questions ever sent with a message. They classify; they never score or act.
@@ -71,9 +89,10 @@ DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
                 "WebVTT files and captions that name the speakers."
             ),
             "contract_review": "A review of a contract, NDA or agreement: its clauses, risks or terms.",
-            "not_offered": (
-                "Anything else: another product or service, a general question, a greeting, "
-                "or no clear request."
+            "not_offered": "Another product or service, a general question or a greeting.",
+            "not_mentioned": (
+                "The message names no product or service: it only changes a spending limit, a seller to "
+                "avoid, a style, or whether it should last."
             ),
         },
     },
@@ -99,17 +118,31 @@ DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
             ),
         },
     },
-    "remember": {
-        "type": "noul",
+    "lasting": {
+        "type": "choice",
         "instructions": (
-            "Does the buyer ask Harbor to remember this request as a standing rule for future orders?"
+            "Is this a lasting preference Harbor should keep for future orders, or only for this order?"
         ),
         "criteria": {
-            "true_description": (
-                "The buyer says to remember it, to always do it, to make it a rule or a default, "
-                "or to apply it from now on."
+            "lasting": (
+                "A standing preference or rule: the buyer says always, from now on, every time, by "
+                "default, never, or asks Harbor to remember it."
             ),
-            "false_description": "The buyer asks only about this order, or says nothing about future orders.",
+            "just_this_time": "The buyer limits it to this order: just this once, only this time, for today.",
+            "not_stated": "The message does not say whether it applies beyond this order.",
+        },
+    },
+    "note_kind": {
+        "type": "choice",
+        "instructions": "If the buyer states what they want from Harbor, is it a hard requirement or a liking?",
+        "criteria": {
+            "rule": (
+                "A requirement or limit Harbor must enforce: must, need, required, only, never, a "
+                "spending limit, or a seller to avoid."
+            ),
+            "preference": (
+                "A liking Harbor should favour when it can: prefer, would rather, ideally, if possible."
+            ),
         },
     },
 }
@@ -119,15 +152,6 @@ _INPUT_PREFIX = (
     "agents offer workshop captions and contract reviews.\n\nBuyer message:\n"
 )
 
-# Canonical directory searches: the existing matcher filters tiers by these terms.
-CANONICAL_QUERIES: dict[tuple[str, str], str] = {
-    ("captions", "speakers"): "captions with speaker names",
-    ("captions", "basic"): "basic captions",
-    ("captions", "not_mentioned"): "captions",
-    ("contract_review", "quick_scan"): "quick risk scan contract review",
-    ("contract_review", "full_review"): "full clause review",
-    ("contract_review", "not_mentioned"): "contract review",
-}
 
 _CLARIFY: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
     "product": (
@@ -142,9 +166,9 @@ _CLARIFY: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
         "Do you want a quick risk scan or a full clause review?",
         (("quick_scan", "Quick risk scan"), ("full_review", "Full clause review"), ("not_mentioned", "Show both")),
     ),
-    "remember": (
-        "Should Harbor remember this as a rule for future orders?",
-        (("yes", "Yes, remember it"), ("no", "Just this order")),
+    "lasting": (
+        "Should Harbor keep this for your future orders, or only for this one?",
+        (("lasting", "Keep it for future orders"), ("just_this_time", "Just this order")),
     ),
 }
 
@@ -283,6 +307,56 @@ def parse_budget(turns: Sequence[str]) -> Budget:
     return Budget(None, "none")
 
 
+# --- Deterministic seller-exclusion parser --------------------------------------------------
+
+# Seller names come from the provisioning registry ("Oak Captions" -> "oak"), never from a model.
+_SELLER_ALT = "|".join(sorted(SELLER_NAMES, key=len, reverse=True))
+_SELLER_LIST = (
+    r"(?P<names>(?:" + _SELLER_ALT + r")(?:'s)?(?:\s+(?:captions|contract\s+review|legal\s+review|legal))?"
+    r"(?:\s*(?:,|and|or|nor|&|/)\s*(?:(?:not|no)\s+)?(?:" + _SELLER_ALT + r")(?:'s)?"
+    r"(?:\s+(?:captions|contract\s+review|legal\s+review|legal))?)*)\b"
+)
+_EXCLUDE_RE = re.compile(
+    r"\b(?:not|no|exclud(?:e|ing)|except(?:\s+for)?|skip|avoid|without|minus|drop|remove|ban|block"
+    r"|other\s+than|any(?:one|thing|body)\s+but|but\s+not|never(?:\s+(?:use|hire|pick|buy\s+from))?"
+    r"|(?:don't|do\s+not|dont)\s+(?:use|hire|pick|choose|want|buy\s+from|go\s+with))"
+    r"\s+(?:from\s+|with\s+)?(?:the\s+)?" + _SELLER_LIST
+)
+_INCLUDE_RE = re.compile(
+    r"\b(?:include|re-?include|allow|bring\s+back|consider|add\s+back|unblock|un-?exclude)\s+(?:the\s+)?"
+    + _SELLER_LIST + r"(?:\s+(?:again|back|too))?"
+    r"|\b(?P<ok>(?:" + _SELLER_ALT + r"))(?:'s|\s+is)\s+(?:fine|ok(?:ay)?|back\s+in|allowed)\b"
+)
+_NAME_RE = re.compile(r"\b(" + _SELLER_ALT + r")\b")
+
+
+@dataclass(frozen=True)
+class SellerFilter:
+    """Sellers this message asks Harbor to leave out (``exclude``) or allow again (``include``)."""
+
+    exclude: tuple[str, ...] = ()
+    include: tuple[str, ...] = ()
+    text: str | None = None
+
+
+def parse_seller_filter(text: str) -> SellerFilter:
+    """Read "not Oak", "exclude Pine and Willow", "Oak is fine again" with fixed patterns."""
+    norm = _normalize(text)
+    include: set[str] = set()
+    snippets: list[str] = []
+    for match in _INCLUDE_RE.finditer(norm):
+        names = match.group("names") or match.group("ok") or ""
+        include.update(_NAME_RE.findall(names))
+        snippets.append(match.group(0).strip())
+    without_include = _INCLUDE_RE.sub(" ", norm)
+    exclude: set[str] = set()
+    for match in _EXCLUDE_RE.finditer(without_include):
+        exclude.update(_NAME_RE.findall(match.group("names")))
+        snippets.append(match.group(0).strip())
+    include -= exclude
+    return SellerFilter(tuple(sorted(exclude)), tuple(sorted(include)), "; ".join(snippets) or None)
+
+
 # --- Deterministic keyword parser ---------------------------------------------------------
 
 _CAPTION_RE = re.compile(
@@ -319,7 +393,18 @@ _REMEMBER_POS_RE = re.compile(
     r"(?:rule|default|preference)|from\s+now\s+on|going\s+forward|always|every\s+time"
     r"|for\s+(?:all\s+)?future\s+(?:orders|workshops|jobs|recordings)|by\s+default)\b"
 )
+_PREFERENCE_RE = re.compile(
+    r"\b(?:prefer(?:ably|red|ence|s)?|i'?d\s+rather|would\s+rather|rather\s+have|ideally"
+    r"|i'?d\s+like|would\s+like|if\s+possible|nice\s+to\s+have|where\s+possible)\b"
+)
+_RULE_RE = re.compile(
+    r"\b(?:must|need(?:s|ed)?|require[sd]?|required|have\s+to|only|never|always|don't\s+(?:use|hire)"
+    r"|do\s+not\s+(?:use|hire)|no\s+more\s+than|at\s+most|max(?:imum)?)\b"
+)
 _UNSURE = 0.5
+# Inside a conversation a refining message keeps its product unless Gemini is this sure the
+# buyer asked for something Harbor doesn't sell ("boba tea under 4 credits").
+DECLINE_IN_CONVERSATION = 0.9
 # No product word at all: below the threshold, so Harbor asks rather than assuming "not offered".
 _NO_PRODUCT_SIGNAL = 0.6
 
@@ -346,7 +431,7 @@ def keyword_slots(text: str) -> dict[str, Slot]:
     elif contract_cue:
         product = Slot("contract_review", 1.0, "keywords")
     else:
-        product = Slot("not_offered", _NO_PRODUCT_SIGNAL, "keywords")
+        product = Slot("not_mentioned", _NO_PRODUCT_SIGNAL, "keywords")
 
     if speaker_pos and basic:
         style = Slot("not_mentioned", _UNSURE, "keywords")
@@ -367,16 +452,33 @@ def keyword_slots(text: str) -> dict[str, Slot]:
     else:
         depth = Slot("not_mentioned", 1.0, "keywords")
 
-    remember_neg = bool(_REMEMBER_NEG_RE.search(norm))
-    remember_pos = bool(_REMEMBER_POS_RE.search(_REMEMBER_NEG_RE.sub(" ", norm)))
-    if remember_neg and remember_pos:
-        remember = Slot("no", _UNSURE, "keywords")
-    elif remember_pos:
-        remember = Slot("yes", 1.0, "keywords")
+    one_off = bool(_REMEMBER_NEG_RE.search(norm))
+    standing = bool(_REMEMBER_POS_RE.search(_REMEMBER_NEG_RE.sub(" ", norm)))
+    if one_off and standing:
+        lasting = Slot("not_stated", _UNSURE, "keywords")
+    elif standing:
+        lasting = Slot("lasting", 1.0, "keywords")
+    elif one_off:
+        lasting = Slot("just_this_time", 1.0, "keywords")
     else:
-        remember = Slot("no", 1.0, "keywords")
+        lasting = Slot("not_stated", 1.0, "keywords")
 
-    return {"product": product, "caption_style": style, "contract_depth": depth, "remember": remember}
+    likes = bool(_PREFERENCE_RE.search(norm))
+    needs = bool(_RULE_RE.search(norm))
+    if likes and not needs:
+        kind = Slot("preference", 1.0, "keywords")
+    elif needs and not likes:
+        kind = Slot("rule", 1.0, "keywords")
+    else:  # neither or both: a stated limit is enforced, so it is a rule unless they say "prefer"
+        kind = Slot("rule", 0.8, "keywords")
+
+    return {
+        "product": product,
+        "caption_style": style,
+        "contract_depth": depth,
+        "lasting": lasting,
+        "note_kind": kind,
+    }
 
 
 # --- Gemini Decision 2 ---------------------------------------------------------------------
@@ -447,16 +549,12 @@ def slots_from_decision(result: Any) -> dict[str, Slot]:
     for name, spec in DECISION_QUESTIONS.items():
         answer = answers[name]
         confidence = _probability(_field(answer, "confidence"))
-        if spec["type"] == "noul":
-            p_yes = _probability(_field(answer, "noul"))
-            slots[name] = Slot("yes" if p_yes >= 0.5 else "no", confidence, "gemini")
-        else:
-            choice = _field(answer, "choice")
-            if choice not in spec["criteria"]:
-                raise GeminiUnavailable(
-                    "invalid_answer", "Gemini Decision 2 returned an unreadable answer, so Harbor used keyword rules."
-                )
-            slots[name] = Slot(str(choice), confidence, "gemini")
+        choice = _field(answer, "choice")  # every question is a choice among its fixed criteria
+        if spec["type"] != "choice" or choice not in spec["criteria"]:
+            raise GeminiUnavailable(
+                "invalid_answer", "Gemini Decision 2 returned an unreadable answer, so Harbor used keyword rules."
+            )
+        slots[name] = Slot(str(choice), confidence, "gemini")
     return slots
 
 
@@ -612,9 +710,17 @@ class IntentReader:
 # --- Request validation and planning -------------------------------------------------------
 
 
-def parse_chat_request(body: Mapping[str, Any]) -> tuple[list[str], dict[str, Any]]:
-    """Validate ``{"message", "replies"?, "resolved"?}`` exactly; return the turns and quick replies."""
-    if not isinstance(body, Mapping) or "message" not in body or set(body) - {"message", "replies", "resolved"}:
+@dataclass(frozen=True)
+class ChatRequest:
+    turns: list[str]
+    resolved: dict[str, Any]
+    session_id: str | None  # checked against the server's signature by the web layer
+
+
+def parse_chat_request(body: Mapping[str, Any]) -> ChatRequest:
+    """Validate ``{"message", "replies"?, "resolved"?, "session_id"?}`` exactly."""
+    allowed = {"message", "replies", "resolved", "session_id"}
+    if not isinstance(body, Mapping) or "message" not in body or set(body) - allowed:
         raise ChatRequestError("Send a message to Harbor.")
     replies = body.get("replies", [])
     if not isinstance(replies, list) or len(replies) > MAX_REPLIES:
@@ -637,34 +743,43 @@ def parse_chat_request(body: Mapping[str, Any]) -> tuple[list[str], dict[str, An
         elif name not in SLOT_VALUES or value not in SLOT_VALUES[name]:
             raise ChatRequestError("Choose one of Harbor’s answers.")
         clean[name] = value
-    return turns, clean
+    session_id = body.get("session_id")
+    if session_id is not None and (not isinstance(session_id, str) or len(session_id) > 100):
+        raise ChatRequestError("This conversation id isn’t valid. Start a new conversation.")
+    return ChatRequest(turns, clean, session_id)
 
 
-def _credits(amount: int) -> str:
-    return f"{amount} credit{'' if amount == 1 else 's'}"
-
-
-def _describe(intent: Intent) -> str:
-    product = intent.value("product")
-    if product == "captions":
-        style = intent.value("caption_style")
+def describe_filters(state: FilterState) -> str:
+    if state.product == "captions":
         what = {
             "speakers": "workshop captions with speaker names",
             "basic": "basic workshop captions without speaker names",
-        }.get(style, "workshop captions")
+        }.get(state.style, "workshop captions")
     else:
-        depth = intent.value("contract_depth")
         what = {
             "quick_scan": "a quick risk scan of the sample contract",
             "full_review": "a full clause review of the sample contract",
-        }.get(depth, "a contract review of the sample contract")
-    budget = intent.budget
-    limit = f" for at most {_credits(budget.value)}" if budget.value is not None else ""
-    return f"You asked for {what}{limit}."
+        }.get(state.depth, "a contract review of the sample contract")
+    limit = f" for at most {_credits(state.cap)}" if state.cap is not None else ""
+    names = [SELLER_NAMES[sid] for sid in state.exclude]
+    avoid = f", not from {join_names(names)}" if names else ""
+    return f"You asked for {what}{limit}{avoid}."
 
 
-def plan_chat(intent: Intent, *, threshold: float = CONFIDENCE_THRESHOLD) -> dict[str, Any]:
-    """Decide Harbor's next step from the intent: ask, decline, or run a canonical search."""
+def plan_chat(
+    intent: Intent,
+    *,
+    prior: FilterState | None = None,
+    sellers: SellerFilter | None = None,
+    threshold: float = CONFIDENCE_THRESHOLD,
+) -> dict[str, Any]:
+    """Decide Harbor's next step: ask, decline, or run a canonical search with merged filters.
+
+    ``prior`` is what this conversation asked for before (recalled from Cognee session
+    memory). A message that only refines ("under 3 credits", "not Oak") keeps its product,
+    style and budget; anything the message names replaces the earlier value.
+    """
+    sellers = sellers or SellerFilter()
 
     def _clarify(slot: str, question: str | None = None, options: Sequence[tuple[Any, str]] | None = None) -> dict[str, Any]:
         default_question, default_options = _CLARIFY.get(slot, ("", ()))
@@ -679,23 +794,47 @@ def plan_chat(intent: Intent, *, threshold: float = CONFIDENCE_THRESHOLD) -> dic
             },
             "query": None,
             "budget": None,
+            "exclude": [],
+            "filters": None,
+            "note": None,
+            "refined": False,
         }
 
     slots = intent.slots
-    if slots["product"].confidence < threshold:
+    style_slot, depth_slot, lasting_slot = slots["caption_style"], slots["contract_depth"], slots["lasting"]
+    refines = (
+        intent.budget.status != "none"
+        or bool(sellers.exclude or sellers.include)
+        or (style_slot.value != "not_mentioned" and style_slot.confidence >= threshold)
+        or (depth_slot.value != "not_mentioned" and depth_slot.confidence >= threshold)
+        or (lasting_slot.value == "lasting" and lasting_slot.confidence >= threshold)
+    )
+    product_slot = slots["product"]
+    inherited = False
+    off_catalog = product_slot.value == "not_offered" and product_slot.confidence >= DECLINE_IN_CONVERSATION
+    if product_slot.value in ("captions", "contract_review") and product_slot.confidence >= threshold:
+        product = product_slot.value
+    elif prior is not None and refines and not off_catalog:
+        # "under 4 credits", "not Oak", "remember that": the conversation's product carries over.
+        product, inherited = prior.product, True
+    elif product_slot.value == "not_mentioned" or product_slot.confidence < threshold:
         return _clarify("product")
-    product = slots["product"].value
-    if product == "not_offered":
+    else:
         return {
             "status": "not_offered",
             "reply": "No seller in this marketplace offers that. Harbor can buy workshop captions or a contract review.",
             "clarify": None,
             "query": None,
             "budget": None,
+            "exclude": [],
+            "filters": None,
+            "note": None,
+            "refined": False,
         }
-    if product == "captions" and slots["caption_style"].confidence < threshold:
+    same = prior is not None and prior.product == product
+    if product == "captions" and style_slot.confidence < threshold:
         return _clarify("caption_style")
-    if product == "contract_review" and slots["contract_depth"].confidence < threshold:
+    if product == "contract_review" and depth_slot.confidence < threshold:
         return _clarify("contract_depth")
     if intent.budget.status == "conflict":
         options = [(value, _credits(value)) for value in intent.budget.candidates]
@@ -706,53 +845,71 @@ def plan_chat(intent: Intent, *, threshold: float = CONFIDENCE_THRESHOLD) -> dic
             f"Budgets are whole credits from {MIN_BUDGET} to {MAX_BUDGET}. What’s the most you want to spend?",
             [],
         )
-    if product == "captions" and slots["remember"].confidence < threshold:
-        return _clarify("remember")
+    if lasting_slot.confidence < threshold:
+        return _clarify("lasting")
 
-    style_key = slots["caption_style"].value if product == "captions" else slots["contract_depth"].value
-    reply = _describe(intent)
-    if slots["remember"].value == "yes":
-        reply += " You asked Harbor to remember it."
+    mentioned: set[str] = set()
+    style = depth = "not_mentioned"
+    if product == "captions":
+        if style_slot.value != "not_mentioned":
+            style = style_slot.value
+            mentioned.add("style")
+        elif same:
+            style = prior.style
+    else:
+        if depth_slot.value != "not_mentioned":
+            depth = depth_slot.value
+            mentioned.add("depth")
+        elif same:
+            depth = prior.depth
+    if intent.budget.status == "ok":
+        cap = intent.budget.value
+        mentioned.add("cap")
+    else:
+        cap = prior.cap if same else None
+    excluded = set(prior.exclude) if prior is not None else set()
+    excluded = (excluded | set(sellers.exclude)) - set(sellers.include)
+    if sellers.exclude:
+        mentioned.add("exclude")
+    lasting = lasting_slot.value == "lasting"
+    state = FilterState(product, style, depth, cap, tuple(sorted(excluded)), lasting)
+
+    note: NoteCandidate | None = None
+    note_skipped = None
+    if lasting and lasting_slot.confidence >= NOTE_GATE:
+        note = compose_note(state, mentioned, slots["note_kind"].value, lasting_slot.confidence)
+        if note is None:
+            note_skipped = (
+                "Tell Harbor what should last, such as a caption style, a budget or a seller to avoid, "
+                "and it will note it."
+            )
+    elif lasting:
+        note_skipped = (
+            f"Harbor is only {round(lasting_slot.confidence * 100)}% sure this is lasting, "
+            "so it didn’t add a note."
+        )
+
+    kept = same and (
+        (product == "captions" and "style" not in mentioned and prior.style != "not_mentioned")
+        or (product == "contract_review" and "depth" not in mentioned and prior.depth != "not_mentioned")
+        or ("cap" not in mentioned and prior.cap is not None)
+        or bool(prior.exclude)
+    )
+    reply = describe_filters(state)
+    if inherited or kept:
+        reply = "Refining this conversation’s search. " + reply
+    if lasting_slot.value == "just_this_time":
+        reply += " Just for this order."
+    if note_skipped:
+        reply += " " + note_skipped
     return {
         "status": "search",
         "reply": reply,
         "clarify": None,
-        "query": CANONICAL_QUERIES[(product, style_key)],
-        "budget": intent.budget.value,
+        "query": state.query,
+        "budget": state.cap,
+        "exclude": list(state.exclude),
+        "filters": state.to_dict(),
+        "note": note.to_dict() if note else None,
+        "refined": inherited or kept,
     }
-
-
-def memory_proposal(intent: Intent, search: Mapping[str, Any]) -> dict[str, Any] | None:
-    """What Harbor may offer to save. It only pre-fills the form: the buyer must click Save."""
-    if intent.value("remember") != "yes":
-        return None
-    if intent.value("product") != "captions":
-        return {
-            "available": False,
-            "reason": "Harbor can only remember caption rules. Its contract budget is set in code.",
-        }
-    decision = search.get("decision")
-    rules = decision.get("rules") if isinstance(decision, Mapping) else None
-    if not rules:
-        return {"available": False, "reason": "Harbor’s memory isn’t set up yet, so there is no brief to change."}
-    if any(rule.get("kind") == "feedback" for rule in rules):
-        return {
-            "available": False,
-            "reason": "Harbor already saved your one-time correction (F1), so it can’t save another rule.",
-        }
-    if intent.value("caption_style") != "speakers":
-        return {
-            "available": False,
-            "reason": "Harbor can save one rule: speaker names within a budget. Say you need speaker names to save it.",
-        }
-    brief_cap = next(int(rule["cap"]) for rule in rules if rule.get("kind") == "brief")
-    requested = intent.budget.value
-    cap = brief_cap if requested is None else min(requested, brief_cap)
-    note = None
-    if requested is not None and requested > brief_cap:
-        note = (
-            f"Your brief allows at most {_credits(brief_cap)} and a saved rule can only lower it, "
-            f"so Harbor filled in {_credits(brief_cap)}."
-        )
-    return {"available": True, "mode": "speakers", "cap": cap, "note": note}
-

@@ -6,14 +6,31 @@ import binascii
 import hmac
 import logging
 import os
+import re
 import signal
+import time
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
 from aiohttp import web
 
-from market.buyer import BuyerService, EvidenceError, error_http_status, error_payload, validate_budget
-from market.intent import ChatRequestError, IntentReader, memory_proposal, parse_chat_request, plan_chat
+from market.buyer import (
+    BuyerService,
+    EvidenceError,
+    error_http_status,
+    error_payload,
+    validate_budget,
+    validate_exclude,
+)
+from market.chat_session import ChatSessionError, ChatSessionIds, FilterState, credits
+from market.intent import (
+    ChatRequestError,
+    IntentReader,
+    describe_filters,
+    parse_chat_request,
+    parse_seller_filter,
+    plan_chat,
+)
 from market.memory import MemoryError, RunPaths
 from market.peers import DEFAULT_BASE_PORT, BuyerWorkerController, PeerCluster
 from market.wire import WireError, strict_loads_json
@@ -106,11 +123,23 @@ class InProcessBuyerBackend:
             if op == "ask":
                 res = await self._service.ask()
             elif op == "search":
-                extra = {"budget": kwargs["budget"]} if kwargs.get("budget") is not None else {}
-                res = await self._service.search(kwargs["query"], **extra)
+                res = await self._service.search(kwargs["query"], **_narrowing(kwargs))
             elif op == "purchase":
-                extra = {"budget": kwargs["budget"]} if kwargs.get("budget") is not None else {}
-                res = await self._service.purchase(kwargs["query"], kwargs["offer_id"], **extra)
+                res = await self._service.purchase(kwargs["query"], kwargs["offer_id"], **_narrowing(kwargs))
+            elif op == "session_read":
+                res = await self._service.session_read(kwargs["session_id"])
+            elif op == "session_write":
+                res = await self._service.session_write(
+                    kwargs["session_id"],
+                    message=kwargs["message"],
+                    reply=kwargs["reply"],
+                    filters=kwargs["filters"],
+                    note=kwargs.get("note"),
+                )
+            elif op == "note_rate":
+                res = await self._service.note_rate(kwargs["session_id"], kwargs["entry_id"], kwargs["rating"])
+            elif op == "note_permanent":
+                res = await self._service.note_permanent(kwargs["session_id"], kwargs["entry_id"])
             elif op == "buy":
                 res = await self._service.buy()
             elif op == "feedback":
@@ -134,6 +163,15 @@ class InProcessBuyerBackend:
                 "new_pid": self._pid,
                 "cutoff": self.cutoff,
             }
+
+
+def _narrowing(kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if kwargs.get("budget") is not None:
+        extra["budget"] = kwargs["budget"]
+    if kwargs.get("exclude"):
+        extra["exclude"] = kwargs["exclude"]
+    return extra
 
 
 def _normalize_origin(raw: str) -> str:
@@ -206,7 +244,7 @@ async def _parse_api_body(request: web.Request) -> dict[str, Any]:
 def _search_query(body: dict[str, Any], *, purchase: bool = False) -> str:
     keys = {"query", "offer_id"} if purchase else {"query"}
     query = body.get("query")
-    if set(body) - {"budget"} != keys or not isinstance(query, str) or not query.strip() or len(query) > 120:
+    if set(body) - {"budget", "exclude"} != keys or not isinstance(query, str) or not query.strip() or len(query) > 120:
         raise WireError("bad_request", "Enter a search of 1 to 120 characters.")
     if purchase:
         offer_id = body["offer_id"]
@@ -222,6 +260,85 @@ def _budget_kwargs(body: dict[str, Any]) -> dict[str, Any]:
     if body["budget"] is None:
         raise WireError("bad_request", "A budget must be a whole number of credits from 1 to 99.")
     return {"budget": validate_budget(body["budget"])}
+
+
+def _narrow_kwargs(body: dict[str, Any]) -> dict[str, Any]:
+    """An optional budget and excluded sellers (from the chat). Both only narrow the choice."""
+    extra = _budget_kwargs(body)
+    if "exclude" in body:
+        if body["exclude"] is None:
+            raise WireError("bad_request", "Excluded sellers must be a list of seller ids.")
+        excluded = validate_exclude(body["exclude"])
+        if excluded:
+            extra["exclude"] = list(excluded)
+    return extra
+
+
+NOTE_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+NOTE_ACTIONS = ("helpful", "harmful", "permanent")
+
+
+def _confirm(layer: str, ok: bool, text: str) -> dict[str, Any]:
+    """One line Harbor posts in the chat thread after a memory write, or after it failed."""
+    return {"layer": layer, "ok": ok, "text": text}
+
+
+def _permanent_confirmations(outcome: Mapping[str, Any]) -> list[dict[str, Any]]:
+    note = outcome["note"]
+    out: list[dict[str, Any]] = []
+    rule = outcome.get("rule")
+    if rule is not None:
+        if rule["ok"]:
+            cap = rule["cap"]
+            limit = f"speaker names required within {credits(cap)}"
+            if rule.get("requested") is not None and rule["requested"] > rule["brief_cap"]:
+                limit += f" (your brief allows at most {credits(rule['brief_cap'])})"
+            if rule.get("mutated"):
+                out.append(_confirm(
+                    "long_term", True,
+                    f"Made permanent: {limit}, saved to Harbor’s long-term memory as a caption rule.",
+                ))
+            else:
+                out.append(_confirm(
+                    "long_term", True, f"Already permanent: {limit}, in Harbor’s long-term memory."
+                ))
+        else:
+            out.append(_confirm(
+                "long_term", False,
+                f"Harbor couldn’t save the caption rule to long-term memory: {rule['message']}",
+            ))
+    distill = outcome.get("distill") or {}
+    if distill.get("status") == "already":
+        out.append(_confirm(
+            "long_term", True, f"Already permanent: “{note['content']}” is in Harbor’s long-term memory."
+        ))
+    elif distill.get("ok"):
+        detail = (
+            "Cognee saved and distilled it"
+            if distill.get("distilled") == "completed"
+            else "Cognee saved it"
+        )
+        out.append(_confirm(
+            "long_term", True,
+            f"Made permanent: “{note['content']}” {detail} into Harbor’s long-term memory.",
+        ))
+    elif "message" in distill:
+        out.append(_confirm(
+            "long_term", False,
+            f"Cognee couldn’t save the note to long-term memory: {distill['message']}",
+        ))
+    else:
+        out.append(_confirm(
+            "long_term", False,
+            f"Cognee couldn’t save the note to long-term memory (improve {distill.get('status') or 'failed'}).",
+        ))
+    if outcome.get("session_error"):
+        out.append(_confirm(
+            "session", False,
+            "Harbor couldn’t mark the note as permanent in this conversation’s session memory, "
+            "so the panel may not show it after a refresh.",
+        ))
+    return out
 
 
 def create_web_app(
@@ -246,6 +363,16 @@ def create_web_app(
             "Refusing to serve on a non-loopback interface without MARKET_DEMO_PASSWORD.",
         )
     origins = _allowed_origins(host, port, source_env)
+    # Conversation ids are signed with a private per-run key, so only ids this run issued work.
+    chat_ids = ChatSessionIds.for_run(paths.run_dir)
+
+    def _conversation(raw: Any, *, issue: bool) -> tuple[str, bool]:
+        if raw is None and issue:
+            return chat_ids.issue(), True
+        try:
+            return chat_ids.validate(raw), False
+        except ChatSessionError as exc:
+            raise WireError("invalid_session", exc.message) from exc
 
     @web.middleware
     async def security_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
@@ -371,7 +498,7 @@ def create_web_app(
             body = await _parse_api_body(request)
             # Keep the original empty-body recall for existing clients.
             if body:
-                data = await backend.call("search", query=_search_query(body), **_budget_kwargs(body))
+                data = await backend.call("search", query=_search_query(body), **_narrow_kwargs(body))
             else:
                 data = await backend.call("ask")
             return web.json_response(data)
@@ -394,7 +521,7 @@ def create_web_app(
             elif body:
                 query = _search_query(body, purchase=True)
                 data = await backend.call(
-                    "purchase", query=query, offer_id=body["offer_id"], **_budget_kwargs(body)
+                    "purchase", query=query, offer_id=body["offer_id"], **_narrow_kwargs(body)
                 )
             else:
                 data = await backend.call("buy")
@@ -412,49 +539,214 @@ def create_web_app(
                 status=500,
             )
 
+    def _chat_error(exc: MemoryError | WireError | EvidenceError, chat: dict[str, Any] | None) -> web.Response:
+        payload = error_payload(exc.code, exc.message, run=paths.run, pid=backend.pid)
+        if chat is not None:
+            payload["chat"] = chat
+        return web.json_response(payload, status=error_http_status(exc.code))
+
+    def _internal_error() -> web.Response:
+        return _json_error("internal_error", "Unexpected server error.", run=paths.run, pid=backend.pid, status=500)
+
     async def handle_chat(request: web.Request) -> web.Response:
         """Read the buyer's message, then ask, decline, or run the existing scored search.
 
-        The intent only picks a canonical search and an optional budget. Scoring is the
-        existing deterministic ranking; buying and saving memory still need the buyer's click.
+        The intent only picks a canonical search, an optional budget and excluded sellers. A
+        message refines the filters this conversation stored in Cognee session memory. Scoring is
+        the existing deterministic ranking; buying and permanent rules still need the buyer's click.
         """
         chat: dict[str, Any] | None = None
         try:
             body = await _parse_api_body(request)
             try:
-                turns, resolved = parse_chat_request(body)
+                req = parse_chat_request(body)
             except ChatRequestError as exc:
                 raise WireError(exc.code, exc.message) from exc
-            intent = await reader.read(turns, resolved)
-            plan = plan_chat(intent)
-            chat = {**plan, "intent": intent.to_dict()}
+            session_id, fresh = _conversation(req.session_id, issue=True)
+            confirmations: list[dict[str, Any]] = []
+            prior: FilterState | None = None
+            recall_ms = None
+            if not fresh:
+                started = time.perf_counter()
+                try:
+                    view = await backend.call("session_read", session_id=session_id)
+                    prior = FilterState.from_dict(view["filters"]) if view.get("filters") else None
+                except (MemoryError, WireError, EvidenceError) as exc:
+                    if exc.code in ("memory_disconnected", "memory_busy"):
+                        raise
+                    confirmations.append(_confirm(
+                        "session", False,
+                        f"Harbor couldn’t recall this conversation from session memory "
+                        f"({exc.message.rstrip('.')}), so it read this message on its own.",
+                    ))
+                recall_ms = round((time.perf_counter() - started) * 1000, 2)
+            intent = await reader.read(req.turns, req.resolved)
+            plan = plan_chat(intent, prior=prior, sellers=parse_seller_filter(" ".join(req.turns)))
+            chat = {
+                **plan,
+                "intent": intent.to_dict(),
+                "session_id": session_id,
+                "recalled": prior.to_dict() if prior else None,
+                "confirmations": confirmations,
+            }
             if plan["status"] != "search":
                 return web.json_response({"status": plan["status"], "chat": chat, "run": paths.run, "pid": backend.pid})
-            extra = {"budget": plan["budget"]} if plan["budget"] is not None else {}
-            data = await backend.call("search", query=plan["query"], **extra)
-            chat["memory_proposal"] = memory_proposal(intent, data)
+            state = FilterState.from_dict(plan["filters"])
+            data = await backend.call("search", query=plan["query"], **_narrowing(plan))
+            if state != prior or plan["note"] is not None:
+                await _store_turn(chat, session_id, req.turns, plan, state)
             if isinstance(data.get("timeline"), list):
                 parsed_by = chat["intent"]["parser"]["label"]
-                data["timeline"].insert(0, {
+                steps = []
+                if prior is not None:
+                    steps.append({
+                        "step": "Recalled this conversation",
+                        "detail": f"Cognee session memory held: {prior.describe()}.",
+                        "elapsed_ms": recall_ms,
+                        "status": "ok",
+                    })
+                steps.append({
                     "step": "Read your message",
-                    "detail": f"{parsed_by} read what you asked for. A number parser read the budget.",
+                    "detail": f"{parsed_by} read what you asked for. Number and name parsers read the budget and sellers.",
                     "elapsed_ms": intent.latency_ms,
                     "status": "ok",
                 })
+                data["timeline"][0:0] = steps
             return web.json_response({**data, "chat": chat})
         except (MemoryError, WireError, EvidenceError) as exc:
-            payload = error_payload(exc.code, exc.message, run=paths.run, pid=backend.pid)
-            if chat is not None:
-                payload["chat"] = chat
-            return web.json_response(payload, status=error_http_status(exc.code))
+            return _chat_error(exc, chat)
         except Exception:
-            return _json_error(
-                "internal_error",
-                "Unexpected server error.",
-                run=paths.run,
-                pid=backend.pid,
-                status=500,
+            return _internal_error()
+
+    async def _store_turn(
+        chat: dict[str, Any], session_id: str, turns: list[str], plan: Mapping[str, Any], state: FilterState
+    ) -> None:
+        """Store the applied filters (and a lasting note) in Cognee, then confirm in the thread."""
+        confirmations = chat["confirmations"]
+        note = plan["note"]
+        try:
+            stored = await backend.call(
+                "session_write",
+                session_id=session_id,
+                message=" / ".join(turns)[:600],
+                reply=plan["reply"][:600],
+                filters=plan["filters"],
+                note=note,
             )
+        except (MemoryError, WireError, EvidenceError) as exc:
+            confirmations.append(_confirm(
+                "session", False,
+                f"Harbor couldn’t save this to the conversation’s session memory: {exc.message} "
+                "The results below still apply, but a refresh won’t recall these filters.",
+            ))
+            if note is not None:
+                confirmations.append(_confirm("note", False, "Harbor didn’t add the note, because the session memory write failed."))
+            return
+        once = " (just this order)" if not state.lasting and chat["intent"]["slots"]["lasting"]["value"] == "just_this_time" else ""
+        confirmations.append(_confirm(
+            "session", True, f"Saved to this conversation’s session memory: {state.describe()}{once}."
+        ))
+        chat["session"] = {key: stored[key] for key in ("session_id", "turns", "filters", "notes")}
+        if note is None:
+            return
+        result = stored.get("note") or {}
+        if result.get("ok"):
+            kept = result["note"]
+            lead = "New note" if result.get("new") else "Note already kept"
+            confirmations.append(_confirm("note", True, f"{lead}: {kept['content']} (confidence {kept['confidence']:.2f})."))
+        else:
+            confirmations.append(_confirm(
+                "note", False, f"Harbor couldn’t add the note: {result.get('message') or 'Cognee did not store it.'}"
+            ))
+
+    async def handle_chat_resume(request: web.Request) -> web.Response:
+        """Recall a conversation from Cognee session memory and reapply its latest filters."""
+        chat: dict[str, Any] | None = None
+        try:
+            body = await _parse_api_body(request)
+            if set(body) != {"session_id"}:
+                raise WireError("bad_request", "/api/chat/resume requires exactly 'session_id'.")
+            session_id, _ = _conversation(body["session_id"], issue=False)
+            view = await backend.call("session_read", session_id=session_id)
+            session = {key: view[key] for key in ("session_id", "turns", "filters", "notes")}
+            chat = {"status": "resumed", "session_id": session_id, "session": session, "confirmations": []}
+            if not view.get("filters"):
+                chat.update({"reply": None, "filters": None})
+                return web.json_response({"status": "resumed", "chat": chat, "run": paths.run, "pid": backend.pid})
+            state = FilterState.from_dict(view["filters"])
+            chat.update({
+                "reply": "Recalled from this conversation’s session memory. " + describe_filters(state),
+                "query": state.query,
+                "budget": state.cap,
+                "exclude": list(state.exclude),
+                "filters": state.to_dict(),
+            })
+            data = await backend.call("search", query=state.query, **_narrowing(chat))
+            return web.json_response({**data, "chat": chat})
+        except (MemoryError, WireError, EvidenceError) as exc:
+            return _chat_error(exc, chat)
+        except Exception:
+            return _internal_error()
+
+    async def handle_chat_note(request: web.Request) -> web.Response:
+        """Rate a note, or make it permanent (the only path to long-term memory from the chat)."""
+        chat: dict[str, Any] | None = None
+        try:
+            body = await _parse_api_body(request)
+            if (
+                set(body) != {"session_id", "entry_id", "action"}
+                or body["action"] not in NOTE_ACTIONS
+                or not isinstance(body["entry_id"], str)
+                or not NOTE_ENTRY_RE.fullmatch(body["entry_id"])
+            ):
+                raise WireError("bad_request", "Choose a note and helpful, harmful or permanent.")
+            session_id, _ = _conversation(body["session_id"], issue=False)
+            entry_id, action = body["entry_id"], body["action"]
+            chat = {"status": action, "session_id": session_id, "confirmations": []}
+            if action in ("helpful", "harmful"):
+                try:
+                    view = await backend.call("note_rate", session_id=session_id, entry_id=entry_id, rating=action)
+                except (MemoryError, WireError, EvidenceError) as exc:
+                    chat["confirmations"].append(_confirm("note", False, f"Harbor couldn’t rate the note: {exc.message}"))
+                    raise
+                rated = view["rated"]
+                tail = (
+                    " Harbor won’t use it or make it permanent."
+                    if action == "harmful"
+                    else ""
+                )
+                chat["confirmations"].append(_confirm(
+                    "note", True,
+                    f"Rated {action}: {rated['content']} (helpful {rated['helpful']}, harmful {rated['harmful']}).{tail}",
+                ))
+                chat["session"] = {key: view[key] for key in ("session_id", "turns", "filters", "notes")}
+                return web.json_response({"status": "ok", "chat": chat, "run": paths.run, "pid": backend.pid})
+            try:
+                outcome = await backend.call("note_permanent", session_id=session_id, entry_id=entry_id)
+            except (MemoryError, WireError, EvidenceError) as exc:
+                chat["confirmations"].append(_confirm(
+                    "long_term", False, f"Harbor couldn’t make the note permanent: {exc.message}"
+                ))
+                raise
+            chat["confirmations"].extend(_permanent_confirmations(outcome))
+            chat["permanent"] = {"rule": outcome.get("rule"), "distill": outcome.get("distill")}
+            view = outcome.get("session")
+            if view is None:
+                try:
+                    view = await backend.call("session_read", session_id=session_id)
+                except (MemoryError, WireError, EvidenceError):
+                    view = None
+            if view is not None:
+                chat["session"] = {key: view[key] for key in ("session_id", "turns", "filters", "notes")}
+            ok = any(c["ok"] and c["layer"] == "long_term" for c in chat["confirmations"])
+            return web.json_response(
+                {"status": "ok" if ok else "error", "chat": chat, "run": paths.run, "pid": backend.pid},
+                status=200 if ok else 503,
+            )
+        except (MemoryError, WireError, EvidenceError) as exc:
+            return _chat_error(exc, chat)
+        except Exception:
+            return _internal_error()
 
     async def handle_feedback(request: web.Request) -> web.Response:
         try:
@@ -564,6 +856,8 @@ def create_web_app(
     app.router.add_post("/api/ask", handle_ask)
     app.router.add_post("/api/buy", handle_buy)
     app.router.add_post("/api/chat", handle_chat)
+    app.router.add_post("/api/chat/resume", handle_chat_resume)
+    app.router.add_post("/api/chat/note", handle_chat_note)
     app.router.add_post("/api/feedback", handle_feedback)
     app.router.add_post("/api/restart-buyer", handle_restart_buyer)
     app.router.add_post("/api/cognee-access", handle_cognee_access)

@@ -275,7 +275,11 @@ def test_configure_cognee_env_sets_provider_and_rejects_unsafe_overrides(tmp_pat
     assert target_env["EMBEDDING_DIMENSIONS"] == "384"
     assert target_env["COGNEE_ENV_FILE"] == str(paths.cognee_env_file)
     assert target_env["TELEMETRY_DISABLED"] == "1"
-    assert target_env["CACHING"] == "false"
+    # Session memory for chat conversations: Cognee's SQLite session cache, inside this run's
+    # directories. Cognee never analyses turns with its LLM, nor bridges sessions on its own.
+    assert target_env["CACHING"] == "true"
+    assert target_env["CACHE_BACKEND"] == "sqlite"
+    assert target_env["AUTO_FEEDBACK"] == "false"
     assert target_env["IMPROVE_AUTO_ENABLED"] == "false"
 
     # Missing key fails closed

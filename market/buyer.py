@@ -495,18 +495,35 @@ def validate_budget(budget: Any) -> int | None:
     return budget
 
 
+def validate_exclude(exclude: Any) -> tuple[str, ...]:
+    """Sellers the buyer asked Harbor to leave out: known seller ids, no repeats."""
+    if exclude is None:
+        return ()
+    if (
+        not isinstance(exclude, list)
+        or len(exclude) > len(VALID_SELLERS)
+        or any(not isinstance(sid, str) or sid not in VALID_SELLERS for sid in exclude)
+        or len(set(exclude)) != len(exclude)
+    ):
+        raise EvidenceError("bad_request", "Excluded sellers must be known seller ids, each at most once.")
+    return tuple(sorted(exclude))
+
+
 def _rank_matches(
     memory: dict[str, Any],
     matches: list[dict[str, Any]],
     *,
     offer_id: str | None = None,
     budget: int | None = None,
+    exclude: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Rank verified live tiers under the freshly recalled workshop policy.
 
-    A buyer-stated ``budget`` can only tighten the cap (the lower of it and the rule wins);
-    the scoring policy itself is unchanged.
+    A buyer-stated ``budget`` can only tighten the cap (the lower of it and the rule wins),
+    and ``exclude`` (seller ids) only removes sellers: the score each tier gets is unchanged,
+    an excluded tier is just not eligible.
     """
+    excluded_sellers = frozenset(exclude)
     rule = memory["effective_rule"]
     caption_cap = rule["cap"] if budget is None else min(rule["cap"], budget)
     contract_cap = CONTRACT_BRIEF_CAP if budget is None else min(CONTRACT_BRIEF_CAP, budget)
@@ -530,6 +547,12 @@ def _rank_matches(
         else:
             assessment = _assess_offer(
                 tier["mode"], tier["credits"], rule["mode"], caption_cap, lowest_price=lowest[_kind(tier)]
+            )
+        if tier["seller_id"] in excluded_sellers:
+            assessment.update(
+                eligible=False,
+                status_label="Excluded by you",
+                exclusion_reason=f"You asked Harbor not to hire {tier['seller_name']}.",
             )
         offers.append({
             **tier,
@@ -573,6 +596,8 @@ def _rank_matches(
         summary = f"No matching offer meets the workshop rules within {caption_cap} credits."
 
     extra: dict[str, Any] = {}
+    if excluded_sellers:
+        extra["excluded_sellers"] = sorted(excluded_sellers)
     if budget is not None:
         rule_cap = CONTRACT_BRIEF_CAP if product == "contract_review" else rule["cap"]
         extra["budget"] = {
@@ -617,6 +642,15 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "no_eligible_seller": 409,
     "already_loaded": 409,
     "conflicting_correction": 409,
+    # Chat conversations and their notes.
+    "invalid_session": 400,
+    "invalid_note": 400,
+    "note_not_found": 404,
+    "note_not_usable": 409,
+    "session_unavailable": 503,
+    "session_write_failed": 503,
+    "note_failed": 503,
+    "rating_failed": 503,
     "already_initialized": 409,
     "store_not_clean": 409,
     # Invalid peer: seller, relay, A2A, envelope or receipt content.
@@ -762,6 +796,10 @@ def validate_webvtt(
     return expected_items
 
 
+def _join_names(names: Sequence[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+
+
 def build_decision_timeline(
     decision: dict[str, Any],
     timing_ms: dict[str, Any],
@@ -785,6 +823,11 @@ def build_decision_timeline(
                 f" You offered up to {asked['requested']} credits, but the rule caps orders at "
                 f"{asked['rule_cap']}, so Harbor kept {asked['rule_cap']}."
             )
+    left_out = [
+        SELLER_REGISTRY[sid].company.split()[0] for sid in decision.get("excluded_sellers", ()) if sid in SELLER_REGISTRY
+    ]
+    if left_out:
+        rule_detail += f" You asked Harbor not to hire {_join_names(left_out)}."
     recall_ms = float(timing_ms.get("recall_ms", 0.0))
     total_ms = float(timing_ms.get("total_ms", recall_ms))
 
@@ -839,6 +882,8 @@ def _job(decision: dict[str, Any]) -> dict[str, Any]:
     if decision.get("budget"):
         job["request_budget"] = decision["budget"]["requested"]
         job["applied_cap"] = decision["budget"]["applied"]
+    if decision.get("excluded_sellers"):
+        job["excluded_sellers"] = list(decision["excluded_sellers"])
     return job
 
 
@@ -931,12 +976,15 @@ class BuyerService:
         self._check_connected()
         return recalled
 
-    async def search(self, query: str, *, budget: int | None = None) -> dict[str, Any]:
+    async def search(
+        self, query: str, *, budget: int | None = None, exclude: list[str] | None = None
+    ) -> dict[str, Any]:
         # Import here because the memory adapter itself uses the buyer's parser.
         from market.memory import MemoryError as MarketMemoryError
 
         query = self._validate_query(query)
         budget = validate_budget(budget)
+        excluded = validate_exclude(exclude)
         matches = await self._discover_matches(query)
         if not matches:
             return {"status": "empty", "query": query, "offers": []}
@@ -952,20 +1000,25 @@ class BuyerService:
                 "query": query,
                 "offers": matches,
             }
-        decision = _rank_matches(recalled["decision"], matches, budget=budget)
+        decision = _rank_matches(recalled["decision"], matches, budget=budget, exclude=excluded)
         response = format_decision_response({**recalled, "decision": decision}, action="search")
         return {**response, "query": query}
 
-    async def purchase(self, query: str, offer_id: str, *, budget: int | None = None) -> dict[str, Any]:
+    async def purchase(
+        self, query: str, offer_id: str, *, budget: int | None = None, exclude: list[str] | None = None
+    ) -> dict[str, Any]:
         query = self._validate_query(query)
         budget = validate_budget(budget)
+        excluded = validate_exclude(exclude)
         if not isinstance(offer_id, str) or not offer_id.strip():
             raise EvidenceError("bad_request", "Choose a specific offer to purchase.")
         # A previous search grants no authority to buy. Recheck the rules
         # before contacting any seller, then verify the exact tier is still live.
         recalled = await self._recall_market()
         matches = await self._discover_matches(query)
-        decision = _rank_matches(recalled["decision"], matches, offer_id=offer_id, budget=budget)
+        decision = _rank_matches(
+            recalled["decision"], matches, offer_id=offer_id, budget=budget, exclude=excluded
+        )
         recalled = {**recalled, "decision": decision}
         selected = decision["selected"]
         if selected is None:
@@ -1012,6 +1065,89 @@ class BuyerService:
 
     async def load_build(self) -> dict[str, Any]:
         return await self.adapter.load_build_decision()
+
+    # --- Chat session memory -----------------------------------------------------------
+
+    async def session_read(self, session_id: str) -> dict[str, Any]:
+        return await self.adapter.session_read(session_id)
+
+    async def session_write(
+        self,
+        session_id: str,
+        *,
+        message: str,
+        reply: str,
+        filters: dict[str, Any],
+        note: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self.adapter.session_write(session_id, message=message, reply=reply, filters=filters, note=note)
+
+    async def note_rate(self, session_id: str, entry_id: str, rating: str) -> dict[str, Any]:
+        return await self.adapter.note_rate(session_id, entry_id, rating)
+
+    async def note_permanent(self, session_id: str, entry_id: str) -> dict[str, Any]:
+        """Make one confirmed note long-term memory. Runs only on the buyer's click.
+
+        1. The note is confirmed (rated helpful) and copied into its own session.
+        2. A speaker-names note also goes through the existing caption correction path (F1),
+           which the deterministic ranking reads. It can only lower the brief's budget.
+        3. Cognee ``improve(dataset, session_ids=[that session])`` distills it into long-term
+           memory (dataset ``harbor_chat_v1``, never the offers or rules datasets).
+        Each step reports its own result; a later failure never hides an earlier success.
+        """
+        from market.chat_session import speaker_rule_cap
+        from market.memory import MemoryError as MarketMemoryError
+
+        promoted = await self.adapter.note_promote(session_id, entry_id)
+        note = promoted["note"]
+        outcome: dict[str, Any] = {"note": note, "rule": None, "distill": None, "session": None}
+        is_speaker_rule, wanted_cap = speaker_rule_cap(note["content"])
+        if is_speaker_rule:
+            try:
+                brief_cap = await self.adapter.brief_cap()
+                cap = brief_cap if wanted_cap is None else min(wanted_cap, brief_cap)
+                updated = await self.feedback("speakers", cap)
+                outcome["rule"] = {
+                    "ok": True,
+                    "cap": cap,
+                    "requested": wanted_cap,
+                    "brief_cap": brief_cap,
+                    "mutated": bool(updated.get("mutated")),
+                    "text": updated.get("feedback_text"),
+                }
+            except (MarketMemoryError, EvidenceError) as exc:
+                outcome["rule"] = {"ok": False, "code": exc.code, "message": exc.message}
+        already = promoted.get("already") or {}
+        if already.get("distilled"):
+            outcome["distill"] = {"ok": True, "status": "already"}
+            outcome["session"] = await self.adapter.session_read(session_id)
+            return outcome
+        try:
+            improved = await self.adapter.session_distill(session_id, entry_id)
+            stages = {stage["stage"]: stage for stage in improved["stages"]}
+            persisted = stages.get("persist_session_qa", {})
+            distilled = stages.get("distill_sessions", {})
+            outcome["distill"] = {
+                "ok": improved["status"] == "completed" and persisted.get("status") == "completed",
+                "status": improved["status"],
+                "persisted": persisted.get("status"),
+                "distilled": distilled.get("status"),
+                "distill_reason": distilled.get("reason"),
+                "counts": distilled.get("counts", {}),
+            }
+        except MarketMemoryError as exc:
+            outcome["distill"] = {"ok": False, "code": exc.code, "message": exc.message}
+        rule_ok = bool(outcome["rule"] and outcome["rule"]["ok"])
+        distill_ok = bool(outcome["distill"]["ok"])
+        if rule_ok or distill_ok:
+            summary = f"Made permanent: {note['content']}"
+            try:
+                outcome["session"] = await self.adapter.record_promotion(
+                    session_id, entry_id, rule=rule_ok, distilled=distill_ok, summary=summary
+                )
+            except MarketMemoryError as exc:
+                outcome["session_error"] = {"code": exc.code, "message": exc.message}
+        return outcome
 
     async def ask_build(self) -> dict[str, Any]:
         return await self.adapter.ask_build_decision()

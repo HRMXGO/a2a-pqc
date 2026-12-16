@@ -32,12 +32,13 @@ from market.intent import (
     Slot,
     classify_gemini_error,
     keyword_slots,
-    memory_proposal,
     parse_budget,
     parse_chat_request,
+    parse_seller_filter,
     plan_chat,
     read_gemini_key,
 )
+from market.chat_session import FilterState
 from tests.test_contract_market import _rows_from_registry
 
 FAKE_KEY = "AIza-test-only-not-a-real-key"
@@ -94,25 +95,39 @@ def _values(text: str) -> dict[str, tuple[str, float]]:
     return {name: (slot.value, slot.confidence) for name, slot in keyword_slots(text).items()}
 
 
-@pytest.mark.parametrize("text, product, style, depth, remember", [
-    ("I need captions with speaker names for my workshop", "captions", "speakers", "not_mentioned", "no"),
-    ("Subtitles for my talk, no speaker names", "captions", "basic", "not_mentioned", "no"),
-    ("basic WebVTT please", "captions", "basic", "not_mentioned", "no"),
-    ("label each speaker in the recording", "captions", "speakers", "not_mentioned", "no"),
-    ("Please review our NDA, quick scan", "contract_review", "not_mentioned", "quick_scan", "no"),
-    ("Clause-by-clause review of this contract", "contract_review", "not_mentioned", "full_review", "no"),
-    ("captions with speaker names, always do this from now on", "captions", "speakers", "not_mentioned", "yes"),
-    ("Don't remember this: captions with speaker names", "captions", "speakers", "not_mentioned", "no"),
+@pytest.mark.parametrize("text, product, style, depth, lasting", [
+    ("I need captions with speaker names for my workshop", "captions", "speakers", "not_mentioned", "not_stated"),
+    ("Subtitles for my talk, no speaker names", "captions", "basic", "not_mentioned", "not_stated"),
+    ("basic WebVTT please", "captions", "basic", "not_mentioned", "not_stated"),
+    ("label each speaker in the recording", "captions", "speakers", "not_mentioned", "not_stated"),
+    ("Please review our NDA, quick scan", "contract_review", "not_mentioned", "quick_scan", "not_stated"),
+    ("Clause-by-clause review of this contract", "contract_review", "not_mentioned", "full_review", "not_stated"),
+    ("captions with speaker names, always do this from now on", "captions", "speakers", "not_mentioned", "lasting"),
+    ("Don't remember this: captions with speaker names", "captions", "speakers", "not_mentioned", "just_this_time"),
 ])
 def test_keyword_parser_answers_the_fixed_questions(
-    text: str, product: str, style: str, depth: str, remember: str
+    text: str, product: str, style: str, depth: str, lasting: str
 ) -> None:
     got = _values(text)
+    kind = got.pop("note_kind")
     assert {name: value for name, (value, _) in got.items()} == {
-        "product": product, "caption_style": style, "contract_depth": depth, "remember": remember,
+        "product": product, "caption_style": style, "contract_depth": depth, "lasting": lasting,
     }
     assert all(conf == 1.0 for _, conf in got.values())
+    assert kind[0] in ("rule", "preference") and kind[1] >= CONFIDENCE_THRESHOLD
     assert all(slot.source == "keywords" for slot in keyword_slots(text).values())
+
+
+@pytest.mark.parametrize("text, kind, confidence", [
+    ("I'd prefer speaker names from now on", "preference", 1.0),
+    ("ideally basic captions", "preference", 1.0),
+    ("speaker names must always be included", "rule", 1.0),
+    ("never hire Oak again", "rule", 1.0),
+    ("captions with speaker names", "rule", 0.8),
+    ("I'd prefer captions but they must have names", "rule", 0.8),
+])
+def test_keyword_parser_tells_a_rule_from_a_preference(text: str, kind: str, confidence: float) -> None:
+    assert keyword_slots(text)["note_kind"] == Slot(kind, confidence, "keywords")
 
 
 @pytest.mark.parametrize("text, slot", [
@@ -120,7 +135,7 @@ def test_keyword_parser_answers_the_fixed_questions(
     ("boba tea nearby", "product"),
     ("basic captions with speaker names", "caption_style"),
     ("a quick but thorough contract review", "contract_depth"),
-    ("always remember this, just this once", "remember"),
+    ("always remember this, just this once", "lasting"),
 ])
 def test_keyword_parser_reports_conflicts_and_silence_as_unsure(text: str, slot: str) -> None:
     assert keyword_slots(text)[slot].confidence < CONFIDENCE_THRESHOLD
@@ -132,7 +147,7 @@ def test_keyword_parser_reports_conflicts_and_silence_as_unsure(text: str, slot:
 def _intent(budget: Budget | None = None, **slots: Any) -> Intent:
     base = {
         "product": ("captions", 1.0), "caption_style": ("not_mentioned", 1.0),
-        "contract_depth": ("not_mentioned", 1.0), "remember": ("no", 1.0),
+        "contract_depth": ("not_mentioned", 1.0), "lasting": ("not_stated", 1.0), "note_kind": ("rule", 1.0),
     }
     base.update(slots)
     return Intent(
@@ -147,7 +162,7 @@ def _intent(budget: Budget | None = None, **slots: Any) -> Intent:
     ({"product": ("captions", 0.55)}, "product"),
     ({"caption_style": ("speakers", 0.6)}, "caption_style"),
     ({"product": ("contract_review", 0.95), "contract_depth": ("quick_scan", 0.4)}, "contract_depth"),
-    ({"remember": ("yes", 0.52)}, "remember"),
+    ({"lasting": ("lasting", 0.52)}, "lasting"),
 ])
 def test_below_the_threshold_harbor_asks_instead_of_guessing(slots: dict, question_slot: str) -> None:
     plan = plan_chat(_intent(**slots))
@@ -159,7 +174,7 @@ def test_below_the_threshold_harbor_asks_instead_of_guessing(slots: dict, questi
 def test_irrelevant_uncertainty_does_not_block_a_search() -> None:
     # Unsure contract depth does not matter for captions, nor caption style for contracts.
     assert plan_chat(_intent(contract_depth=("quick_scan", 0.4)))["status"] == "search"
-    contract = _intent(product=("contract_review", 0.9), caption_style=("basic", 0.3), remember=("yes", 0.5))
+    contract = _intent(product=("contract_review", 0.9), caption_style=("basic", 0.3), note_kind=("preference", 0.3))
     assert plan_chat(contract)["status"] == "search"
 
 
@@ -191,49 +206,123 @@ def test_canonical_searches_select_the_right_tiers_with_the_existing_matcher(
     assert set(CANONICAL_QUERIES.values()) >= {query}
 
 
-def _search_with(rules: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"decision": {"rules": rules}}
+def _plan(text: str, prior: FilterState | None = None, **slots: Any) -> dict[str, Any]:
+    intent = asyncio.run(IntentReader().read([text]))
+    if slots:
+        intent = Intent(
+            slots={**intent.slots, **{n: Slot(v, c, "gemini") for n, (v, c) in slots.items()}},
+            budget=intent.budget, parser=intent.parser, latency_ms=intent.latency_ms,
+        )
+    return plan_chat(intent, prior=prior, sellers=parse_seller_filter(text))
 
 
-BRIEF = {"record_id": "B1", "kind": "brief", "mode": "basic", "cap": 5}
-CORRECTION = {"record_id": "F1", "kind": "feedback", "mode": "speakers", "cap": 4}
+def _state(plan: dict[str, Any]) -> FilterState:
+    return FilterState.from_dict(plan["filters"])
 
 
-def test_memory_proposal_only_prefills_a_rule_the_existing_api_accepts() -> None:
-    speakers = {"caption_style": ("speakers", 0.95), "remember": ("yes", 0.9)}
-    assert memory_proposal(_intent(**{"caption_style": ("speakers", 0.95)}), _search_with([BRIEF])) is None
-    assert memory_proposal(_intent(Budget(4, "ok"), **speakers), _search_with([BRIEF])) == {
-        "available": True, "mode": "speakers", "cap": 4, "note": None,
+def test_a_refinement_keeps_what_the_conversation_asked_for() -> None:
+    first = _plan("I need captions with speaker names for my workshop, max 5 credits")
+    assert first["refined"] is False and first["exclude"] == [] and first["note"] is None
+    state = _state(first)
+    assert state == FilterState("captions", "speakers", cap=5)
+    # No product in the message: the conversation's product, style and budget carry over.
+    cheaper = _plan("under 4 credits please, and not Oak", state)
+    assert cheaper["status"] == "search" and cheaper["refined"] is True
+    assert cheaper["query"] == "captions with speaker names" and cheaper["budget"] == 3
+    assert cheaper["exclude"] == ["oak"] and "not from Oak" in cheaper["reply"]
+    assert cheaper["reply"].startswith("Refining this conversation’s search.")
+    # Exclusions accumulate until the buyer includes a seller again.
+    more = _plan("skip Pine too", _state(cheaper))
+    assert more["exclude"] == ["oak", "pine"] and more["budget"] == 3
+    back = _plan("Oak is fine again", _state(more))
+    assert back["exclude"] == ["pine"]
+    # A different product starts its own filters; exclusions stay (they are about sellers).
+    contract = _plan("a quick contract scan within 6 credits", _state(back))
+    assert contract["query"] == "quick risk scan contract review" and contract["budget"] == 6
+    assert contract["exclude"] == ["pine"] and _state(contract).style == "not_mentioned"
+
+
+def test_in_a_conversation_only_a_confident_off_catalog_request_is_declined() -> None:
+    state = FilterState("captions", "speakers", cap=5)
+    # Measured live (2026-12-16): Gemini read "boba tea under 4 credits" as not offered (0.99),
+    # "under 4 credits please, and not Oak" as no product named (0.99), "remember that" as not offered (0.72).
+    boba = _plan("boba tea under 4 credits", state, product=("not_offered", 0.99))
+    assert boba["status"] == "not_offered"
+    refine = _plan("under 4 credits please, and not Oak", state, product=("not_mentioned", 0.99))
+    assert refine["status"] == "search" and refine["refined"] is True
+    remember = _plan("remember that", state, product=("not_offered", 0.72), lasting=("lasting", 0.93))
+    assert remember["status"] == "search" and remember["note"] is not None
+    # Without a conversation, a message that names no product gets a question, not a guess.
+    assert _plan("not Oak", None, product=("not_mentioned", 0.97))["clarify"]["slot"] == "product"
+    assert _plan("hello", state, product=("not_mentioned", 0.97))["clarify"]["slot"] == "product"
+
+
+def test_without_a_conversation_a_bare_refinement_asks_for_the_product() -> None:
+    assert _plan("under 4 credits please")["status"] == "clarify"
+    assert _plan("not Oak")["clarify"]["slot"] == "product"
+
+
+def test_only_lasting_statements_make_a_note_and_only_when_confident() -> None:
+    state = FilterState("captions", "speakers", cap=5)
+    rule = _plan("From now on always speaker names, up to 4 credits, never Oak", state)
+    assert rule["note"] == {
+        "kind": "rule", "section": "rules",
+        "content": "Workshop captions must include speaker names, within 4 credits, never from Oak.",
+        "confidence": 1.0,
     }
-    capped = memory_proposal(_intent(Budget(9, "ok"), **speakers), _search_with([BRIEF]))
-    assert capped["cap"] == 5 and "only lower" in capped["note"]
-    assert memory_proposal(_intent(**speakers), _search_with([BRIEF]))["cap"] == 5
-    for search, intent in [
-        (_search_with([BRIEF, CORRECTION]), _intent(**speakers)),
-        (_search_with([BRIEF]), _intent(remember=("yes", 0.9))),
-        ({"status": "unscored"}, _intent(**speakers)),
-        (_search_with([BRIEF]), _intent(product=("contract_review", 0.9), remember=("yes", 0.9))),
-    ]:
-        proposal = memory_proposal(intent, search)
-        assert proposal["available"] is False and proposal["reason"]
+    assert _state(rule).lasting is True
+    pref = _plan("I'd prefer basic captions from now on", state)
+    assert pref["note"]["kind"] == "preference"
+    assert pref["note"]["content"] == "You prefer basic workshop captions without speaker names."
+    once = _plan("just this time, max 3 credits", state)
+    assert once["note"] is None and _state(once).lasting is False and once["reply"].endswith("Just for this order.")
+    # Gemini fairly sure but below Cognee's 0.75 note gate: the search runs, no note, and Harbor says why.
+    unsure = _plan("speaker names from now on", state, lasting=("lasting", 0.72))
+    assert unsure["status"] == "search" and unsure["note"] is None
+    assert "only 72% sure" in unsure["reply"]
+    # Below the clarify threshold Harbor asks instead.
+    assert _plan("speaker names", state, lasting=("lasting", 0.5))["clarify"]["slot"] == "lasting"
+
+
+def test_a_bare_remember_that_notes_the_whole_conversation() -> None:
+    state = FilterState("contract_review", depth="quick_scan", cap=3)
+    plan = _plan("remember that", state)
+    assert plan["query"] == "quick risk scan contract review" and plan["refined"] is True
+    assert plan["note"]["content"] == "Contract reviews should be a quick risk scan, within 3 credits."
+
+
+def test_describe_filters_is_plain_words() -> None:
+    from market.intent import describe_filters
+
+    assert describe_filters(FilterState("captions", "basic", cap=1, exclude=("mint", "oak"))) == (
+        "You asked for basic workshop captions without speaker names for at most 1 credit, not from Mint or Oak."
+    )
+    assert describe_filters(FilterState("contract_review", depth="full_review")) == (
+        "You asked for a full clause review of the sample contract."
+    )
 
 
 # --- Request validation -------------------------------------------------------------------
 
 
 def test_chat_request_validation_is_exact() -> None:
-    assert parse_chat_request({"message": "  captions   please "}) == (["captions please"], {})
-    turns, resolved = parse_chat_request(
-        {"message": "captions", "replies": ["speaker names"], "resolved": {"product": "captions", "budget": 4}}
-    )
-    assert turns == ["captions", "speaker names"] and resolved == {"product": "captions", "budget": 4}
+    plain = parse_chat_request({"message": "  captions   please "})
+    assert (plain.turns, plain.resolved, plain.session_id) == (["captions please"], {}, None)
+    req = parse_chat_request({
+        "message": "captions", "replies": ["speaker names"],
+        "resolved": {"product": "captions", "budget": 4, "lasting": "just_this_time"}, "session_id": "chat-x",
+    })
+    assert req.turns == ["captions", "speaker names"]
+    assert req.resolved == {"product": "captions", "budget": 4, "lasting": "just_this_time"}
+    assert req.session_id == "chat-x"  # its signature is checked by the web layer
     for bad in [
         {}, {"text": "hi"}, {"message": ""}, {"message": 5}, {"message": "hi", "extra": 1},
         {"message": "x" * 601}, {"message": "hi", "replies": "no"}, {"message": "hi", "replies": ["a"] * 4},
         {"message": "hi", "replies": [" "]}, {"message": "hi", "resolved": []},
         {"message": "hi", "resolved": {"product": "pizza"}}, {"message": "hi", "resolved": {"price": "captions"}},
         {"message": "hi", "resolved": {"budget": True}}, {"message": "hi", "resolved": {"budget": 0}},
-        {"message": "hi", "resolved": {"budget": "5"}},
+        {"message": "hi", "resolved": {"budget": "5"}}, {"message": "hi", "resolved": {"remember": "yes"}},
+        {"message": "hi", "session_id": 5}, {"message": "hi", "session_id": "c" * 101},
     ]:
         with pytest.raises(ChatRequestError):
             parse_chat_request(bad)
@@ -242,13 +331,15 @@ def test_chat_request_validation_is_exact() -> None:
 # --- Gemini Decision 2 (mocked Decisions client) -----------------------------------------
 
 
-def _answers(product="captions", style="speakers", depth="not_mentioned", p_yes=0.04, conf=0.95) -> dict:
+def _answers(
+    product="captions", style="speakers", depth="not_mentioned", lasting="not_stated", kind="rule", conf=0.95
+) -> dict:
     def choice(value: str) -> dict:
         return {"type": "choice", "choice": value, "probabilities": {value: conf}, "confidence": conf}
 
     return {
         "product": choice(product), "caption_style": choice(style), "contract_depth": choice(depth),
-        "remember": {"type": "noul", "noul": p_yes, "confidence": max(p_yes, 1 - p_yes)},
+        "lasting": choice(lasting), "note_kind": choice(kind),
     }
 
 
@@ -289,7 +380,8 @@ def test_gemini_answers_the_fixed_questions_and_the_number_parser_reads_the_budg
     assert intent.latency_ms == 12.5
     assert {n: (s.value, s.source) for n, s in intent.slots.items()} == {
         "product": ("captions", "gemini"), "caption_style": ("speakers", "gemini"),
-        "contract_depth": ("not_mentioned", "gemini"), "remember": ("no", "gemini"),
+        "contract_depth": ("not_mentioned", "gemini"), "lasting": ("not_stated", "gemini"),
+        "note_kind": ("rule", "gemini"),
     }
     assert intent.budget == Budget(5, "ok", "max 5 credits")
     call = decisions.calls[0]
@@ -304,14 +396,15 @@ def test_gemini_answers_the_fixed_questions_and_the_number_parser_reads_the_budg
 
 
 def test_the_questions_are_fixed_and_classification_only() -> None:
-    assert set(DECISION_QUESTIONS) == {"product", "caption_style", "contract_depth", "remember"}
-    assert {name: q["type"] for name, q in DECISION_QUESTIONS.items()} == {
-        "product": "choice", "caption_style": "choice", "contract_depth": "choice", "remember": "noul",
-    }
-    assert set(DECISION_QUESTIONS["product"]["criteria"]) == {"captions", "contract_review", "not_offered"}
+    assert set(DECISION_QUESTIONS) == {"product", "caption_style", "contract_depth", "lasting", "note_kind"}
+    assert {q["type"] for q in DECISION_QUESTIONS.values()} == {"choice"}
+    assert set(DECISION_QUESTIONS["product"]["criteria"]) == {"captions", "contract_review", "not_offered", "not_mentioned"}
     assert set(DECISION_QUESTIONS["caption_style"]["criteria"]) == {"basic", "speakers", "not_mentioned"}
     assert set(DECISION_QUESTIONS["contract_depth"]["criteria"]) == {"quick_scan", "full_review", "not_mentioned"}
-    assert set(DECISION_QUESTIONS["remember"]["criteria"]) == {"true_description", "false_description"}
+    assert set(DECISION_QUESTIONS["lasting"]["criteria"]) == {"lasting", "just_this_time", "not_stated"}
+    assert set(DECISION_QUESTIONS["note_kind"]["criteria"]) == {"rule", "preference"}
+    # The model classifies; the note's words come from Harbor's fixed templates, never from the model.
+    assert not any("write" in q["instructions"].casefold() for q in DECISION_QUESTIONS.values())
     # No budget, score, price or purchase question is ever asked of the model.
     assert "budget" not in json.dumps(DECISION_QUESTIONS).casefold()
 
@@ -322,17 +415,22 @@ def test_low_gemini_confidence_becomes_a_clarifying_question() -> None:
     plan = plan_chat(intent)
     assert plan["status"] == "clarify" and plan["clarify"]["slot"] == "product"
     # The buyer's quick answer resolves the slot with full confidence.
-    answered = asyncio.run(reader.read(["something for my workshop recording"], {"product": "captions", "caption_style": "basic"}))
+    answers = {"product": "captions", "caption_style": "basic"}
+    answered = asyncio.run(reader.read(["something for my workshop recording"], answers))
     assert answered.slots["product"] == Slot("captions", 1.0, "you")
+    # Gemini was unsure about everything, so Harbor also asks whether this should last.
+    assert plan_chat(answered)["clarify"]["slot"] == "lasting"
+    answered = asyncio.run(reader.read(["something for my workshop recording"], {**answers, "lasting": "just_this_time"}))
     assert plan_chat(answered)["query"] == "basic captions"
 
 
 @pytest.mark.parametrize("bad", [
     SimpleNamespace(answers=None),
     SimpleNamespace(answers={**_answers(), "extra": _answers()["product"]}),
-    SimpleNamespace(answers={k: v for k, v in _answers().items() if k != "remember"}),
+    SimpleNamespace(answers={k: v for k, v in _answers().items() if k != "lasting"}),
     SimpleNamespace(answers=_answers(product="pizza")),
-    SimpleNamespace(answers={**_answers(), "remember": {"noul": math.nan, "confidence": 0.5}}),
+    SimpleNamespace(answers={**_answers(), "lasting": {"choice": "forever", "confidence": 0.9}}),
+    SimpleNamespace(answers={**_answers(), "note_kind": {"choice": "rule", "confidence": math.nan}}),
     SimpleNamespace(answers={**_answers(), "product": {"choice": "captions", "confidence": 1.5}}),
     SimpleNamespace(answers={**_answers(), "product": {"choice": "captions", "confidence": True}}),
     SimpleNamespace(answers=_answers(), prompt_feedback=SimpleNamespace(block_reason="safety")),
@@ -492,14 +590,15 @@ def test_real_sdk_request_goes_only_to_google_with_the_fixed_questions(monkeypat
 
     def handler(request: Any) -> Any:
         requests.append(request)
-        return httpx2.Response(200, json={"answers": _answers(style="basic", p_yes=0.91, conf=0.88), "usage": {"total_output_tokens": 0}})
+        answers = _answers(style="basic", lasting="lasting", conf=0.88)
+        return httpx2.Response(200, json={"answers": answers, "usage": {"total_output_tokens": 0}})
 
     client = _real_client_with(handler, monkeypatch)
     reader = IntentReader(GeminiDecisionReader(FAKE_KEY, client_factory=lambda _k: client))
     intent = asyncio.run(reader.read(["Plain captions, remember this as my rule, budget 3 credits"]))
     assert intent.parser == GEMINI_MODEL and intent.notice is None
     assert intent.slots["caption_style"] == Slot("basic", 0.88, "gemini")
-    assert intent.slots["remember"] == Slot("yes", 0.91, "gemini")
+    assert intent.slots["lasting"] == Slot("lasting", 0.88, "gemini")
     assert intent.budget.value == 3
 
     (request,) = requests
@@ -509,7 +608,7 @@ def test_real_sdk_request_goes_only_to_google_with_the_fixed_questions(monkeypat
     body = json.loads(request.content)
     assert set(body) == {"model", "input", "questions"} and body["model"] == "gemini-decision-2"
     assert set(body["questions"]) == set(DECISION_QUESTIONS)
-    assert body["questions"]["remember"]["type"] == "noul"
+    assert body["questions"]["lasting"]["type"] == "choice"
     assert body["questions"]["product"]["criteria"] == DECISION_QUESTIONS["product"]["criteria"]
     assert FAKE_KEY not in request.content.decode()
 

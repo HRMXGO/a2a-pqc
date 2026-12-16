@@ -24,6 +24,7 @@ from market import contract_review
 from market.buyer import SELLER_REGISTRY, SAMPLE_CUES, EvidenceError, render_webvtt, validate_webvtt
 from market.contract_review import ReviewError, load_sample_contract, render_review_text, review_contract
 from market.memory import (
+    IMPROVE_TIMEOUT_S,
     READ_TIMEOUT_S,
     WRITE_TIMEOUT_S,
     RunPaths,
@@ -1041,9 +1042,22 @@ class PeerCluster:
 
 # Keys only the web process's intent reader may use; the buyer worker never inherits them.
 INTENT_ONLY_ENV_KEYS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
-ALLOWED_WORKER_OPS = frozenset({"ping", "ask", "buy", "search", "purchase", "feedback", "ask_build", "shutdown"})
+ALLOWED_WORKER_OPS = frozenset({
+    "ping", "ask", "buy", "search", "purchase", "feedback", "ask_build", "shutdown",
+    # Chat session memory (Cognee session cache) and its notes.
+    "session_read", "session_write", "note_rate", "note_permanent",
+})
 # Ops that unlink ready.json before writing to Cognee (memory.record_feedback).
-MUTATING_WORKER_OPS = frozenset({"feedback"})
+MUTATING_WORKER_OPS = frozenset({"feedback", "note_permanent"})
+
+
+def _narrowing(msg: Mapping[str, Any]) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if msg.get("budget") is not None:
+        extra["budget"] = msg["budget"]
+    if msg.get("exclude"):
+        extra["exclude"] = msg["exclude"]
+    return extra
 
 
 async def run_buyer_worker_loop(
@@ -1077,12 +1091,33 @@ async def run_buyer_worker_loop(
                 elif op == "ask":
                     out = {"ok": True, "payload": await service.ask()}
                 elif op == "search":
-                    # A buyer budget is optional and only ever tightens the recalled cap.
-                    extra = {"budget": msg["budget"]} if msg.get("budget") is not None else {}
-                    out = {"ok": True, "payload": await service.search(msg["query"], **extra)}
+                    # A buyer budget and excluded sellers are optional and only ever narrow the choice.
+                    out = {"ok": True, "payload": await service.search(msg["query"], **_narrowing(msg))}
                 elif op == "purchase":
-                    extra = {"budget": msg["budget"]} if msg.get("budget") is not None else {}
-                    out = {"ok": True, "payload": await service.purchase(msg["query"], msg["offer_id"], **extra)}
+                    out = {
+                        "ok": True,
+                        "payload": await service.purchase(msg["query"], msg["offer_id"], **_narrowing(msg)),
+                    }
+                elif op == "session_read":
+                    out = {"ok": True, "payload": await service.session_read(msg["session_id"])}
+                elif op == "session_write":
+                    out = {
+                        "ok": True,
+                        "payload": await service.session_write(
+                            msg["session_id"],
+                            message=msg["message"],
+                            reply=msg["reply"],
+                            filters=msg["filters"],
+                            note=msg.get("note"),
+                        ),
+                    }
+                elif op == "note_rate":
+                    out = {
+                        "ok": True,
+                        "payload": await service.note_rate(msg["session_id"], msg["entry_id"], msg["rating"]),
+                    }
+                elif op == "note_permanent":
+                    out = {"ok": True, "payload": await service.note_permanent(msg["session_id"], msg["entry_id"])}
                 elif op == "buy":
                     out = {"ok": True, "payload": await service.buy()}
                 elif op == "feedback":
@@ -1135,6 +1170,9 @@ class BuyerWorkerController:
 
     def timeout_for(self, op: str) -> float:
         """Mutating ops must not be killed between the readiness unlink and the ready write."""
+        if op == "note_permanent":
+            # A correction (recall, write, verified recall) plus Cognee improve() on one note.
+            return self._mutating_rpc_timeout_s + IMPROVE_TIMEOUT_S + 2 * WRITE_TIMEOUT_S
         return self._mutating_rpc_timeout_s if op in MUTATING_WORKER_OPS else self._rpc_timeout_s
 
     @property

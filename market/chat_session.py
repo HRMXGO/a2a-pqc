@@ -1,0 +1,388 @@
+"""One chat conversation's state: its signed session id, its search filters and its notes.
+
+Everything here is deterministic and free of Cognee imports, so the web process and the
+Cognee-owning buyer worker share the same validation:
+
+* ``ChatSessionIds`` issues random conversation ids signed with a per-run key, so the server
+  only accepts ids it issued. The page keeps the id for its tab only (``sessionStorage``).
+* ``FilterState`` is what the conversation has asked for so far: product, style or depth,
+  budget cap, excluded sellers, and whether the latest request was lasting or one-off. It is
+  stored in Cognee session memory as one strict JSON line per turn, and recalled after a page
+  refresh or a buyer restart.
+* ``compose_note`` words a lasting statement as a short session note (a Cognee session context
+  entry of the ``rules`` or ``preferences`` section). The words come from fixed templates; the
+  model only classified the message.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from market.buyer import SELLER_REGISTRY
+
+CHAT_DATASET = "harbor_chat_v1"
+SESSION_KEY_FILE = "chat_session.key"
+SESSION_ID_RE = re.compile(r"^chat-([0-9a-f]{32})-([0-9a-f]{32})$")
+# A promoted note gets its own small session, so improve() distills exactly that note.
+PERMANENT_SUFFIX = "-permanent-"
+FILTERS_PREFIX = "harbor-chat-filters v1 "
+# Mirrors cognee.infrastructure.session.session_context_models (GATE_CONFIDENCE and
+# MAX_CONTEXT_CONTENT_CHARS). The worker re-checks both with Cognee's own models.
+NOTE_GATE = 0.75
+NOTE_MAX_CHARS = 280
+NOTE_SECTIONS = {"rule": "rules", "preference": "preferences"}
+NOTE_KINDS = {section: kind for kind, section in NOTE_SECTIONS.items()}
+
+PRODUCTS = ("captions", "contract_review")
+CAPTION_STYLES = ("basic", "speakers", "not_mentioned")
+CONTRACT_DEPTHS = ("quick_scan", "full_review", "not_mentioned")
+MIN_BUDGET, MAX_BUDGET = 1, 99
+SELLER_NAMES: dict[str, str] = {sid: seller.company.split()[0] for sid, seller in SELLER_REGISTRY.items()}
+
+# Canonical directory searches: the existing matcher filters tiers by these terms.
+CANONICAL_QUERIES: dict[tuple[str, str], str] = {
+    ("captions", "speakers"): "captions with speaker names",
+    ("captions", "basic"): "basic captions",
+    ("captions", "not_mentioned"): "captions",
+    ("contract_review", "quick_scan"): "quick risk scan contract review",
+    ("contract_review", "full_review"): "full clause review",
+    ("contract_review", "not_mentioned"): "contract review",
+}
+
+
+class ChatSessionError(ValueError):
+    """A conversation id or stored state is invalid. Mapped to ``bad_request``."""
+
+    code = "bad_request"
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+def credits(amount: int) -> str:
+    return f"{amount} credit{'' if amount == 1 else 's'}"
+
+
+def join_names(names: Sequence[str], last: str = "or") -> str:
+    names = list(names)
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + f" {last} " + names[-1]
+
+
+# --- Conversation ids ----------------------------------------------------------------------
+
+
+class ChatSessionIds:
+    """Random conversation ids, signed with a private per-run key kept under the run dir."""
+
+    def __init__(self, key_path: Path) -> None:
+        self._key_path = Path(key_path)
+        self._key: bytes | None = None
+
+    @classmethod
+    def for_run(cls, run_dir: Path) -> "ChatSessionIds":
+        return cls(Path(run_dir) / SESSION_KEY_FILE)
+
+    def _load_key(self) -> bytes:
+        if self._key is not None:
+            return self._key
+        path = self._key_path
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(secrets.token_bytes(32))
+        st = os.lstat(path)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.getuid()
+            or stat.S_IMODE(st.st_mode) != 0o600
+            or st.st_size != 32
+        ):
+            raise ChatSessionError("The chat session key must be a private 32-byte file owned by this user.")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            self._key = handle.read()
+        return self._key
+
+    def _tag(self, token: str) -> str:
+        return hmac.new(self._load_key(), token.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+
+    def issue(self) -> str:
+        token = secrets.token_hex(16)
+        return f"chat-{token}-{self._tag(token)}"
+
+    def validate(self, value: Any) -> str:
+        match = SESSION_ID_RE.fullmatch(value) if isinstance(value, str) else None
+        if not match or not hmac.compare_digest(match.group(2), self._tag(match.group(1))):
+            raise ChatSessionError("This conversation isn’t one Harbor started. Start a new conversation.")
+        return value
+
+
+def check_session_id_shape(value: Any) -> str:
+    """The worker's check: the id is well formed (the web process already verified the tag)."""
+    if not isinstance(value, str) or not SESSION_ID_RE.fullmatch(value):
+        raise ChatSessionError("Invalid conversation id.")
+    return value
+
+
+def permanent_session_id(session_id: str, entry_id: str) -> str:
+    """A separate session per promoted note, so distillation sees only that confirmed note."""
+    digest = hashlib.sha256(entry_id.encode("utf-8")).hexdigest()[:16]
+    return f"{check_session_id_shape(session_id)}{PERMANENT_SUFFIX}{digest}"
+
+
+# --- Filters --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FilterState:
+    product: str
+    style: str = "not_mentioned"
+    depth: str = "not_mentioned"
+    cap: int | None = None
+    exclude: tuple[str, ...] = ()
+    lasting: bool = False
+
+    def __post_init__(self) -> None:
+        if self.product not in PRODUCTS:
+            raise ChatSessionError("Unknown product in the conversation filters.")
+        if self.style not in CAPTION_STYLES or self.depth not in CONTRACT_DEPTHS:
+            raise ChatSessionError("Unknown style in the conversation filters.")
+        if self.cap is not None and (
+            isinstance(self.cap, bool) or not isinstance(self.cap, int) or not MIN_BUDGET <= self.cap <= MAX_BUDGET
+        ):
+            raise ChatSessionError("The conversation budget must be 1 to 99 credits.")
+        if (
+            not isinstance(self.exclude, tuple)
+            or any(sid not in SELLER_NAMES for sid in self.exclude)
+            or list(self.exclude) != sorted(set(self.exclude))
+        ):
+            raise ChatSessionError("Unknown seller in the conversation filters.")
+        if not isinstance(self.lasting, bool):
+            raise ChatSessionError("Invalid lasting flag in the conversation filters.")
+
+    @property
+    def style_key(self) -> str:
+        return self.style if self.product == "captions" else self.depth
+
+    @property
+    def query(self) -> str:
+        return CANONICAL_QUERIES[(self.product, self.style_key)]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "product": self.product,
+            "style": self.style,
+            "depth": self.depth,
+            "cap": self.cap,
+            "exclude": list(self.exclude),
+            "lasting": self.lasting,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "FilterState":
+        keys = {"product", "style", "depth", "cap", "exclude", "lasting"}
+        if not isinstance(raw, Mapping) or set(raw) != keys or not isinstance(raw["exclude"], list):
+            raise ChatSessionError("Invalid conversation filters.")
+        return cls(
+            product=raw["product"],
+            style=raw["style"],
+            depth=raw["depth"],
+            cap=raw["cap"],
+            exclude=tuple(raw["exclude"]),
+            lasting=raw["lasting"],
+        )
+
+    def to_context(self) -> str:
+        return FILTERS_PREFIX + json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+
+    @classmethod
+    def from_context(cls, context: Any) -> "FilterState | None":
+        """The filters stored with one session turn, or None for anything else."""
+        if not isinstance(context, str) or not context.startswith(FILTERS_PREFIX) or len(context) > 400:
+            return None
+        try:
+            return cls.from_dict(json.loads(context[len(FILTERS_PREFIX):]))
+        except (ValueError, ChatSessionError):
+            return None
+
+    def describe(self) -> str:
+        """Short words for confirmations: "speaker names, max 4 credits, not Oak"."""
+        if self.product == "captions":
+            parts = [{"speakers": "speaker names", "basic": "basic captions"}.get(self.style, "workshop captions")]
+        else:
+            parts = [{"quick_scan": "quick risk scan", "full_review": "full clause review"}.get(self.depth, "contract review")]
+        if self.cap is not None:
+            parts.append(f"max {credits(self.cap)}")
+        if self.exclude:
+            parts.append("not " + join_names([SELLER_NAMES[sid] for sid in self.exclude]))
+        return ", ".join(parts)
+
+
+def latest_filters(turns: Sequence[Mapping[str, Any]]) -> FilterState | None:
+    """The newest valid filters among a session's stored turns (others are ignored)."""
+    for turn in reversed(list(turns)):
+        state = FilterState.from_context(turn.get("context"))
+        if state is not None:
+            return state
+    return None
+
+
+# --- Notes ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class NoteCandidate:
+    kind: str  # "rule" or "preference"
+    content: str
+    confidence: float
+    filters: FilterState = field(compare=False)
+
+    @property
+    def section(self) -> str:
+        return NOTE_SECTIONS[self.kind]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"kind": self.kind, "section": self.section, "content": self.content, "confidence": round(self.confidence, 3)}
+
+
+def compose_note(state: FilterState, mentioned: set[str], kind: str, confidence: float) -> NoteCandidate | None:
+    """Word a lasting statement as one short sentence. Only what the message named goes in.
+
+    ``mentioned`` holds the fields this message set ("style", "depth", "cap", "exclude");
+    a bare "remember that" uses the whole conversation's filters instead.
+    """
+    if kind not in NOTE_SECTIONS or not 0.0 <= confidence <= 1.0:
+        return None
+    fields = mentioned or {"style", "depth", "cap", "exclude"}
+    names = [SELLER_NAMES[sid] for sid in state.exclude] if "exclude" in fields else []
+    limits: list[str] = []
+    if "cap" in fields and state.cap is not None:
+        limits.append(f"within {credits(state.cap)}")
+    if names:
+        limits.append(("never from " if kind == "rule" else "not from ") + join_names(names))
+    if state.product == "captions":
+        style = state.style if "style" in fields else "not_mentioned"
+        if kind == "rule":
+            head = {
+                "speakers": "Workshop captions must include speaker names",
+                "basic": "Workshop captions should be basic, without speaker names",
+            }.get(style, "Workshop captions")
+        else:
+            head = {
+                "speakers": "You prefer workshop captions with speaker names",
+                "basic": "You prefer basic workshop captions without speaker names",
+            }.get(style, "You prefer workshop captions")
+    else:
+        depth = state.depth if "depth" in fields else "not_mentioned"
+        if kind == "rule":
+            head = {
+                "full_review": "Contract reviews must be a full clause review",
+                "quick_scan": "Contract reviews should be a quick risk scan",
+            }.get(depth, "Contract reviews")
+        else:
+            head = {
+                "full_review": "You prefer full clause reviews for contracts",
+                "quick_scan": "You prefer quick risk scans for contracts",
+            }.get(depth, "You prefer contract reviews")
+    bare = head in ("Workshop captions", "Contract reviews", "You prefer workshop captions", "You prefer contract reviews")
+    if bare and not limits:
+        return None
+    if bare and len(limits) == 1 and names:
+        subject = "workshop captions" if state.product == "captions" else "contract reviews"
+        who = join_names(names)
+        content = f"Never hire {who} for {subject}." if kind == "rule" else f"You’d rather not hire {who} for {subject}."
+    elif bare:
+        # "Workshop captions must stay within 4 credits." / "You prefer workshop captions within 4 credits."
+        content = f"{head} {'must stay ' if kind == 'rule' else ''}{', '.join(limits)}."
+    else:
+        content = head + (", " + ", ".join(limits) if limits else "") + "."
+    return NoteCandidate(kind, content[:NOTE_MAX_CHARS], confidence, state)
+
+
+def note_view(entry: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the page shows for one stored Cognee session context entry (or None to skip it)."""
+    section = entry.get("section")
+    entry_id = entry.get("id")
+    content = entry.get("content")
+    if section not in NOTE_KINDS or not isinstance(entry_id, str) or not isinstance(content, str):
+        return None
+    if entry.get("expired_at") or entry.get("context_profile", "qa") != "qa":
+        return None
+    helpful = int(entry.get("helpful_count") or 0)
+    harmful = int(entry.get("harmful_count") or 0)
+    confidence = float(entry.get("confidence") or 0.0)
+    return {
+        "id": entry_id,
+        "kind": NOTE_KINDS[section],
+        "content": content[:NOTE_MAX_CHARS],
+        "confidence": round(confidence, 3),
+        "helpful": helpful,
+        "harmful": harmful,
+        # Cognee's serving gate (is_context_entry_usable): never rated harmful, confident enough.
+        "usable": harmful == 0 and confidence >= NOTE_GATE,
+        "created_at": entry.get("created_at"),
+    }
+
+
+# --- Permanent notes ------------------------------------------------------------------------
+
+PROMOTION_PREFIX = "harbor-chat-permanent v1 "
+_SPEAKER_RULE_RE = re.compile(
+    r"^(?:Workshop captions must include speaker names|You prefer workshop captions with speaker names)"
+    r"(?:, within ([1-9][0-9]?) credits?)?(?:, (?:never|not) from [A-Za-z ,]+)?\.$"
+)
+
+
+def speaker_rule_cap(content: str) -> tuple[bool, int | None]:
+    """Whether a note is one of Harbor's own speaker-names notes, and the cap it names.
+
+    Only these notes map onto the caption correction grammar (F1: speakers within N credits);
+    every other note becomes long-term memory through Cognee distillation alone.
+    """
+    match = _SPEAKER_RULE_RE.fullmatch(content) if isinstance(content, str) else None
+    if not match:
+        return False, None
+    return True, int(match.group(1)) if match.group(1) else None
+
+
+def promotion_context(entry_id: str, outcome: Mapping[str, Any]) -> str:
+    record = {"entry_id": entry_id, "rule": bool(outcome.get("rule")), "distilled": bool(outcome.get("distilled"))}
+    return PROMOTION_PREFIX + json.dumps(record, sort_keys=True, separators=(",", ":"))
+
+
+def promoted_entries(turns: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, bool]]:
+    """Notes this conversation made permanent, from the promotion turns stored in its session."""
+    promoted: dict[str, dict[str, bool]] = {}
+    for turn in turns:
+        context = turn.get("context")
+        if not isinstance(context, str) or not context.startswith(PROMOTION_PREFIX) or len(context) > 300:
+            continue
+        try:
+            record = json.loads(context[len(PROMOTION_PREFIX):])
+        except ValueError:
+            continue
+        if (
+            isinstance(record, dict)
+            and set(record) == {"entry_id", "rule", "distilled"}
+            and isinstance(record["entry_id"], str)
+            and isinstance(record["rule"], bool)
+            and isinstance(record["distilled"], bool)
+        ):
+            promoted[record["entry_id"]] = {"rule": record["rule"], "distilled": record["distilled"]}
+    return promoted

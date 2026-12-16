@@ -24,16 +24,40 @@
   // The budget the chat read for the offers on screen. Buy sends it back so the
   // server re-ranks with the same limit; it can only tighten the remembered cap.
   let searchedBudget = null;
+  // Sellers the conversation excluded. Buy sends them back; they only narrow the choice.
+  let searchedExclude = [];
   // While Harbor waits for an answer to its clarifying question.
   let chatPending = null;
   const MAX_TURNS = 4;
   const MAX_CHAT_CHARS = 600;
   const SLOT_LABELS = {
-    product: { captions: "Captions", contract_review: "Contract review", not_offered: "Not offered here" },
+    product: { captions: "Captions", contract_review: "Contract review", not_offered: "Not offered here", not_mentioned: "No product named" },
     caption_style: { basic: "Basic captions", speakers: "Speaker names", not_mentioned: "Style not mentioned" },
     contract_depth: { quick_scan: "Quick scan", full_review: "Full review", not_mentioned: "Depth not mentioned" },
-    remember: { yes: "Remember as a rule", no: "Just this order" },
+    lasting: { lasting: "Lasting preference", just_this_time: "Just this order", not_stated: "Not said if lasting" },
   };
+  const LAYERS = { session: "Session memory", note: "Note", long_term: "Long-term memory" };
+  // The server issues the conversation id. It stays in this tab only (sessionStorage), so a
+  // refresh or a Harbor restart recalls the conversation, and a new tab starts a new one.
+  const CONVERSATION_KEY = "harbor-conversation";
+
+  function conversationId() {
+    try {
+      return sessionStorage.getItem(CONVERSATION_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function keepConversation(id) {
+    try {
+      if (id) sessionStorage.setItem(CONVERSATION_KEY, id);
+      else sessionStorage.removeItem(CONVERSATION_KEY);
+    } catch {
+      // Storage blocked: the conversation still works until the page reloads.
+    }
+    byId("btn-new-chat").hidden = !id;
+  }
 
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -93,6 +117,7 @@
     selected = null;
     searched = "";
     searchedBudget = null;
+    searchedExclude = [];
     namedPrice = null;
   }
 
@@ -453,15 +478,107 @@
       : `${info.reason} A number parser reads the budget.`);
   }
 
-  function say(who, text, extra = []) {
+  function say(who, text, extra = [], memory = null) {
     const log = byId("chat-log");
     const row = document.createElement("li");
     row.className = `msg from-${who}`;  // not "harbor": that class is the lighthouse illustration
-    row.append(element("span", who === "you" ? "You" : "Harbor"), element("p", text), ...extra);
+    let author = who === "you" ? "You" : "Harbor";
+    if (memory) {
+      // A memory confirmation names its layer, and says plainly when the write failed.
+      row.classList.add("memory", memory.ok ? "saved" : "failed");
+      author = `Harbor · ${LAYERS[memory.layer] ?? "Memory"}${memory.ok ? "" : " · not saved"}`;
+    }
+    row.append(element("span", author), element("p", text), ...extra);
     log.append(row);
     log.hidden = false;
-    while (log.children.length > 12) log.firstElementChild.remove();
+    while (log.children.length > 20) log.firstElementChild.remove();
     log.scrollTop = log.scrollHeight;
+  }
+
+  // Harbor's server sends these only after Cognee confirmed the write (or reports the failure).
+  function confirmMemory(items) {
+    for (const item of items ?? []) say("harbor", item.text, [], { layer: item.layer, ok: item.ok });
+  }
+
+  function showNotes(session) {
+    if (!session) return;
+    const notes = session.notes ?? [];
+    byId("notes-list").replaceChildren(...notes.map(noteRow));
+    byId("notes").hidden = !notes.length;
+  }
+
+  function noteRow(note) {
+    const row = document.createElement("li");
+    row.className = `note ${note.kind}`;
+    const kind = element("span", note.kind === "rule" ? "Rule" : "Preference");
+    kind.className = "kind";
+    const meta = element("p", `Confidence ${note.confidence.toFixed(2)} · helpful ${note.helpful} · harmful ${note.harmful}`);
+    meta.className = "meta";
+    row.append(kind, element("p", note.content), meta);
+    if (note.permanent) {
+      const done = element("p", "Permanent: saved to Harbor’s long-term memory.");
+      done.className = "permanent";
+      row.append(done);
+      return row;
+    }
+    if (!note.usable) {
+      const hint = element("p", "Rated harmful or below 75% confidence, so Harbor won’t use it or make it permanent.");
+      hint.className = "hint";
+      row.append(hint);
+    }
+    const actions = document.createElement("div");
+    actions.className = "note-actions";
+    for (const [action, label] of [["helpful", "Helpful"], ["harmful", "Harmful"], ["permanent", "Make this a permanent rule"]]) {
+      const button = element("button", label);
+      button.type = "button";
+      button.className = action === "permanent" ? "primary" : "secondary";
+      button.dataset.action = action;
+      button.dataset.usable = String(note.usable);
+      button.disabled = busy || !connected || (action === "permanent" && !note.usable);
+      button.addEventListener("click", () => run(action === "permanent" ? "permanent" : "note", () => rateNote(note, action)));
+      actions.append(button);
+    }
+    row.append(actions);
+    return row;
+  }
+
+  // Ratings and permanent rules happen only on these clicks; the model never writes memory.
+  async function rateNote(note, action) {
+    const sessionId = conversationId();
+    if (!sessionId) return;
+    if (action === "permanent") say("you", `Make this a permanent rule: ${note.content}`);
+    const data = await apiPost("/api/chat/note", { session_id: sessionId, entry_id: note.id, action });
+    confirmMemory(data.chat.confirmations);
+    showNotes(data.chat.session);
+    if (action === "permanent") await resumeConversation("permanent");
+  }
+
+  // Recall this tab's conversation from Cognee session memory and reapply its filters.
+  async function resumeConversation(reason) {
+    const sessionId = conversationId();
+    if (!sessionId) return;
+    const data = await apiPost("/api/chat/resume", { session_id: sessionId });
+    const reply = data.chat;
+    keepConversation(reply.session_id);
+    showNotes(reply.session);
+    if (!reply.filters) return;
+    clearDecision();
+    if (reason !== "permanent") say("harbor", reason === "restart" ? `Harbor restarted. ${reply.reply}` : reply.reply);
+    query.value = reply.query;
+    showSearch(data);
+    searchedBudget = reply.budget;
+    searchedExclude = reply.exclude ?? [];
+  }
+
+  function newConversation() {
+    keepConversation(null);
+    chatPending = null;
+    showOptions(null);
+    byId("chat-log").replaceChildren();
+    byId("chat-log").hidden = true;
+    byId("notes-list").replaceChildren();
+    byId("notes").hidden = true;
+    chatInput.focus();
   }
 
   // Show how Harbor read the message: which parser answered, how fast, and how sure it was.
@@ -469,10 +586,11 @@
     const { parser, slots, budget: asked } = intent;
     const shown = ["product"];
     if (slots.product.value === "captions") shown.push("caption_style");
-    // Mention remembering only when the buyer asked for it or Harbor is unsure.
-    if (slots.product.value === "captions"
-        && (slots.remember.value === "yes" || slots.remember.confidence < intent.threshold)) shown.push("remember");
     if (slots.product.value === "contract_review") shown.push("contract_depth");
+    // Mention lasting or one-off only when the buyer said so or Harbor is unsure.
+    if (slots.lasting && (slots.lasting.value !== "not_stated" || slots.lasting.confidence < intent.threshold)) {
+      shown.push("lasting");
+    }
     const parts = shown.map((name) => {
       const slot = slots[name];
       const how = slot.source === "you" ? "your answer"
@@ -515,9 +633,14 @@
     const payload = { message: turns[0] };
     if (turns.length > 1) payload.replies = turns.slice(1);
     if (Object.keys(resolved).length) payload.resolved = resolved;
+    const sessionId = conversationId();
+    if (sessionId) payload.session_id = sessionId;
     const data = await apiPost("/api/chat", payload);
     const reply = data.chat;
+    keepConversation(reply.session_id);
     say("harbor", reply.reply, readout(reply.intent));
+    confirmMemory(reply.confirmations);
+    showNotes(reply.session);
     if (reply.status === "clarify") {
       chatPending = { turns, resolved };
       showOptions(reply.clarify);
@@ -533,20 +656,7 @@
     query.value = reply.query;
     showSearch(data);
     searchedBudget = reply.budget;
-    propose(reply.memory_proposal);
-  }
-
-  // Harbor never saves a rule itself: it only fills in the form for the buyer to save.
-  function propose(proposal) {
-    if (!proposal) return;
-    if (!proposal.available) return say("harbor", proposal.reason);
-    if (!canChange) return say("harbor", "Harbor can’t change its saved rules right now.");
-    editPreferences(true);
-    captionStyle.value = "speakers";
-    budget.value = String(proposal.cap);
-    updatePreferences();
-    say("harbor", `I filled in speaker names within ${credits(proposal.cap)} under “What Harbor remembers”. `
-      + `Nothing is saved until you click Save to Harbor’s memory.${proposal.note ? ` ${proposal.note}` : ""}`);
+    searchedExclude = reply.exclude ?? [];
   }
 
   function sendChat() {
@@ -567,6 +677,7 @@
   async function buy() {
     if (!selected?.eligible || !connected || query.value.trim() !== searched) return;
     const limit = searchedBudget ? { budget: searchedBudget } : {};
+    if (searchedExclude.length) limit.exclude = searchedExclude;
     const data = await apiPost("/api/buy", { query: searched, offer_id: selected.record_id, ...limit });
     clearOffers();
     recall(data);
@@ -633,6 +744,8 @@
     const source = canChange ? "the workshop brief" : "your correction";
     outcome("Harbor remembered your preferences",
       `After restarting, Harbor found ${source} in Cognee. It will look for ${rule.mode === "speakers" ? "speaker names" : "basic captions"} within ${credits(rule.cap)}. Search again to see the matches.`);
+    // The new process recalls this tab's conversation from Cognee session memory too.
+    await resumeConversation("restart");
   }
 
   async function changeAccess(enable) {
@@ -658,14 +771,25 @@
   function showFailure(action, error) {
     const data = error.cause;
     const code = data?.reason_code;
+    const conversation = ["chat", "resume", "note", "permanent"].includes(action);
     if (action === "chat") {
       chatPending = null;
       showOptions(null);
       say("harbor", code ? `I couldn’t finish: ${data.message}` : "I couldn’t reach the server.",
-        data?.chat ? readout(data.chat.intent) : []);
+        data?.chat?.intent ? readout(data.chat.intent) : []);
+    }
+    if (conversation) confirmMemory(data?.chat?.confirmations);
+    if (conversation && !data?.chat?.confirmations?.length && action !== "chat") {
+      say("harbor", code ? `I couldn’t finish: ${data.message}` : "I couldn’t reach the server.");
+    }
+    if (code === "invalid_session") {
+      newConversation();
+      say("harbor", "Harbor couldn’t continue that conversation, so this is a new one. Send your request again.");
     }
     showText("problem", code ? `${code} · ${data.message}` : "The server did not return a usable response.");
     if (code === "memory_disconnected") return disconnected(action === "buy" || action === "test");
+    // A note or a recall that failed leaves the offers on screen; the thread says what failed.
+    if (action === "note" || action === "permanent" || action === "resume") return;
     if (action === "build") {
       showText("build-answer", "The saved build decision is unavailable. Try again later.");
       return;
@@ -702,6 +826,9 @@
     byId("btn-search").disabled = query.disabled = busy || !connected;
     byId("btn-chat").disabled = chatInput.disabled = busy || !connected;
     for (const button of byId("chat-options").querySelectorAll("button")) button.disabled = busy || !connected;
+    for (const button of byId("notes-list").querySelectorAll("button")) {
+      button.disabled = busy || !connected || (button.dataset.action === "permanent" && button.dataset.usable !== "true");
+    }
     byId("btn-buy").disabled = busy || !selected || !connected;
     byId("btn-feedback").disabled = !canSavePreferences();
     build.disabled = busy || !connected;
@@ -731,10 +858,11 @@
     busy = true;
     controls();
     showText("problem", "");
+    // Note ratings and the conversation recall have no button of their own.
     const button = byId(`btn-${action === "state" ? "retry" : action}`);
-    button.setAttribute("aria-busy", "true");
-    const timed = action === "feedback" || action === "restart";
-    const label = button.textContent;
+    button?.setAttribute("aria-busy", "true");
+    const timed = action === "feedback" || action === "restart" || action === "permanent";
+    const label = button?.textContent;
     let finishTimer;
     const pending = {
       buy: "Checking the selected tier and placing your order…",
@@ -744,15 +872,19 @@
       restore: "Reconnecting Harbor’s memory…",
       test: "Asking Harbor to buy without memory…",
       chat: "Reading your message…",
+      resume: "Recalling this conversation…",
+      permanent: "Making the note permanent…",
     };
     if (pending[action]) {
       outcome(pending[action], "");
       if (timed) {
         const restarting = action === "restart";
-        button.textContent = restarting ? "Restarting…" : "Saving…";
+        if (button) button.textContent = restarting ? "Restarting…" : "Saving…";
         showText("explanation", restarting
           ? "Starting a brand-new process and reloading Harbor’s Cognee memory…"
-          : "Writing your rule into Cognee graph memory…");
+          : action === "permanent"
+            ? "Cognee improve() is distilling this note into Harbor’s long-term memory. This can take a minute…"
+            : "Writing your rule into Cognee graph memory…");
         finishTimer = startMemoryTimer(action);
       }
       byId("outcome").scrollIntoView({ block: "nearest" });
@@ -764,11 +896,11 @@
       showFailure(action, error);
     } finally {
       finishTimer?.();
-      if (timed) button.textContent = label;
-      button.removeAttribute("aria-busy");
+      if (timed && button) button.textContent = label;
+      button?.removeAttribute("aria-busy");
       busy = false;
       controls();
-      if (action === "chat") {
+      if (action === "chat" || action === "note" || action === "permanent" || action === "resume") {
         // Keep the conversation going: focus a quick answer, else the message box.
         const next = byId("chat-options").querySelector("button") ?? chatInput;
         if (document.activeElement === document.body && !next.disabled) next.focus({ preventScroll: true });
@@ -822,6 +954,9 @@
     await loadState();
   }));
   byId("btn-retry").addEventListener("click", () => run("state", loadState));
+  byId("btn-new-chat").addEventListener("click", () => {
+    if (!busy) newConversation();
+  });
   build.addEventListener("click", () => run("build", askBuild));
   byId("btn-download").addEventListener("click", () => {
     if (!lastOrder) return;
@@ -840,5 +975,9 @@
     }, 1600);
   });
 
-  run("state", loadState);
+  // After the state loads, a tab that already had a conversation recalls it from session memory.
+  run("state", loadState).then(() => {
+    keepConversation(conversationId());
+    if (connected && conversationId()) run("resume", () => resumeConversation("refresh"));
+  });
 })();

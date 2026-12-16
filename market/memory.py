@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import stat
@@ -15,6 +16,17 @@ from uuid import UUID
 from dotenv import dotenv_values
 
 from market import DLT_JSON_BACKEND
+from market.chat_session import (
+    ChatSessionError,
+    FilterState,
+    check_session_id_shape,
+    latest_filters,
+    note_view,
+    permanent_session_id,
+    promoted_entries,
+    promotion_context,
+)
+from market.session_memory import CogneeSessionStore, SessionStoreError
 from market.buyer import (
     BUILD_DATASET,
     OFFERS_DATASET,
@@ -45,9 +57,13 @@ EXPECTED_PROVIDER: dict[str, Any] = {
     "embedding_dimensions": 384,
 }
 
+_LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 READ_TIMEOUT_S = 30.0
 WRITE_TIMEOUT_S = 90.0
+# improve() cognifies the note's session and distills it with the LLM.
+IMPROVE_TIMEOUT_S = 180.0
+MAX_TURN_CHARS = 600
 _UNSAFE_ENV_KEYS = ("SSLKEYLOGFILE", "COGNEE_API_URL", "COGNEE_REMOTE_URL")
 # Keys Cognee reads that can redirect memory to a remote store, change endpoints or
 # disable per-dataset isolation. Any inherited key with one of these prefixes fails closed.
@@ -253,7 +269,13 @@ def configure_cognee_env(
     target["EMBEDDING_MODEL"] = str(EXPECTED_PROVIDER["embedding_model"])
     target["EMBEDDING_DIMENSIONS"] = str(EXPECTED_PROVIDER["embedding_dimensions"])
     target["TELEMETRY_DISABLED"] = "1"
-    target["CACHING"] = "false"
+    # Session memory (chat conversations and their notes) lives in Cognee's session cache, a
+    # SQLite file under this run's SYSTEM_ROOT_DIRECTORY. Cognee never analyses turns with its
+    # own LLM (AUTO_FEEDBACK) and never bridges sessions into the graph on its own
+    # (IMPROVE_AUTO_ENABLED): only the buyer's "Make this a permanent rule" click runs improve().
+    target["CACHING"] = "true"
+    target["CACHE_BACKEND"] = "sqlite"
+    target["AUTO_FEEDBACK"] = "false"
     target["IMPROVE_AUTO_ENABLED"] = "false"
     target["COGNEE_ENV_FILE"] = str(paths.cognee_env_file)
     target["SYSTEM_ROOT_DIRECTORY"] = str(paths.system_root)
@@ -520,8 +542,12 @@ class MemoryAdapter:
         read_timeout_s: float = READ_TIMEOUT_S,
         write_timeout_s: float = WRITE_TIMEOUT_S,
         build_excerpt_path: Path | None = None,
+        session_store: Any | None = None,
+        improve_timeout_s: float = IMPROVE_TIMEOUT_S,
     ) -> None:
         self.paths = paths
+        self._session_store = session_store
+        self._improve_timeout_s = improve_timeout_s
         self._build_excerpt_path = (
             Path(build_excerpt_path).resolve()
             if build_excerpt_path is not None
@@ -1058,6 +1084,220 @@ class MemoryAdapter:
             verified["mutated"] = True
             verified["feedback_text"] = f1_text
             return verified
+
+    # --- Chat session memory (Cognee session cache) ---------------------------------------
+
+    def _session(self) -> Any:
+        if self._session_store is None:
+            self._session_store = CogneeSessionStore(self._get_sdk())
+        return self._session_store
+
+    async def _locked_session(self, work: Any, *, timeout: float) -> Any:
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            store = self._session()
+            try:
+                out = await asyncio.wait_for(work(store), timeout=timeout)
+            except MemoryError:
+                raise
+            except SessionStoreError as exc:
+                raise MemoryError(exc.code, exc.message) from exc
+            except ChatSessionError as exc:
+                raise MemoryError("bad_request", exc.message) from exc
+            except TimeoutError as exc:
+                raise MemoryError("memory_timeout", "Session memory timed out.") from exc
+            except Exception as exc:
+                # Only the exception class is logged: Cognee messages can carry session content.
+                _LOG.warning("session_memory_error (%s)", type(exc).__name__)
+                raise MemoryError("session_unavailable", "Session memory is unavailable.") from exc
+            # A cut applied while the call was in flight must still stop the caller.
+            self._require_connected()
+            return out
+
+    @staticmethod
+    def _session_view(session_id: str, turns: list[dict[str, Any]], notes: list[dict[str, Any]]) -> dict[str, Any]:
+        state = latest_filters(turns)
+        promoted = promoted_entries(turns)
+        views = []
+        for raw in notes:
+            view = note_view(raw)
+            if view is not None:
+                view["permanent"] = promoted.get(view["id"])
+                views.append(view)
+        return {
+            "session_id": session_id,
+            "turns": sum(1 for t in turns if FilterState.from_context(t.get("context")) is not None),
+            "filters": state.to_dict() if state else None,
+            "notes": views,
+        }
+
+    async def session_read(self, session_id: str) -> dict[str, Any]:
+        """The conversation's latest filters and notes, recalled from Cognee session memory."""
+        sid = check_session_id_shape(session_id)
+
+        async def work(store: Any) -> dict[str, Any]:
+            return self._session_view(sid, await store.read_turns(sid), await store.notes(sid))
+
+        return await self._locked_session(work, timeout=self._read_timeout_s)
+
+    async def session_write(
+        self,
+        session_id: str,
+        *,
+        message: str,
+        reply: str,
+        filters: Mapping[str, Any],
+        note: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Store one applied turn (and an optional note), then read both back to confirm them."""
+        sid = check_session_id_shape(session_id)
+        state = FilterState.from_dict(filters)
+        for text in (message, reply):
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_TURN_CHARS:
+                raise MemoryError("bad_request", "A session turn needs short text.")
+
+        async def work(store: Any) -> dict[str, Any]:
+            qa_id = await store.write_turn(sid, question=message, answer=reply, context=state.to_context())
+            turns = await store.read_turns(sid)
+            if not any(t["qa_id"] == qa_id and FilterState.from_context(t["context"]) == state for t in turns):
+                raise SessionStoreError("session_write_failed", "Cognee did not confirm this turn in session memory.")
+            note_result = await self._store_note(store, sid, note, qa_id) if note is not None else None
+            view = self._session_view(sid, turns, await store.notes(sid))
+            return {**view, "stored": {"qa_id": qa_id, "filters": state.to_dict()}, "note": note_result}
+
+        return await self._locked_session(work, timeout=self._write_timeout_s)
+
+    @staticmethod
+    async def _store_note(store: Any, sid: str, note: Mapping[str, Any], qa_id: str) -> dict[str, Any]:
+        """Store a note through Cognee and confirm it by reading it back. Never raises."""
+        failed = {"ok": False, "code": "note_failed", "message": "Cognee did not store the note."}
+        if not isinstance(note, Mapping) or set(note) != {"kind", "section", "content", "confidence"}:
+            return {**failed, "code": "invalid_note", "message": "Harbor could not word this note."}
+        try:
+            before = {n["id"] for n in await store.notes(sid)}
+            entry_id = await store.add_note(
+                sid,
+                section=note["section"],
+                content=note["content"],
+                confidence=float(note["confidence"]),
+                source_id=qa_id,
+            )
+            after = {n["id"]: n for n in await store.notes(sid)}
+        except SessionStoreError as exc:
+            return {"ok": False, "code": exc.code, "message": exc.message}
+        except Exception:
+            return failed
+        if not entry_id or entry_id not in after or note_view(after[entry_id]) is None:
+            return failed
+        return {"ok": True, "new": entry_id not in before, "note": note_view(after[entry_id])}
+
+    async def note_rate(self, session_id: str, entry_id: str, rating: str) -> dict[str, Any]:
+        """Count one helpful or harmful rating on a note, confirmed by reading it back."""
+        sid = check_session_id_shape(session_id)
+        if rating not in ("helpful", "harmful") or not isinstance(entry_id, str) or not 0 < len(entry_id) <= 100:
+            raise MemoryError("bad_request", "Rate a note as helpful or harmful.")
+        key = f"{rating}_count"
+
+        async def work(store: Any) -> dict[str, Any]:
+            before = {n["id"]: n for n in await store.notes(sid)}
+            if entry_id not in before:
+                raise SessionStoreError("note_not_found", "Harbor can’t find that note in this conversation.")
+            await store.rate_note(sid, entry_id, rating)
+            notes = await store.notes(sid)
+            after = next((n for n in notes if n["id"] == entry_id), None)
+            if after is None or int(after.get(key) or 0) != int(before[entry_id].get(key) or 0) + 1:
+                raise SessionStoreError("rating_failed", "Cognee did not record the rating.")
+            view = self._session_view(sid, await store.read_turns(sid), notes)
+            return {**view, "rated": note_view(after)}
+
+        return await self._locked_session(work, timeout=self._write_timeout_s)
+
+    async def note_promote(self, session_id: str, entry_id: str) -> dict[str, Any]:
+        """Copy one confirmed note into its own session, so improve() distills only that note."""
+        sid = check_session_id_shape(session_id)
+        if not isinstance(entry_id, str) or not 0 < len(entry_id) <= 100:
+            raise MemoryError("bad_request", "Choose a note to make permanent.")
+        pid = permanent_session_id(sid, entry_id)
+
+        async def work(store: Any) -> dict[str, Any]:
+            notes = {n["id"]: n for n in await store.notes(sid)}
+            note = notes.get(entry_id)
+            if note is None:
+                raise SessionStoreError("note_not_found", "Harbor can’t find that note in this conversation.")
+            view = note_view(note)
+            if view is None or not view["usable"]:
+                raise SessionStoreError(
+                    "note_not_usable",
+                    "This note was rated harmful or is below 75% confidence, so Harbor won’t make it permanent.",
+                )
+            turns = await store.read_turns(sid)
+            sources = set(note.get("source_qa_ids") or []) | set(note.get("source_feedback_ids") or [])
+            source = next((t for t in turns if t["qa_id"] in sources), None)
+            if not await store.read_turns(pid):
+                await store.write_turn(
+                    pid,
+                    question=(source or {}).get("question") or note["content"],
+                    answer=note["content"],
+                    context=(source or {}).get("context") or "",
+                )
+            p_turns = await store.read_turns(pid)
+            if not p_turns:
+                raise SessionStoreError("session_write_failed", "Cognee did not store the note for distillation.")
+            p_entry = await store.add_note(
+                pid,
+                section=note["section"],
+                content=note["content"],
+                confidence=float(note["confidence"]),
+                source_id=p_turns[0]["qa_id"],
+            )
+            p_note = next((n for n in await store.notes(pid) if n["id"] == p_entry), None)
+            if p_note is None:
+                raise SessionStoreError("note_failed", "Cognee did not store the note for distillation.")
+            # The click confirms the note: Cognee's distillation counts that helpful rating.
+            if int(p_note.get("helpful_count") or 0) == 0:
+                await store.rate_note(pid, p_entry, "helpful")
+            if int(note.get("helpful_count") or 0) == 0:
+                await store.rate_note(sid, entry_id, "helpful")
+            confirmed = next((n for n in await store.notes(pid) if n["id"] == p_entry), None)
+            if confirmed is None or int(confirmed.get("helpful_count") or 0) < 1:
+                raise SessionStoreError("rating_failed", "Cognee did not record your confirmation.")
+            # Made permanent before in this conversation: improve() would find nothing new.
+            already = promoted_entries(turns).get(entry_id)
+            return {"note": view, "permanent_session": pid, "already": already}
+
+        return await self._locked_session(work, timeout=self._write_timeout_s)
+
+    async def session_distill(self, session_id: str, entry_id: str) -> dict[str, Any]:
+        """Run Cognee improve() over the note's own session only. The buyer's click starts this."""
+        pid = permanent_session_id(check_session_id_shape(session_id), entry_id)
+
+        async def work(store: Any) -> dict[str, Any]:
+            return await store.improve([pid])
+
+        return await self._locked_session(work, timeout=self._improve_timeout_s)
+
+    async def record_promotion(self, session_id: str, entry_id: str, *, rule: bool, distilled: bool, summary: str) -> dict[str, Any]:
+        """Note in the conversation's own session memory that this note was made permanent."""
+        sid = check_session_id_shape(session_id)
+
+        async def work(store: Any) -> dict[str, Any]:
+            await store.write_turn(
+                sid,
+                question="Make this a permanent rule.",
+                answer=summary[:MAX_TURN_CHARS],
+                context=promotion_context(entry_id, {"rule": rule, "distilled": distilled}),
+            )
+            return self._session_view(sid, await store.read_turns(sid), await store.notes(sid))
+
+        return await self._locked_session(work, timeout=self._write_timeout_s)
+
+    async def brief_cap(self) -> int:
+        """The workshop brief's budget (B1), freshly recalled: a permanent rule can only lower it."""
+        recalled = await self.recall_evidence(include_graph=False)
+        rules = {r["record_id"]: r for r in recalled["decision"]["rules"]}
+        return int(rules["B1"]["cap"])
 
     async def load_build_decision(self) -> dict[str, Any]:
         """Remember the reviewed excerpt from the adapter's fixed path, once per run."""

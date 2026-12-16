@@ -24,6 +24,7 @@ from market.web import CSRF_HEADER, CSRF_VALUE, InProcessBuyerBackend, create_we
 from tests.test_contract_market import _rows_from_registry
 from tests.test_intent import FAKE_KEY, FakeDecisions, _answers, _StatusError
 from tests.test_memory import FakeCogneeSDK, _write_seed_files
+from tests.test_session_memory import make_store
 from tests.test_web_t7_fixes import _serve
 
 ORIGIN = "http://chat.test"
@@ -36,7 +37,9 @@ class Market:
         self.sdk = FakeCogneeSDK()
         paths = resolve_run_paths(run="chat", env={"APP_STATE_DIR": str(tmp_path / "state")})
         self.paths = paths
-        self.adapter = MemoryAdapter(paths, sdk=self.sdk)
+        # Chat turns and notes go to Cognee's session APIs (faked cache, real Cognee helpers).
+        self.store, self.session_cognee, self.session_cache = make_store()
+        self.adapter = MemoryAdapter(paths, sdk=self.sdk, session_store=self.store)
         self.client = AsyncMock()
         self.client.discover.return_value = _rows_from_registry()
         self.client.execute_order.side_effect = lambda tier, required_mode: {
@@ -120,7 +123,8 @@ def test_chat_runs_the_scored_search_with_the_buyers_budget(tmp_path: Path) -> N
         chat = data["chat"]
         assert chat["status"] == "search" and chat["query"] == "captions with speaker names" and chat["budget"] == 5
         assert chat["intent"]["parser"]["name"] == "keywords" and chat["intent"]["parser"]["latency_ms"] >= 0
-        assert chat["memory_proposal"] is None
+        assert chat["session_id"].startswith("chat-") and chat["note"] is None
+        assert [c["layer"] for c in chat["confirmations"]] == ["session"]
         assert data["status"] == "selected" and data["query"] == "captions with speaker names"
         decision = data["decision"]
         assert [(o["record_id"], o["eligible"], o["score"]) for o in decision["offers"]] == [
@@ -215,27 +219,30 @@ def test_chat_finds_a_quick_contract_scan_within_budget(tmp_path: Path) -> None:
         full = await post("chat", {"message": "full clause review of the contract, max 5 credits"})
         assert [(o["record_id"], o["eligible"]) for o in full["decision"]["offers"]] == [("W1", True), ("C2", False)]
         remember = await post("chat", {"message": "contract review, always remember this"})
-        assert remember["chat"]["memory_proposal"]["available"] is False
+        assert remember["chat"]["note"] is None and "Tell Harbor what should last" in remember["chat"]["reply"]
 
     _run(market, scenario)
 
 
-def test_remembering_only_prefills_the_form_and_the_click_saves(tmp_path: Path) -> None:
+def test_a_lasting_request_is_only_a_session_note_until_the_buyer_clicks(tmp_path: Path) -> None:
     market = Market(tmp_path)
 
     async def scenario(post, session, base) -> None:
         writes = len(market.sdk.remember_calls)
         data = await post("chat", {"message": "captions with speaker names, remember this as my rule, max 4 credits"})
-        assert data["chat"]["intent"]["slots"]["remember"]["value"] == "yes"
-        assert data["chat"]["memory_proposal"] == {"available": True, "mode": "speakers", "cap": 4, "note": None}
-        assert len(market.sdk.remember_calls) == writes  # nothing written by the chat
+        assert data["chat"]["intent"]["slots"]["lasting"]["value"] == "lasting"
+        assert data["chat"]["note"]["content"] == "Workshop captions must include speaker names, within 4 credits."
+        assert len(market.sdk.remember_calls) == writes  # no long-term write from the chat
+        assert market.session_cognee.improve_calls == []
         assert [r["record_id"] for r in (await post("ask", {}))["decision"]["rules"]] == ["B1"]
 
-        saved = await post("feedback", {"mode": "speakers", "cap": 4})  # the buyer's click
+        # The existing correction click still works as before, and the chat's note agrees with it.
+        saved = await post("feedback", {"mode": "speakers", "cap": 4})
         assert saved["mutated"] is True and len(market.sdk.remember_calls) > writes
-        again = await post("chat", {"message": "captions with speaker names, remember this, max 4 credits"})
-        proposal = again["chat"]["memory_proposal"]
-        assert proposal["available"] is False and "F1" in proposal["reason"]
+        entry = data["chat"]["session"]["notes"][0]["id"]
+        made = await post("chat/note", {"session_id": data["chat"]["session_id"], "entry_id": entry, "action": "permanent"})
+        texts = [c["text"] for c in made["chat"]["confirmations"]]
+        assert texts[0] == "Already permanent: speaker names required within 4 credits, in Harbor’s long-term memory."
 
     _run(market, scenario)
 
@@ -301,7 +308,9 @@ def test_page_ships_the_chat_without_inline_code() -> None:
     assert "It buys or saves a rule only when you click." in html
     assert not re.search(r"<style\b|\s(?:style|on\w+)=|<script(?![^>]*\bsrc=)", html, re.I)
     assert 'apiPost("/api/chat", payload)' in js and "innerHTML" not in js and "localStorage" not in js
-    assert "Nothing is saved until you click Save to Harbor’s memory." in js
+    # Notes are rated or made permanent only by the buyer's clicks on the note's own buttons.
+    assert 'apiPost("/api/chat/note", { session_id: sessionId, entry_id: note.id, action })' in js
+    assert "sessionStorage" in js
     assert "searchedBudget ? { budget: searchedBudget } : {}" in js
     # The chat only fills in the form; saving still goes through the existing click handler.
     assert 'if (canSavePreferences()) run("feedback", feedback)' in js
