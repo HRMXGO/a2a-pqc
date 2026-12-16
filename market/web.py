@@ -408,13 +408,14 @@ def create_web_app(
             product = body.get("product", "captions")
             mode = body["mode"]
             cap = body["cap"]
-            required = {"captions": "speakers", "contract_review": "full"}
-            if product not in required:
+            # Each saved rule becomes the next correction version; the latest one is Harbor's rule.
+            modes = {"captions": ("basic", "speakers"), "contract_review": ("scan", "full")}
+            if product not in modes:
                 raise WireError("invalid_feedback", "Correction product must be 'captions' or 'contract_review'.")
-            if mode != required[product] or isinstance(cap, bool) or not isinstance(cap, int) or not (1 <= cap <= 99):
+            if mode not in modes[product] or isinstance(cap, bool) or not isinstance(cap, int) or not (1 <= cap <= 99):
                 raise WireError(
                     "invalid_feedback",
-                    f"Correction requires mode='{required[product]}' and integer cap 1..99.",
+                    f"Correction requires mode {' or '.join(modes[product])} and integer cap 1..99.",
                 )
             if product == "captions":
                 data = await backend.call("feedback", mode=mode, cap=cap)

@@ -390,11 +390,12 @@ def test_load_recall_feedback_and_cutoff_end_to_end_offline(tmp_path: Path) -> N
     assert fb_repeat["mutated"] is False
     assert len(sdk.remember_calls) == rem_before
 
-    # Conflicting correction cap refuses without mutation
-    with pytest.raises(MemoryError) as exc_conflict:
-        asyncio.run(adapter.record_feedback("speakers", 3))
-    assert exc_conflict.value.code == "conflicting_correction"
-    assert len(sdk.remember_calls) == rem_before
+    # A different rule is the next version: the latest one wins and v1 stays in the history
+    fb_v2 = asyncio.run(adapter.record_feedback("speakers", 3))
+    assert fb_v2["mutated"] is True and fb_v2["version"] == 2
+    assert fb_v2["decision"]["status"] == "refused"  # Pine costs 4
+    assert len(sdk.remember_calls) == rem_before + 1
+    assert [r["version"] for r in fb_v2["decision"]["rules"]] == [0, 1, 2]
 
 
 def test_negative_recall_and_write_guards(tmp_path: Path) -> None:
@@ -565,7 +566,7 @@ def test_graph_store_fallback_sanitization_and_error_branches(tmp_path: Path) ->
 
     # Invalid feedback inputs fail closed without touching ready.json
     with pytest.raises(MemoryError) as exc_bad_fb:
-        asyncio.run(adapter_no_graph.record_feedback("basic", 5))
+        asyncio.run(adapter_no_graph.record_feedback("full", 5))
     assert exc_bad_fb.value.code == "invalid_feedback"
     with pytest.raises(MemoryError) as exc_hi_cap:
         asyncio.run(adapter_no_graph.record_feedback("speakers", 9))
@@ -629,7 +630,8 @@ def test_readiness_and_chunk_validation_negatives(tmp_path: Path) -> None:
     # Invalid UUID and identical UUIDs
     same_id = str(uuid4())
     for bad_fields, expected_code in (
-        ({"expected_rule_count": 3}, "invalid_readiness"),
+        ({"expected_rule_count": 0}, "invalid_readiness"),
+        ({"expected_rule_count": 22}, "invalid_readiness"),
         ({"offers_dataset_id": "not-a-uuid"}, "invalid_readiness"),
         ({"offers_dataset_id": same_id, "rules_dataset_id": same_id}, "dataset_isolation_error"),
     ):

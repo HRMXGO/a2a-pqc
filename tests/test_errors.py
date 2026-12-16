@@ -46,7 +46,7 @@ INTENDED_STATUS: dict[str, int] = {
     "memory_busy": 409,
     "no_eligible_seller": 409,
     "already_loaded": 409,
-    "conflicting_correction": 409,
+    "too_many_corrections": 409,
     "already_initialized": 409,
     "store_not_clean": 409,
     # Invalid peer: seller, relay, A2A, envelope or receipt content.

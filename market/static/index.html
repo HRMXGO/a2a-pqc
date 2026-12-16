@@ -174,26 +174,26 @@
               <legend>Caption style</legend>
               <label>
                 <input type="radio" name="captionStyle" id="basic" value="basic" checked>
-                <span>Basic captions <small>Current rule from your brief</small></span>
+                <span>Basic captions <small>The lines and their timing</small></span>
               </label>
               <label>
                 <input type="radio" name="captionStyle" id="names" value="speakers">
-                With speaker names
+                <span>With speaker names <small>Each line starts with who is speaking</small></span>
               </label>
             </fieldset>
-            <p id="style-hint">Harbor already buys basic captions. Choose speaker names to change its rule.</p>
+            <p id="style-hint">Harbor follows the latest rule you save. Earlier versions stay in Cognee as history.</p>
             <fieldset id="review-depth" aria-describedby="depth-hint" hidden>
               <legend>Review depth</legend>
               <label>
                 <input type="radio" name="reviewDepth" id="depth-scan" value="scan" checked>
-                <span>Quick risk scan <small>Current rule from your contract brief</small></span>
+                <span>Quick risk scan <small>Four key risk checks</small></span>
               </label>
               <label>
                 <input type="radio" name="reviewDepth" id="depth-full" value="full">
                 <span>Full clause review <small>All 8 checks and a sign-or-negotiate verdict</small></span>
               </label>
             </fieldset>
-            <p id="depth-hint" hidden>Harbor already accepts a quick risk scan. Choose a full clause review to change its rule.</p>
+            <p id="depth-hint" hidden>A quick risk scan runs the four key risk checks and costs less.</p>
             <label for="cap-input">Budget in credits</label>
             <input id="cap-input" name="cap" type="number" min="1" max="5" value="5" aria-describedby="cap-hint" required>
             <p id="cap-hint" role="status"></p>

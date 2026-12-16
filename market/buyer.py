@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Sequence
 
 from market.contract_review import CONTRACT_COMPANIES, CONTRACT_SELLERS, CONTRACT_SERVICE
@@ -88,8 +89,18 @@ _OFFER_RE = re.compile(
 _BRIEF_RE = re.compile(
     r"^B1 Harbor needs (basic|speakers) WebVTT within ([1-9][0-9]?) credits\.$"
 )
+# Corrections are versioned (README "Rule history"): each new rule is the next version of F1
+# (captions) or F2 (contract review). It names the version it replaces and when it was saved, and the
+# latest version is the rule Harbor follows. The brief stays the base and its cap the ceiling. The
+# pre-versioning form "F1 Harbor requires speakers ..." (no version, no time) still reads as v1.
+MAX_CORRECTION_VERSIONS = 20
+_SAVED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+_VERSIONED = r"(?:, replacing v([1-9][0-9]?))?, saved (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\.$"
 _FEEDBACK_RE = re.compile(
     r"^F1 Harbor requires (speakers) WebVTT within ([1-9][0-9]?) credits for B1\.$"
+)
+_FEEDBACK_V_RE = re.compile(
+    r"^F1 v([1-9][0-9]?) Harbor requires (basic|speakers) WebVTT within ([1-9][0-9]?) credits for B1" + _VERSIONED
 )
 
 # Contract review records: the same shape as the caption records, in their own datasets.
@@ -105,6 +116,11 @@ _CONTRACT_BRIEF_RE = re.compile(
 _CONTRACT_FEEDBACK_RE = re.compile(
     r"^F2 Harbor requires a (full) contract review within ([1-9][0-9]?) credits for B2\.$"
 )
+_CONTRACT_FEEDBACK_V_RE = re.compile(
+    r"^F2 v([1-9][0-9]?) Harbor requires a (quick|full) contract review within ([1-9][0-9]?) credits for B2"
+    + _VERSIONED
+)
+_MODE_TO_REVIEW_WORD = {mode: word for word, mode in _REVIEW_WORD_TO_MODE.items()}
 
 
 class EvidenceError(ValueError):
@@ -134,6 +150,36 @@ class RuleRecord:
     cap: int
     target_id: str | None
     text: str
+    # Corrections only: version 1, 2, ...; the version this one replaces; when it was saved (UTC).
+    version: int = 0
+    saved_at: str | None = None
+    replaces: int | None = None
+
+
+def _valid_saved_at(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.strptime(value, _SAVED_AT_FORMAT)
+    except ValueError:
+        return False
+    return True
+
+
+def _versioned_correction(
+    record_id: str, target_id: str, mode: str, cap: str, groups: Sequence[str | None], text: str
+) -> RuleRecord:
+    """Build a versioned correction, checking it names the previous version and a real time."""
+    version_str, replaces_str, saved_at = groups
+    version = int(str(version_str))
+    replaces = int(replaces_str) if replaces_str else None
+    expected = version - 1 if version > 1 else None
+    if version > MAX_CORRECTION_VERSIONS or replaces != expected or not _valid_saved_at(saved_at):
+        raise EvidenceError(
+            "malformed_evidence",
+            f"Correction {record_id} v{version} must replace the version before it and carry a valid time.",
+        )
+    return RuleRecord(record_id, "feedback", mode, int(cap), target_id, text, version, saved_at, replaces)
 
 
 def normalize_record_text(raw: str) -> str:
@@ -200,23 +246,111 @@ def parse_rule_record(raw: str) -> RuleRecord:
             cap=int(cap_str),
             target_id="B1",
             text=text,
+            version=1,
         )
+    versioned = _FEEDBACK_V_RE.fullmatch(text)
+    if versioned:
+        version, mode, cap_str, replaces, saved_at = versioned.groups()
+        return _versioned_correction("F1", "B1", mode, cap_str, (version, replaces, saved_at), text)
     raise EvidenceError(
         "malformed_evidence",
         "Rule record does not match the expected workshop brief or correction format.",
     )
 
 
-def format_feedback_sentence(mode: str, cap: int, *, max_cap: int = 99) -> str:
-    if mode != "speakers":
-        raise ValueError("Only 'speakers' corrections are supported.")
+def _correction_suffix(cap: int, max_cap: int, version: int, saved_at: str) -> str:
     if isinstance(cap, bool) or not isinstance(cap, int):
         raise ValueError("Budget cap must be an integer.")
     if isinstance(max_cap, bool) or not isinstance(max_cap, int) or max_cap < 1 or max_cap > 99:
         raise ValueError("Maximum cap must be between 1 and 99.")
     if cap < 1 or cap > 99 or cap > max_cap:
         raise ValueError(f"Budget cap must be between 1 and {max_cap}.")
-    return f"F1 Harbor requires speakers WebVTT within {cap} credits for B1."
+    if isinstance(version, bool) or not isinstance(version, int) or not 1 <= version <= MAX_CORRECTION_VERSIONS:
+        raise ValueError(f"Correction version must be between 1 and {MAX_CORRECTION_VERSIONS}.")
+    if not _valid_saved_at(saved_at):
+        raise ValueError("Saved time must be UTC, as YYYY-MM-DDTHH:MM:SSZ.")
+    replacing = f", replacing v{version - 1}" if version > 1 else ""
+    return f"{replacing}, saved {saved_at}."
+
+
+def format_feedback_sentence(mode: str, cap: int, *, max_cap: int = 99, version: int, saved_at: str) -> str:
+    if mode not in ("basic", "speakers"):
+        raise ValueError("Caption corrections are 'basic' or 'speakers'.")
+    suffix = _correction_suffix(cap, max_cap, version, saved_at)
+    return f"F1 v{version} Harbor requires {mode} WebVTT within {cap} credits for B1{suffix}"
+
+
+def _check_rule_count(expected_rule_count: int) -> None:
+    """Readiness counts the brief plus every correction version, so 1..MAX_CORRECTION_VERSIONS + 1."""
+    if (
+        isinstance(expected_rule_count, bool)
+        or not isinstance(expected_rule_count, int)
+        or not 1 <= expected_rule_count <= MAX_CORRECTION_VERSIONS + 1
+    ):
+        raise EvidenceError(
+            "invalid_readiness",
+            f"Expected rule count must be between 1 and {MAX_CORRECTION_VERSIONS + 1}.",
+        )
+
+
+def _validate_rule_history(
+    rules: Sequence[RuleRecord],
+    *,
+    brief_id: str,
+    correction_id: str,
+    expected_rule_count: int,
+) -> list[RuleRecord]:
+    """The brief plus exactly versions 1..N of its correction (N = expected count - 1), in time order."""
+    brief: RuleRecord | None = None
+    versions: dict[int, RuleRecord] = {}
+    for rec in rules:
+        key = f"{rec.record_id} v{rec.version}" if rec.kind == "feedback" else rec.record_id
+        existing = brief if rec.kind == "brief" else versions.get(rec.version)
+        if existing is not None and existing != rec:
+            raise EvidenceError("conflicting_evidence", f"Conflicting rule records found for {key}.")
+        if rec.kind == "brief":
+            brief = rec
+        else:
+            versions[rec.version] = rec
+    if brief is None:
+        raise EvidenceError("incomplete_evidence", f"Missing brief record {brief_id}.")
+    count = expected_rule_count - 1
+    missing = [v for v in range(1, count + 1) if v not in versions]
+    if missing:
+        raise EvidenceError(
+            "incomplete_evidence",
+            f"Expected correction {correction_id} v{missing[0]} is missing from memory.",
+        )
+    extra = sorted(v for v in versions if v > count)
+    if extra:
+        raise EvidenceError(
+            "unexpected_evidence",
+            f"Found unexpected correction {correction_id} v{extra[0]}; readiness expects {count} version(s).",
+        )
+    history = [versions[v] for v in range(1, count + 1)]
+    last_saved: str | None = None
+    for rec in history:
+        if rec.cap > brief.cap:
+            raise EvidenceError(
+                "invalid_rule_cap",
+                f"Correction cap ({rec.cap}) exceeds the brief cap ({brief.cap}).",
+            )
+        if rec.saved_at is not None:
+            if last_saved is not None and rec.saved_at < last_saved:
+                raise EvidenceError(
+                    "conflicting_evidence",
+                    f"Correction {correction_id} v{rec.version} was saved before the version it replaces.",
+                )
+            last_saved = rec.saved_at
+    return [brief, *history]
+
+
+def _latest_rule(rules: Sequence[RuleRecord]) -> RuleRecord:
+    """The rule Harbor follows: the latest correction version, else the brief."""
+    corrections = [r for r in rules if r.kind == "feedback"]
+    if corrections:
+        return max(corrections, key=lambda r: r.version)
+    return next(r for r in rules if r.kind == "brief")
 
 
 def validate_evidence_set(
@@ -225,11 +359,7 @@ def validate_evidence_set(
     *,
     expected_rule_count: int = 1,
 ) -> tuple[list[OfferRecord], list[RuleRecord]]:
-    if isinstance(expected_rule_count, bool) or expected_rule_count not in (1, 2):
-        raise EvidenceError(
-            "invalid_readiness",
-            "Expected rule count must be 1 or 2.",
-        )
+    _check_rule_count(expected_rule_count)
 
     offers_by_id: dict[str, OfferRecord] = {}
     for raw in offer_texts:
@@ -249,45 +379,12 @@ def validate_evidence_set(
             f"Missing required offer record(s): {', '.join(missing)}.",
         )
 
-    rules_by_id: dict[str, RuleRecord] = {}
-    for raw in rule_texts:
-        rec = parse_rule_record(raw)
-        existing = rules_by_id.get(rec.record_id)
-        if existing is not None and existing != rec:
-            raise EvidenceError(
-                "conflicting_evidence",
-                f"Conflicting rule records found for {rec.record_id}.",
-            )
-        rules_by_id[rec.record_id] = rec
-
-    if "B1" not in rules_by_id:
-        raise EvidenceError(
-            "incomplete_evidence",
-            "Missing workshop brief record B1.",
-        )
-
-    if expected_rule_count == 1 and "F1" in rules_by_id:
-        raise EvidenceError(
-            "unexpected_evidence",
-            "Found unexpected correction F1 when only the base brief was expected.",
-        )
-    if expected_rule_count == 2 and "F1" not in rules_by_id:
-        raise EvidenceError(
-            "incomplete_evidence",
-            "Expected producer correction F1 is missing from memory.",
-        )
-
-    brief = rules_by_id["B1"]
-    ordered_rules = [brief]
-    if "F1" in rules_by_id:
-        feedback = rules_by_id["F1"]
-        if feedback.cap > brief.cap:
-            raise EvidenceError(
-                "invalid_rule_cap",
-                f"Correction cap ({feedback.cap}) exceeds workshop brief cap ({brief.cap}).",
-            )
-        ordered_rules.append(feedback)
-
+    ordered_rules = _validate_rule_history(
+        [parse_rule_record(raw) for raw in rule_texts],
+        brief_id="B1",
+        correction_id="F1",
+        expected_rule_count=expected_rule_count,
+    )
     ordered_offers = [offers_by_id["M1"], offers_by_id["P1"]]
     return ordered_offers, ordered_rules
 
@@ -340,8 +437,8 @@ def evaluate_offers(
 ) -> dict[str, Any]:
     if not rules:
         raise EvidenceError("incomplete_evidence", "No workshop rules supplied.")
-    effective_mode = "speakers" if any(r.mode == "speakers" for r in rules) else "basic"
-    effective_cap = min(r.cap for r in rules)
+    latest = _latest_rule(rules)
+    effective_mode, effective_cap = latest.mode, latest.cap
 
     evaluated: list[dict[str, Any]] = []
     eligible_records: list[OfferRecord] = []
@@ -375,17 +472,7 @@ def evaluate_offers(
             ),
             "effective_rule": {"mode": effective_mode, "cap": effective_cap},
             "offers": evaluated,
-            "rules": [
-                {
-                    "record_id": r.record_id,
-                    "kind": r.kind,
-                    "mode": r.mode,
-                    "cap": r.cap,
-                    "target_id": r.target_id,
-                    "text": r.text,
-                }
-                for r in rules
-            ],
+            "rules": _rule_rows(rules),
             "selected": None,
             "excluded": [dict(o) for o in evaluated],
         }
@@ -421,17 +508,7 @@ def evaluate_offers(
         "summary": summary,
         "effective_rule": {"mode": effective_mode, "cap": effective_cap},
         "offers": evaluated,
-        "rules": [
-            {
-                "record_id": r.record_id,
-                "kind": r.kind,
-                "mode": r.mode,
-                "cap": r.cap,
-                "target_id": r.target_id,
-                "text": r.text,
-            }
-            for r in rules
-        ],
+        "rules": _rule_rows(rules),
         "selected": selected_entry,
         "excluded": excluded,
     }
@@ -483,22 +560,26 @@ def parse_contract_rule_record(raw: str) -> RuleRecord:
     feedback = _CONTRACT_FEEDBACK_RE.fullmatch(text)
     if feedback:
         word, cap_str = feedback.groups()
-        return RuleRecord("F2", "feedback", _REVIEW_WORD_TO_MODE[word], int(cap_str), "B2", text)
+        return RuleRecord("F2", "feedback", _REVIEW_WORD_TO_MODE[word], int(cap_str), "B2", text, 1)
+    versioned = _CONTRACT_FEEDBACK_V_RE.fullmatch(text)
+    if versioned:
+        version, word, cap_str, replaces, saved_at = versioned.groups()
+        return _versioned_correction(
+            "F2", "B2", _REVIEW_WORD_TO_MODE[word], cap_str, (version, replaces, saved_at), text
+        )
     raise EvidenceError(
         "malformed_evidence", "Rule record does not match the expected contract brief or correction format."
     )
 
 
-def format_contract_feedback_sentence(mode: str, cap: int, *, max_cap: int = 99) -> str:
-    if mode != "full":
-        raise ValueError("Only 'full' contract review corrections are supported.")
-    if isinstance(cap, bool) or not isinstance(cap, int):
-        raise ValueError("Budget cap must be an integer.")
-    if isinstance(max_cap, bool) or not isinstance(max_cap, int) or not 1 <= max_cap <= 99:
-        raise ValueError("Maximum cap must be between 1 and 99.")
-    if not 1 <= cap <= max_cap:
-        raise ValueError(f"Budget cap must be between 1 and {max_cap}.")
-    return f"F2 Harbor requires a full contract review within {cap} credits for B2."
+def format_contract_feedback_sentence(
+    mode: str, cap: int, *, max_cap: int = 99, version: int, saved_at: str
+) -> str:
+    if mode not in _MODE_TO_REVIEW_WORD:
+        raise ValueError("Contract review corrections are 'scan' or 'full'.")
+    suffix = _correction_suffix(cap, max_cap, version, saved_at)
+    word = _MODE_TO_REVIEW_WORD[mode]
+    return f"F2 v{version} Harbor requires a {word} contract review within {cap} credits for B2{suffix}"
 
 
 def validate_contract_evidence_set(
@@ -507,8 +588,7 @@ def validate_contract_evidence_set(
     *,
     expected_rule_count: int = 1,
 ) -> tuple[list[OfferRecord], list[RuleRecord]]:
-    if isinstance(expected_rule_count, bool) or expected_rule_count not in (1, 2):
-        raise EvidenceError("invalid_readiness", "Expected rule count must be 1 or 2.")
+    _check_rule_count(expected_rule_count)
     offers_by_id: dict[str, OfferRecord] = {}
     for raw in offer_texts:
         rec = parse_contract_offer_record(raw)
@@ -519,25 +599,12 @@ def validate_contract_evidence_set(
     if set(offers_by_id) != required:
         missing = sorted(required - set(offers_by_id))
         raise EvidenceError("incomplete_evidence", f"Missing required offer record(s): {', '.join(missing)}.")
-    rules_by_id: dict[str, RuleRecord] = {}
-    for raw in rule_texts:
-        rec = parse_contract_rule_record(raw)
-        if rules_by_id.get(rec.record_id, rec) != rec:
-            raise EvidenceError("conflicting_evidence", f"Conflicting rule records found for {rec.record_id}.")
-        rules_by_id[rec.record_id] = rec
-    if "B2" not in rules_by_id:
-        raise EvidenceError("incomplete_evidence", "Missing contract brief record B2.")
-    if expected_rule_count == 1 and "F2" in rules_by_id:
-        raise EvidenceError(
-            "unexpected_evidence", "Found unexpected correction F2 when only the contract brief was expected."
-        )
-    if expected_rule_count == 2 and "F2" not in rules_by_id:
-        raise EvidenceError("incomplete_evidence", "Expected contract correction F2 is missing from memory.")
-    rules = [rules_by_id["B2"]]
-    if "F2" in rules_by_id:
-        if rules_by_id["F2"].cap > rules[0].cap:
-            raise EvidenceError("invalid_rule_cap", "Correction cap exceeds the contract brief cap.")
-        rules.append(rules_by_id["F2"])
+    rules = _validate_rule_history(
+        [parse_contract_rule_record(raw) for raw in rule_texts],
+        brief_id="B2",
+        correction_id="F2",
+        expected_rule_count=expected_rule_count,
+    )
     return [offers_by_id[i] for i in sorted(offers_by_id)], rules
 
 
@@ -580,14 +647,24 @@ def _assess_contract_offer(
 
 def _rule_rows(rules: Sequence[RuleRecord]) -> list[dict[str, Any]]:
     return [
-        {"record_id": r.record_id, "kind": r.kind, "mode": r.mode, "cap": r.cap, "target_id": r.target_id, "text": r.text}
+        {
+            "record_id": r.record_id,
+            "kind": r.kind,
+            "mode": r.mode,
+            "cap": r.cap,
+            "target_id": r.target_id,
+            "text": r.text,
+            "version": r.version,
+            "saved_at": r.saved_at,
+            "replaces": r.replaces,
+        }
         for r in rules
     ]
 
 
 def evaluate_contract_offers(offers: Sequence[OfferRecord], rules: Sequence[RuleRecord]) -> dict[str, Any]:
-    effective_mode = "full" if any(r.mode == "full" for r in rules) else "scan"
-    effective_cap = min(r.cap for r in rules)
+    latest = _latest_rule(rules)
+    effective_mode, effective_cap = latest.mode, latest.cap
     evaluated = [
         {
             "record_id": o.record_id,
@@ -777,7 +854,7 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "memory_busy": 409,
     "no_eligible_seller": 409,
     "already_loaded": 409,
-    "conflicting_correction": 409,
+    "too_many_corrections": 409,
     "already_initialized": 409,
     "store_not_clean": 409,
     # Invalid peer: seller, relay, A2A, envelope or receipt content.
@@ -939,6 +1016,9 @@ def build_decision_timeline(
         rule_detail = f"Speaker names needed, budget cap {rule['cap']} credits."
     else:
         rule_detail = f"Basic captions allowed, budget cap {rule['cap']} credits."
+    versions = [r for r in decision.get("rules") or [] if r.get("kind") == "feedback"]
+    if versions:
+        rule_detail += f" Your correction {versions[-1]['record_id']} v{versions[-1].get('version') or 1} is the latest of {len(versions)}."
     recall_ms = float(timing_ms.get("recall_ms", 0.0))
     total_ms = float(timing_ms.get("total_ms", recall_ms))
 
@@ -1183,6 +1263,7 @@ class BuyerService:
         response = format_decision_response(updated, action="feedback")
         response["mutated"] = updated.get("mutated", True)
         response["feedback_text"] = updated.get("feedback_text")
+        response["version"] = updated.get("version")
         return response
 
     async def load_build(self) -> dict[str, Any]:

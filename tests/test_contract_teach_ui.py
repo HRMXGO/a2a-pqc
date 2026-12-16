@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,9 +45,10 @@ def test_contract_preferences_markup_and_wiring() -> None:
     assert "Quick risk scan" in depth and "Full clause review" in depth
     assert 'id="style-label"' in html and 'id="depth-hint"' in html
     assert "Uncapped liability is a deal-breaker" in js
-    assert '{ product: "contract_review", mode: "full", cap: budget.valueAsNumber }' in js
+    assert '{ product: "contract_review", mode: reviewDepth.value, cap: budget.valueAsNumber }' in js
     assert 'byId("review-depth").addEventListener("change", updatePreferences)' in js
-    assert "Your correction (F2)" in js and "contract brief (B2)" in js
+    assert "Your correction v${latest.version}" in js and "History in Cognee" in js
+    assert "once" not in js.split("function ruleSource", 1)[1].split("function showOrder", 1)[0]
     assert "innerHTML" not in js and "localStorage" not in js
     assert not re.search(r"<style\b|\s(?:style|on\w+)=|<script(?![^>]*\bsrc=)", html, re.I)
 
@@ -66,7 +69,9 @@ async def _serve(tmp_path: Path, run: str) -> tuple[list[web.AppRunner], str]:
         runners.append(runner)
     async with asyncio.timeout(5):
         await asyncio.gather(*(apps[sid][PUBLISHED_KEY].wait() for sid in sellers))
-    adapter = MemoryAdapter(paths, sdk=FakeCogneeSDK())
+    times = iter([datetime(2026, 12, 15, 17, 2, tzinfo=UTC), datetime(2026, 12, 15, 17, 5, 30, tzinfo=UTC)])
+    last = [datetime(2026, 12, 15, 17, 9, tzinfo=UTC)]
+    adapter = MemoryAdapter(paths, sdk=FakeCogneeSDK(), clock=lambda: next(times, last[0]))
     await adapter.load_seeds(*_write_seed_files(tmp_path))
     await adapter.load_contracts(ROOT / "data" / "contracts.txt")
     service = BuyerService(adapter, client=MarketplaceClient(paths, broker_port=base))
@@ -86,6 +91,7 @@ def _drive(tmp_path: Path, run: str, scenario: str) -> dict[str, Any]:
             proc = await asyncio.create_subprocess_exec(
                 NODE, str(HARNESS), url, str(STATIC / "index.html"), str(STATIC / "app.js"), scenario,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                env={**os.environ, "TZ": "UTC"},  # the page shows saved times in local time
             )
             out, err = await asyncio.wait_for(proc.communicate(), timeout=60)
             assert proc.returncode == 0, err.decode()[-2000:]
@@ -106,7 +112,9 @@ def test_page_teaches_harbor_a_contract_preference(tmp_path: Path) -> None:
     assert search["title"] == "Harbor recommends Cedar Contract Review"
     assert search["label"] == "Review depth"
     assert search["style"] == "Quick risk scan" and search["budget"] == "Up to 6 credits"
-    assert search["source"] == "From your contract brief (B2) in Cognee. You can change the review depth and budget once."
+    assert search["source"] == (
+        "From your contract brief (B2) in Cognee. Change it any time: Harbor follows your latest rule and keeps the history."
+    )
     assert search["rule"] is None
     assert search["change_hidden"] is False and search["testing_hidden"] is False
     assert "contract_offers_v1" in search["sources"] and "contract_rules_v1" in search["sources"]
@@ -114,34 +122,46 @@ def test_page_teaches_harbor_a_contract_preference(tmp_path: Path) -> None:
 
     form = steps["form"]
     assert form["form_hidden"] is False and form["depth_hidden"] is False and form["caption_style_hidden"] is True
-    assert form["depth_hint"].startswith("Harbor already accepts a quick risk scan.")
-    assert form["save_disabled"] is True and form["budget"] == "6"
+    assert form["depth_hint"] == "A quick risk scan runs the four key risk checks and costs less."
+    assert form["save_disabled"] is True and form["budget"] == "6"  # nothing changed yet
+    assert form["cap_hint"] == "This is the rule Harbor follows now. Change it to save a new version."
     full = steps["full"]
     assert full["depth_hint"].startswith("Uncapped liability is a deal-breaker")
     assert full["save_disabled"] is False
-    assert full["cap_hint"] == "This one-time change replaces your brief. Harbor will remember it after a restart."
+    assert full["cap_hint"].startswith("Saving replaces Harbor’s current rule. Cognee keeps the earlier versions")
 
     saved = steps["saved"]
     assert saved["style"] == "Full clause review"
-    assert saved["source"] == (
-        "Your correction (F2) requires a full clause review and kept the budget from your contract brief (B2)."
+    assert saved["source"] == "Your correction v1 (replaced your contract brief B2). History in Cognee: B2 · v1 17:02."
+    assert saved["change_hidden"] is False  # the next rule replaces this one
+    assert "F2 v1 Harbor requires a full contract review within 6 credits for B2, saved 2026-12-15T17:02:00Z." in saved["excerpts"]
+    assert saved["explanation"].startswith(
+        "Version 1 of your rule: Harbor now looks for a full clause review within 6 credits."
     )
-    assert saved["change_hidden"] is True
-    assert "F2 Harbor requires a full contract review within 6 credits for B2." in saved["excerpts"]
-    assert saved["explanation"].startswith("A full clause review is required within 6 credits.")
+
+    assert steps["again"] == {"save_disabled": True, "budget": "6"}
+    saved2 = steps["saved2"]
+    assert saved2["style"] == "Quick risk scan" and saved2["budget"] == "Up to 5 credits"
+    assert saved2["source"] == (
+        "Your correction v2 (replaced v1 from 17:02). History in Cognee: B2 · v1 17:02 · v2 17:05."
+    )
+    assert "From your correction v2" in saved2["excerpts"] and "From your correction v1" in saved2["excerpts"]
 
     restarted = steps["restarted"]
     assert restarted["process"] == "Restart · PID 4300 → 4301"
-    assert restarted["style"] == "Full clause review"
-    assert restarted["source"].startswith("Your correction (F2)")
+    assert restarted["style"] == "Quick risk scan"
+    assert restarted["source"] == saved2["source"]
     assert restarted["explanation"].startswith(
-        "After restarting, Harbor found your correction in Cognee. It will look for a full clause review within 6 credits."
+        "After restarting, Harbor found your correction v2 in Cognee. It will look for a quick risk scan within 5 credits."
     )
     assert steps["cut"]["test_button"] == "Ask Harbor to buy a review"
     assert "spent 0 credits" in steps["refused"]["explanation"]
 
-    posts = [c for c in result["calls"] if c["path"] == "/api/feedback"]
-    assert posts == [{"path": "/api/feedback", "body": {"product": "contract_review", "mode": "full", "cap": 6}}]
+    posts = [c["body"] for c in result["calls"] if c["path"] == "/api/feedback"]
+    assert posts == [
+        {"product": "contract_review", "mode": "full", "cap": 6},
+        {"product": "contract_review", "mode": "scan", "cap": 5},
+    ]
     asks = [c["body"]["query"] for c in result["calls"] if c["path"] == "/api/ask"]
     assert asks == ["contract review", "contract review"]  # search, then the restarted buyer's recall
 
@@ -152,6 +172,8 @@ def test_page_caption_correction_is_unchanged(tmp_path: Path) -> None:
     steps = result["steps"]
     assert steps["search"]["label"] == "Caption style" and steps["search"]["style"] == "Basic captions"
     assert steps["form"] == {"depth_hidden": True, "caption_style_hidden": False}
-    assert steps["saved"]["source"].startswith("Your correction (F1)")
+    assert steps["saved"]["source"] == (
+        "Your correction v1 (replaced your workshop brief B1). History in Cognee: B1 · v1 17:02."
+    )
     posts = [c["body"] for c in result["calls"] if c["path"] == "/api/feedback"]
     assert posts == [{"mode": "speakers", "cap": 5}]

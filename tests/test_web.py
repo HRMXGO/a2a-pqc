@@ -128,7 +128,7 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert 'value="basic"' in radios[0] and "checked" in radios[0]
                     assert 'value="speakers"' in radios[1] and "checked" not in radios[1]
                     assert "Basic captions" in styles and "With speaker names" in styles
-                    assert "Harbor already buys basic captions. Choose speaker names to change its rule." in html
+                    assert "Harbor follows the latest rule you save. Earlier versions stay in Cognee as history." in html
                     assert 'id="btn-feedback" disabled' in html
                     assert 'id="catalog" role="radiogroup"' in html
                     assert 'src="/static/app.js"' in html
@@ -144,7 +144,8 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert "localStorage" not in js and "innerHTML" not in js
                     for action in ("ask", "buy", "feedback", "restart-buyer", "cognee-access", "build-answer"):
                         assert f'apiPost("/api/{action}"' in js
-                    assert "conflicting_correction" in js and "not_loaded" in js
+                    assert "too_many_corrections" in js and "not_loaded" in js
+                    assert "conflicting_correction" not in js
                     assert "No selling agents are available" in js
                     assert "Ask Harbor to buy captions" in js and "Ask Harbor to buy a review" in js
                     assert "sample NDA" in js and "findings table" in js
@@ -154,7 +155,8 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert "performance.now()" in js and "clearInterval(" in js
                     assert 'radio.type = "radio"' in js and "tier.breakdown" in js
                     assert "captionStyle.value = currentCaptionStyle" in js
-                    assert 'captionStyle.value === "speakers"' in js
+                    assert "chosenMode() !== mode || budget.valueAsNumber !== currentCap" in js
+                    assert "{ mode: captionStyle.value, cap: budget.valueAsNumber }" in js
                     assert 'byId("btn-feedback").disabled = !canSavePreferences()' in js
                     assert 'if (canSavePreferences()) run("feedback", feedback)' in js
                     for company in ("Mint", "Pine", "Oak"):
@@ -225,11 +227,14 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     fb = await r.json()
                     assert fb["decision"]["selected"]["seller_id"] == "pine"
 
+                # A different rule is stored as the next version and becomes Harbor's rule.
                 async with sess.post(
                     f"{base_url}/api/feedback", json={"mode": "speakers", "cap": 4}, headers=ok_headers
                 ) as r:
-                    assert r.status == 409
-                    assert (await r.json())["reason_code"] == "conflicting_correction"
+                    assert r.status == 200
+                    v2 = await r.json()
+                    assert v2["version"] == 2 and v2["mutated"] is True
+                    assert v2["decision"]["selected"]["seller_id"] == "pine"
 
                 before_restart = cluster["broker_app"][TELEMETRY_KEY]["request_count"]
                 async with sess.post(f"{base_url}/api/restart-buyer", data=b"{}", headers=ok_headers) as r:
@@ -241,8 +246,10 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                 async with sess.post(f"{base_url}/api/ask", json={}, headers=ok_headers) as r:
                     assert r.status == 200
                     again = (await r.json())["decision"]
-                    assert again["effective_rule"] == {"mode": "speakers", "cap": 5}
-                    assert [rule["record_id"] for rule in again["rules"]] == ["B1", "F1"]
+                    assert again["effective_rule"] == {"mode": "speakers", "cap": 4}
+                    assert [(rule["record_id"], rule["version"]) for rule in again["rules"]] == [
+                        ("B1", 0), ("F1", 1), ("F1", 2),
+                    ]
                     assert again["offers"][0]["status_label"] == "Missing speaker names"
                     assert again["selected"]["seller_id"] == "pine"
                 assert cluster["broker_app"][TELEMETRY_KEY]["request_count"] == before_restart

@@ -110,21 +110,23 @@ def test_parse_normalizes_whitespace_and_rejects_malformed() -> None:
             parse_rule_record(raw)
 
 
+SAVED = "2026-12-15T17:02:00Z"
+
+
+def _f1(cap: int, mode: str = "speakers") -> str:
+    """Correction v1 as the adapter writes it (versions are covered in tests/test_rule_history.py)."""
+    return format_feedback_sentence(mode, cap, max_cap=5, version=1, saved_at=SAVED)
+
+
 def test_format_feedback_sentence_bounds() -> None:
-    assert (
-        format_feedback_sentence("speakers", 5, max_cap=5)
-        == "F1 Harbor requires speakers WebVTT within 5 credits for B1."
-    )
-    assert (
-        format_feedback_sentence("speakers", 3, max_cap=5)
-        == "F1 Harbor requires speakers WebVTT within 3 credits for B1."
-    )
-    for bad_mode in ("basic", "", "SPEAKERS"):
+    assert _f1(5) == f"F1 v1 Harbor requires speakers WebVTT within 5 credits for B1, saved {SAVED}."
+    assert _f1(3, "basic") == f"F1 v1 Harbor requires basic WebVTT within 3 credits for B1, saved {SAVED}."
+    for bad_mode in ("full", "", "SPEAKERS"):
         with pytest.raises(ValueError):
-            format_feedback_sentence(bad_mode, 5, max_cap=5)
+            _f1(5, bad_mode)
     for bad_cap in (0, -1, 6, 100, True, False):
         with pytest.raises(ValueError):
-            format_feedback_sentence("speakers", bad_cap, max_cap=5)  # type: ignore[arg-type]
+            _f1(bad_cap)  # type: ignore[arg-type]
 
 
 def test_baseline_harbor_cap_5_chooses_mint_at_2() -> None:
@@ -146,7 +148,7 @@ def test_baseline_harbor_cap_5_chooses_mint_at_2() -> None:
 
 
 def test_speaker_correction_cap_5_chooses_pine_at_4() -> None:
-    f1 = format_feedback_sentence("speakers", 5, max_cap=5)
+    f1 = _f1(5)
     decision = decide_from_records(
         offer_texts=_sample_offer_lines(),
         rule_texts=_sample_brief_lines() + [f1],
@@ -165,7 +167,7 @@ def test_speaker_correction_cap_5_chooses_pine_at_4() -> None:
 
 
 def test_speaker_correction_cap_3_refuses_no_eligible_seller() -> None:
-    f1 = format_feedback_sentence("speakers", 3, max_cap=5)
+    f1 = _f1(3)
     decision = decide_from_records(
         offer_texts=_sample_offer_lines(),
         rule_texts=_sample_brief_lines() + [f1],
@@ -194,7 +196,7 @@ def test_missing_f1_when_two_rules_expected_fails_closed() -> None:
 def test_completeness_rejects_omissions_wrong_domain_conflicts_and_unexpected_f1() -> None:
     offers = _sample_offer_lines()
     brief = _sample_brief_lines()
-    f1 = format_feedback_sentence("speakers", 5, max_cap=5)
+    f1 = _f1(5)
 
     # Missing M1 or P1
     with pytest.raises(EvidenceError) as exc:
@@ -236,7 +238,7 @@ def test_completeness_rejects_omissions_wrong_domain_conflicts_and_unexpected_f1
     with pytest.raises(EvidenceError) as exc:
         validate_evidence_set(
             offers,
-            brief + [f1, format_feedback_sentence("speakers", 3, max_cap=5)],
+            brief + [f1, _f1(3)],
             expected_rule_count=2,
         )
     assert exc.value.code == "conflicting_evidence"
@@ -348,7 +350,7 @@ def test_price_exactly_at_cap_is_eligible_and_one_over_is_not_on_f1() -> None:
     # F1 lowers the cap below B1; Pine priced exactly at the F1 cap must be hired.
     rules = [
         "B1 Harbor needs basic WebVTT within 5 credits.",
-        format_feedback_sentence("speakers", 4, max_cap=5),
+        _f1(4),
     ]
     at_cap = decide_from_records(
         [
@@ -399,7 +401,7 @@ def test_speaker_required_brief_with_f1_hires_pine_and_excludes_mint() -> None:
         offer_texts=_sample_offer_lines(),
         rule_texts=[
             "B1 Harbor needs speakers WebVTT within 5 credits.",
-            format_feedback_sentence("speakers", 5, max_cap=5),
+            _f1(5),
         ],
         expected_rule_count=2,
     )
@@ -421,7 +423,7 @@ def test_speaker_required_brief_refuses_when_pine_is_over_the_cap() -> None:
         offer_texts=_sample_offer_lines(),
         rule_texts=[
             "B1 Harbor needs speakers WebVTT within 5 credits.",
-            format_feedback_sentence("speakers", 3, max_cap=5),
+            _f1(3),
         ],
         expected_rule_count=2,
     )

@@ -8,6 +8,7 @@ import stat
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Mapping, MutableMapping
 from uuid import UUID
@@ -24,6 +25,7 @@ from market.buyer import (
     EvidenceError,
     decide_contract_from_records,
     decide_from_records,
+    MAX_CORRECTION_VERSIONS,
     format_contract_feedback_sentence,
     format_feedback_sentence,
     parse_contract_offer_record,
@@ -422,6 +424,16 @@ def _attr_or_key(obj: Any, *names: str) -> Any:
     return None
 
 
+def _valid_rule_count(value: Any) -> bool:
+    """Readiness counts the brief plus each stored correction version."""
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_CORRECTION_VERSIONS + 1
+
+
+def _recall_top_k(offer_count: int, expected_rule_count: int) -> int:
+    # Every record must come back: offers, the brief and the whole correction history.
+    return max(8, offer_count + expected_rule_count + 2)
+
+
 def _sanitize_label(raw: Any, fallback: str = "") -> str:
     if raw is None:
         return fallback
@@ -528,8 +540,11 @@ class MemoryAdapter:
         read_timeout_s: float = READ_TIMEOUT_S,
         write_timeout_s: float = WRITE_TIMEOUT_S,
         build_excerpt_path: Path | None = None,
+        clock: Any = None,
     ) -> None:
         self.paths = paths
+        # Correction versions carry the time they were saved (UTC); tests inject the clock.
+        self._clock = clock or (lambda: datetime.now(UTC))
         self._build_excerpt_path = (
             Path(build_excerpt_path).resolve()
             if build_excerpt_path is not None
@@ -594,8 +609,7 @@ class MemoryAdapter:
                 "provider_drift",
                 "Memory store provider/embedding settings do not match the configured runtime.",
             )
-        expected_count = data.get("expected_rule_count")
-        if isinstance(expected_count, bool) or expected_count not in (1, 2):
+        if not _valid_rule_count(data.get("expected_rule_count")):
             raise MemoryError("invalid_readiness", "Invalid expected rule count in readiness.")
         for key in ("offers_dataset_id", "rules_dataset_id"):
             raw_id = data.get(key)
@@ -613,8 +627,7 @@ class MemoryAdapter:
             # Contract memory is optional, but all or nothing and isolated from the caption datasets.
             if not all(present):
                 raise MemoryError("invalid_readiness", "Contract memory readiness is incomplete.")
-            count = data["contract_expected_rule_count"]
-            if isinstance(count, bool) or count not in (1, 2):
+            if not _valid_rule_count(data["contract_expected_rule_count"]):
                 raise MemoryError("invalid_readiness", "Invalid contract rule count in readiness.")
             ids = []
             for key in _CONTRACT_KEYS[:2]:
@@ -806,7 +819,9 @@ class MemoryAdapter:
             metadata = _attr_or_key(entry, "metadata") or {}
             if not isinstance(metadata, Mapping):
                 metadata = {}
-            record_id = text.strip().split()[0]
+            words = text.strip().split()
+            record_id = words[0]
+            version = words[1] if len(words) > 1 and re.fullmatch(r"v[1-9][0-9]?", words[1]) else "v1"
             if ds_id == offers_id:
                 offer_texts.append(text)
             else:
@@ -820,7 +835,7 @@ class MemoryAdapter:
                     "source_label": (
                         "From the seller bulletin"
                         if ds_name == names[0]
-                        else ("From your correction" if record_id == correction_id else brief_label)
+                        else (f"From your correction {version}" if record_id == correction_id else brief_label)
                     ),
                     "text": " ".join(text.strip().split()),
                     "data_id": _sanitize_label(metadata.get("data_id")) or None,
@@ -986,7 +1001,7 @@ class MemoryAdapter:
 
         t0 = time.perf_counter()
         entries = await self._recall_chunks_with_retry(
-            sdk, RECALL_QUERY, [UUID(offers_id), UUID(rules_id)], top_k=8
+            sdk, RECALL_QUERY, [UUID(offers_id), UUID(rules_id)], top_k=_recall_top_k(2, expected_rule_count)
         )
         recall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
@@ -1046,50 +1061,81 @@ class MemoryAdapter:
             return recalled
 
     async def record_feedback(self, mode: str, cap: int) -> dict[str, Any]:
+        """Store a caption rule as the next version of F1 (README "Rule history")."""
+        return await self._record_correction(
+            mode,
+            cap,
+            recall=self._recall_unlocked,
+            ready_for=lambda ready: ready,
+            count_key="expected_rule_count",
+            dataset_key="rules_dataset_id",
+            dataset_name=RULES_DATASET,
+            sentence=format_feedback_sentence,
+        )
+
+    async def _record_correction(
+        self,
+        mode: str,
+        cap: int,
+        *,
+        recall: Any,
+        ready_for: Any,
+        count_key: str,
+        dataset_key: str,
+        dataset_name: str,
+        sentence: Any,
+    ) -> dict[str, Any]:
+        """Write a new rule as the next correction version; the rule Harbor already follows is a no-op.
+
+        Readiness counts the brief plus every version, so a restarted buyer must recall the whole
+        history (v1..vN) or fail closed. The brief's cap stays the ceiling for every version.
+        """
         self._require_connected()
+        if isinstance(cap, bool) or not isinstance(cap, int):
+            raise MemoryError("invalid_feedback", "Budget cap must be an integer.")
         if self._lock.locked():
             raise MemoryError("memory_busy", "Another memory operation is already in progress.")
         async with self._lock:
-            ready = self.read_readiness()
-            current = await self._recall_unlocked(ready, include_graph=False)
-            rules_by_id = {r["record_id"]: r for r in current["decision"]["rules"]}
-            b1_cap = int(rules_by_id["B1"]["cap"])
+            ready = ready_for(self.read_readiness())
+            current = await recall(ready, include_graph=False)
+            rules = current["decision"]["rules"]
+            brief, history = rules[0], rules[1:]
+            latest = history[-1] if history else brief
+            if (mode, cap) == (latest["mode"], latest["cap"]):
+                verified = await recall(ready, include_graph=True)
+                verified.update(mutated=False, feedback_text=latest["text"], version=len(history))
+                return verified
+            version = len(history) + 1
+            saved = self._clock().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if history and history[-1]["saved_at"]:
+                saved = max(saved, history[-1]["saved_at"])  # a clock step back never reorders history
             try:
-                f1_text = format_feedback_sentence(mode, cap, max_cap=b1_cap)
+                text = sentence(
+                    mode,
+                    cap,
+                    max_cap=int(brief["cap"]),
+                    version=min(version, MAX_CORRECTION_VERSIONS),
+                    saved_at=saved,
+                )
             except ValueError as exc:
                 raise MemoryError("invalid_feedback", str(exc)) from exc
-
-            if "F1" in rules_by_id:
-                if rules_by_id["F1"]["text"] == f1_text:
-                    verified = await self._recall_unlocked(ready, include_graph=True)
-                    verified["mutated"] = False
-                    verified["feedback_text"] = f1_text
-                    return verified
+            if version > MAX_CORRECTION_VERSIONS:
                 raise MemoryError(
-                    "conflicting_correction",
-                    "A different correction is already stored in this run; start a new run to change it.",
+                    "too_many_corrections",
+                    f"This run already holds {MAX_CORRECTION_VERSIONS} versions of this rule; "
+                    "start a new run to keep teaching Harbor.",
                 )
 
             sdk = self._get_sdk()
-            rules_uuid = UUID(str(ready["rules_dataset_id"]))
+            rules_uuid = UUID(str(ready[dataset_key]))
             self._require_connected()
             # Remove readiness before mutating so a crash or failure fails closed.
             self.paths.ready_file.unlink(missing_ok=True)
-            await self._remember_one(
-                sdk,
-                f1_text,
-                dataset_name=RULES_DATASET,
-                dataset_id=rules_uuid,
-            )
-
-            updated_ready = dict(ready)
-            updated_ready["expected_rule_count"] = 2
-            verified = await self._recall_unlocked(
-                updated_ready, include_graph=True, require_graph=True
-            )
-            _atomic_write_json(self.paths.ready_file, updated_ready)
-            verified["mutated"] = True
-            verified["feedback_text"] = f1_text
+            await self._remember_one(sdk, text, dataset_name=dataset_name, dataset_id=rules_uuid)
+            updated = {**ready, count_key: version + 1}
+            verified = await recall(updated, include_graph=True, require_graph=True)
+            _atomic_write_json(self.paths.ready_file, updated)
+            verified.update(mutated=True, feedback_text=text, version=version)
             return verified
 
     # --- contract review memory: same proof as captions, in two more datasets -------------
@@ -1184,7 +1230,7 @@ class MemoryAdapter:
         expected = int(ready["contract_expected_rule_count"])
         t0 = time.perf_counter()
         entries = await self._recall_chunks_with_retry(
-            sdk, CONTRACT_RECALL_QUERY, [UUID(offers_id), UUID(rules_id)], top_k=8
+            sdk, CONTRACT_RECALL_QUERY, [UUID(offers_id), UUID(rules_id)], top_k=_recall_top_k(3, expected)
         )
         recall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         offer_texts, rule_texts, excerpts = self._parse_market_chunks(
@@ -1245,38 +1291,17 @@ class MemoryAdapter:
             return recalled
 
     async def record_contract_feedback(self, mode: str, cap: int) -> dict[str, Any]:
-        """Store F2 once per run, mirroring the caption correction F1."""
-        self._require_connected()
-        if self._lock.locked():
-            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
-        async with self._lock:
-            ready = self._contract_ready(self.read_readiness())
-            current = await self._recall_contract_unlocked(ready, include_graph=False)
-            rules_by_id = {r["record_id"]: r for r in current["decision"]["rules"]}
-            try:
-                f2_text = format_contract_feedback_sentence(mode, cap, max_cap=int(rules_by_id["B2"]["cap"]))
-            except ValueError as exc:
-                raise MemoryError("invalid_feedback", str(exc)) from exc
-            if "F2" in rules_by_id:
-                if rules_by_id["F2"]["text"] == f2_text:
-                    verified = await self._recall_contract_unlocked(ready, include_graph=True)
-                    verified.update(mutated=False, feedback_text=f2_text)
-                    return verified
-                raise MemoryError(
-                    "conflicting_correction",
-                    "A different contract correction is already stored in this run; start a new run to change it.",
-                )
-            sdk = self._get_sdk()
-            rules_uuid = UUID(str(ready["contract_rules_dataset_id"]))
-            self._require_connected()
-            # Remove readiness before mutating so a crash or failure fails closed.
-            self.paths.ready_file.unlink(missing_ok=True)
-            await self._remember_one(sdk, f2_text, dataset_name=CONTRACT_RULES_DATASET, dataset_id=rules_uuid)
-            updated = {**ready, "contract_expected_rule_count": 2}
-            verified = await self._recall_contract_unlocked(updated, include_graph=True, require_graph=True)
-            _atomic_write_json(self.paths.ready_file, updated)
-            verified.update(mutated=True, feedback_text=f2_text)
-            return verified
+        """Store a contract review rule as the next version of F2, as captions do with F1."""
+        return await self._record_correction(
+            mode,
+            cap,
+            recall=self._recall_contract_unlocked,
+            ready_for=self._contract_ready,
+            count_key="contract_expected_rule_count",
+            dataset_key="contract_rules_dataset_id",
+            dataset_name=CONTRACT_RULES_DATASET,
+            sentence=format_contract_feedback_sentence,
+        )
 
     async def load_build_decision(self) -> dict[str, Any]:
         """Remember the reviewed excerpt from the adapter's fixed path, once per run."""

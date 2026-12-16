@@ -83,8 +83,9 @@ cmd_conf_commit() { [ -f "$CONF.new" ] && mv "$CONF.new" "$CONF"; log "app.conf 
 cmd_conf_show() { load_conf; local k; for k in $CONF_KEYS; do printf '%s=%q\n' "$k" "${!k}"; done; }
 
 cmd_run() {
-  # One-off command with the app's exact env. `feedback` writes a permanent correction (F1) into a run, so it
-  # needs ALLOW_WRITES=1 and is always refused on PROTECTED_RUNS (default: demo) - P8 review B1.
+  # One-off command with the app's exact env. `feedback` stores the next version of a rule (F1 or F2) in a
+  # run's Cognee store; versions are never removed, so it needs ALLOW_WRITES=1 and is always refused on
+  # PROTECTED_RUNS (default: demo) - P8 review B1.
   app_env
   local target=${MARKET_RUN:-stage} prev="" a writes=0
   for a in "$@"; do
@@ -104,9 +105,10 @@ cmd_run() {
 cmd_run_state() {
   # One line about a run's on-disk state, read from the app's own markers (market/memory.py): loading.json is
   # written when a load starts and never cleared; ready.json appears when the load finishes; load-build adds
-  # build_checkpoint_id; the F1 feedback raises expected_rule_count from 1 to 2. Contract memory (if the release
-  # has it): contracts_loading.json on a load-contracts attempt, contract_* keys in ready.json, and the F2
-  # feedback raises contract_expected_rule_count from 1 to 2. corrected = F1 or F2 written.
+  # build_checkpoint_id; each saved caption rule version (F1 v1, v2, ...) raises expected_rule_count by one, so
+  # rules=N means the brief plus N-1 versions. Contract memory (if the release has it): contracts_loading.json
+  # on a load-contracts attempt, contract_* keys in ready.json, and each F2 version raises
+  # contract_expected_rule_count by one. corrected = at least one F1 or F2 version written.
   local name=${1:-}; valid_run "$name" || { log "run name must be 1-24 lowercase letters/digits"; exit 2; }
   python3 - "$STATE/$name" "$name" "$APP_DIR" <<'PY2'
 import json, os, sys

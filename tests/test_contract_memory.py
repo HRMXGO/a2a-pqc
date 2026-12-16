@@ -3,7 +3,7 @@
 CM1 load: contract offers and brief become Cognee records in their own datasets, read back as
     CHUNKS with a verified graph edge per dataset, and decide the contract winner.
 CM2 correction: F2 is written to Cognee and changes the winner from Cedar's quick scan to
-    Willow's full review; one correction per product per run.
+    Willow's full review; a different rule later is the next version (tests/test_rule_history.py).
 CM3 restart: a new adapter on the same store recalls F2 and keeps the new winner; a missing F2
     fails closed.
 CM4 cut: with memory cut, contract recall, search and purchase refuse with no seller traffic.
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -40,12 +41,17 @@ from tests.test_matching import _tier
 from tests.test_memory import FakeCogneeSDK, _write_seed_files
 
 REPO_DATA = Path(__file__).resolve().parent.parent / "data" / "contracts.txt"
-F2 = "F2 Harbor requires a full contract review within 6 credits for B2."
+SAVED = "2026-12-15T17:02:00Z"
+F2 = f"F2 v1 Harbor requires a full contract review within 6 credits for B2, saved {SAVED}."
+
+
+def _clock() -> datetime:
+    return datetime(2026, 12, 15, 17, 2, tzinfo=UTC)
 
 
 def _adapter(tmp_path: Path, sdk: FakeCogneeSDK, run: str = "contracts") -> MemoryAdapter:
     paths = resolve_run_paths(run=run, env={"APP_STATE_DIR": str(tmp_path / "state")})
-    return MemoryAdapter(paths, sdk=sdk)
+    return MemoryAdapter(paths, sdk=sdk, clock=_clock)
 
 
 def _loaded(tmp_path: Path) -> tuple[MemoryAdapter, FakeCogneeSDK]:
@@ -91,11 +97,11 @@ def test_contract_records_have_their_own_strict_grammar() -> None:
         parse_rule_record("B2 Harbor needs a quick contract review within 6 credits.")
 
 
-def test_contract_feedback_sentence_is_full_review_only_within_the_brief() -> None:
-    assert format_contract_feedback_sentence("full", 6, max_cap=6) == F2
-    for mode, cap in (("scan", 6), ("speakers", 6), ("full", 7), ("full", 0), ("full", True)):
+def test_contract_feedback_sentence_is_a_review_depth_within_the_brief() -> None:
+    assert format_contract_feedback_sentence("full", 6, max_cap=6, version=1, saved_at=SAVED) == F2
+    for mode, cap in (("quick", 6), ("speakers", 6), ("full", 7), ("full", 0), ("full", True)):
         with pytest.raises(ValueError):
-            format_contract_feedback_sentence(mode, cap, max_cap=6)
+            format_contract_feedback_sentence(mode, cap, max_cap=6, version=1, saved_at=SAVED)
 
 
 def test_contract_decision_follows_the_rules() -> None:
@@ -211,7 +217,8 @@ def test_cm1_readiness_rejects_bad_contract_dataset_ids(tmp_path: Path) -> None:
     for key, value, code in (
         ("contract_offers_dataset_id", "not-a-uuid", "invalid_readiness"),
         ("contract_rules_dataset_id", ready["rules_dataset_id"], "dataset_isolation_error"),
-        ("contract_expected_rule_count", 3, "invalid_readiness"),
+        ("contract_expected_rule_count", 0, "invalid_readiness"),
+        ("contract_expected_rule_count", 22, "invalid_readiness"),
         ("contract_expected_rule_count", True, "invalid_readiness"),
     ):
         adapter.paths.ready_file.write_text(json.dumps({**ready, key: value}))
@@ -224,7 +231,7 @@ def test_cm1_readiness_rejects_bad_contract_dataset_ids(tmp_path: Path) -> None:
 
 def test_cm2_cm3_contract_correction_changes_the_winner_and_survives_restart(tmp_path: Path) -> None:
     adapter, sdk = _loaded(tmp_path)
-    for mode, cap in (("scan", 6), ("full", 7), ("speakers", 4)):
+    for mode, cap in (("quick", 6), ("full", 7), ("speakers", 4)):
         with pytest.raises(MemoryError) as err:
             asyncio.run(adapter.record_contract_feedback(mode, cap))
         assert err.value.code == "invalid_feedback"
@@ -237,12 +244,12 @@ def test_cm2_cm3_contract_correction_changes_the_winner_and_survives_restart(tmp
     assert sdk.remember_calls[-1]["dataset_id"] == rules_id
     assert {e["record_id"] for e in updated["evidence"]["excerpts"]} == {"C1", "C2", "W1", "B2", "F2"}
 
-    # Same correction again is a no-op; a different one is refused (one per product per run).
+    # Same correction again is a no-op; a different one is the next version.
     again = asyncio.run(adapter.record_contract_feedback("full", 6))
     assert again["mutated"] is False
-    with pytest.raises(MemoryError) as err:
-        asyncio.run(adapter.record_contract_feedback("full", 5))
-    assert err.value.code == "conflicting_correction"
+    v2 = asyncio.run(adapter.record_contract_feedback("full", 5))
+    assert v2["mutated"] is True and v2["version"] == 2
+    assert v2["decision"]["effective_rule"] == {"mode": "full", "cap": 5}
 
     # The caption correction is independent.
     caption = asyncio.run(adapter.record_feedback("speakers", 4))
@@ -253,7 +260,7 @@ def test_cm2_cm3_contract_correction_changes_the_winner_and_survives_restart(tmp
     restarted = MemoryAdapter(adapter.paths, sdk=sdk)
     recalled = asyncio.run(restarted.recall_contract_evidence())
     assert recalled["decision"]["selected"]["record_id"] == "W1"
-    assert recalled["readiness"]["contract_expected_rule_count"] == 2
+    assert recalled["readiness"]["contract_expected_rule_count"] == 3
 
     # A store that lost F2 while readiness expects it fails closed.
     sdk.records_by_dataset[rules_id].remove(F2)
@@ -378,6 +385,7 @@ def test_api_feedback_accepts_the_contract_correction_strictly(tmp_path: Path) -
 
                 for body, code in (
                     ({"product": "contract_review", "mode": "speakers", "cap": 6}, "invalid_feedback"),
+                    ({"product": "contract_review", "mode": "quick", "cap": 6}, "invalid_feedback"),
                     ({"product": "contract_review", "mode": "full", "cap": "6"}, "invalid_feedback"),
                     ({"product": "contract_review", "mode": "full", "cap": True}, "invalid_feedback"),
                     ({"product": "boba", "mode": "full", "cap": 6}, "invalid_feedback"),
@@ -395,7 +403,7 @@ def test_api_feedback_accepts_the_contract_correction_strictly(tmp_path: Path) -
                 assert data["decision"]["selected"]["record_id"] == "W1"
                 assert data["feedback_text"] == F2 and data["mutated"] is True
                 status, data = await post({"product": "contract_review", "mode": "full", "cap": 5})
-                assert status == 409 and data["reason_code"] == "conflicting_correction"
+                assert status == 200 and data["version"] == 2 and data["mutated"] is True
 
                 # The caption correction is unchanged and independent.
                 status, data = await post({"mode": "speakers", "cap": 4})

@@ -15,6 +15,7 @@ class El {
     this.disabled = "disabled" in attrs;
     this.value = attrs.value ?? "";
     this.max = attrs.max ?? "";
+    this.min = attrs.min ?? "";
     this._text = "";
     this.childNodes = [];
     this.dataset = {};
@@ -31,6 +32,11 @@ class El {
     this.childNodes = [];
   }
   get valueAsNumber() { return Number(this.value); }
+  checkValidity() {
+    const n = Number(this.value);
+    return this.value !== "" && Number.isInteger(n)
+      && (this.min === "" || n >= Number(this.min)) && (this.max === "" || n <= Number(this.max));
+  }
   append(...nodes) {
     for (const n of nodes) this.childNodes.push(typeof n === "string" ? { textContent: n } : n);
   }
@@ -143,6 +149,7 @@ if (scenario === "contract-teach") {
     save_disabled: byId("btn-feedback").disabled,
     budget: byId("cap-input").value,
   };
+  out.steps.form.cap_hint = text("cap-hint");
   groups.reviewDepth.value = "full";
   byId("review-depth").dispatch("change");
   out.steps.full = { depth_hint: text("depth-hint"), save_disabled: byId("btn-feedback").disabled, cap_hint: text("cap-hint") };
@@ -150,6 +157,16 @@ if (scenario === "contract-teach") {
   byId("feedback-form").dispatch("submit");
   await titled("Harbor saved your preferences in Cognee");
   out.steps.saved = { explanation: text("explanation"), ...memory() };
+
+  // Teach again: the new rule replaces the old one and the history grows.
+  byId("btn-change").click();
+  out.steps.again = { save_disabled: byId("btn-feedback").disabled, budget: byId("cap-input").value };
+  groups.reviewDepth.value = "scan";
+  byId("cap-input").value = "5";
+  byId("cap-input").dispatch("input");
+  byId("feedback-form").dispatch("submit");
+  await until(() => (text("explanation") || "").startsWith("Version 2"), "the second saved version");
+  out.steps.saved2 = { explanation: text("explanation"), ...memory() };
 
   byId("btn-restart").click();
   await titled("Harbor remembered your preferences");
