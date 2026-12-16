@@ -1,0 +1,4 @@
+C1 Cedar offers quick contract review for 3 credits.
+C2 Cedar offers full contract review for 6 credits.
+W1 Willow offers full contract review for 5 credits.
+B2 Harbor needs a quick contract review within 6 credits.

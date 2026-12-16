@@ -9,6 +9,8 @@ from market.contract_review import TIERS as REVIEW_TIERS
 
 OFFERS_DATASET = "caption_offers_v1"
 RULES_DATASET = "harbor_rules_v1"
+CONTRACT_OFFERS_DATASET = "contract_offers_v1"
+CONTRACT_RULES_DATASET = "contract_rules_v1"
 BUILD_DATASET = "caption_build_v1"
 
 BUYER_ID = "harbor"
@@ -64,9 +66,6 @@ VALID_SELLERS = tuple(SELLER_REGISTRY)
 OFFER_KINDS = {
     offer_id: seller.deliverable_kind for seller in SELLER_REGISTRY.values() for offer_id in seller.tiers
 }
-# Harbor's contract-review brief is budget-only and fixed here, not recalled from Cognee:
-# the memory grammar (_OFFER_RE, _BRIEF_RE, _FEEDBACK_RE) is caption-specific and stays unchanged.
-CONTRACT_BRIEF_CAP = 6
 VALID_OFFER_IDS = tuple(offer_id for seller in SELLER_REGISTRY.values() for offer_id in seller.tiers)
 if len(set(VALID_OFFER_IDS)) != len(VALID_OFFER_IDS):
     raise ValueError("Tier IDs must be unique across sellers.")
@@ -91,6 +90,20 @@ _BRIEF_RE = re.compile(
 )
 _FEEDBACK_RE = re.compile(
     r"^F1 Harbor requires (speakers) WebVTT within ([1-9][0-9]?) credits for B1\.$"
+)
+
+# Contract review records: the same shape as the caption records, in their own datasets.
+# "quick" in memory is the "scan" tier on the Agent Cards.
+_CONTRACT_ID_TO_SELLER = {"C1": ("cedar", "Cedar"), "C2": ("cedar", "Cedar"), "W1": ("willow", "Willow")}
+_REVIEW_WORD_TO_MODE = {"quick": "scan", "full": "full"}
+_CONTRACT_OFFER_RE = re.compile(
+    r"^(C1|C2|W1) (Cedar|Willow) offers (quick|full) contract review for ([1-9][0-9]?) credits\.$"
+)
+_CONTRACT_BRIEF_RE = re.compile(
+    r"^B2 Harbor needs a (quick|full) contract review within ([1-9][0-9]?) credits\.$"
+)
+_CONTRACT_FEEDBACK_RE = re.compile(
+    r"^F2 Harbor requires a (full) contract review within ([1-9][0-9]?) credits for B2\.$"
 )
 
 
@@ -438,6 +451,185 @@ def decide_from_records(
     return evaluate_offers(offers, rules)
 
 
+# --- contract review memory -------------------------------------------------------------
+
+def parse_contract_offer_record(raw: str) -> OfferRecord:
+    text = normalize_record_text(raw)
+    match = _CONTRACT_OFFER_RE.fullmatch(text)
+    if not match:
+        raise EvidenceError(
+            "malformed_evidence", "Offer record does not match the expected contract offer format."
+        )
+    record_id, seller_name, word, credits_str = match.groups()
+    seller_id, expected_name = _CONTRACT_ID_TO_SELLER[record_id]
+    if seller_name != expected_name:
+        raise EvidenceError("malformed_evidence", f"Offer ID {record_id} does not match seller {seller_name}.")
+    return OfferRecord(
+        record_id=record_id,
+        seller_id=seller_id,
+        seller_name=seller_name,
+        mode=_REVIEW_WORD_TO_MODE[word],
+        credits=int(credits_str),
+        text=text,
+    )
+
+
+def parse_contract_rule_record(raw: str) -> RuleRecord:
+    text = normalize_record_text(raw)
+    brief = _CONTRACT_BRIEF_RE.fullmatch(text)
+    if brief:
+        word, cap_str = brief.groups()
+        return RuleRecord("B2", "brief", _REVIEW_WORD_TO_MODE[word], int(cap_str), None, text)
+    feedback = _CONTRACT_FEEDBACK_RE.fullmatch(text)
+    if feedback:
+        word, cap_str = feedback.groups()
+        return RuleRecord("F2", "feedback", _REVIEW_WORD_TO_MODE[word], int(cap_str), "B2", text)
+    raise EvidenceError(
+        "malformed_evidence", "Rule record does not match the expected contract brief or correction format."
+    )
+
+
+def format_contract_feedback_sentence(mode: str, cap: int, *, max_cap: int = 99) -> str:
+    if mode != "full":
+        raise ValueError("Only 'full' contract review corrections are supported.")
+    if isinstance(cap, bool) or not isinstance(cap, int):
+        raise ValueError("Budget cap must be an integer.")
+    if isinstance(max_cap, bool) or not isinstance(max_cap, int) or not 1 <= max_cap <= 99:
+        raise ValueError("Maximum cap must be between 1 and 99.")
+    if not 1 <= cap <= max_cap:
+        raise ValueError(f"Budget cap must be between 1 and {max_cap}.")
+    return f"F2 Harbor requires a full contract review within {cap} credits for B2."
+
+
+def validate_contract_evidence_set(
+    offer_texts: Sequence[str],
+    rule_texts: Sequence[str],
+    *,
+    expected_rule_count: int = 1,
+) -> tuple[list[OfferRecord], list[RuleRecord]]:
+    if isinstance(expected_rule_count, bool) or expected_rule_count not in (1, 2):
+        raise EvidenceError("invalid_readiness", "Expected rule count must be 1 or 2.")
+    offers_by_id: dict[str, OfferRecord] = {}
+    for raw in offer_texts:
+        rec = parse_contract_offer_record(raw)
+        if offers_by_id.get(rec.record_id, rec) != rec:
+            raise EvidenceError("conflicting_evidence", f"Conflicting offer records found for {rec.record_id}.")
+        offers_by_id[rec.record_id] = rec
+    required = set(_CONTRACT_ID_TO_SELLER)
+    if set(offers_by_id) != required:
+        missing = sorted(required - set(offers_by_id))
+        raise EvidenceError("incomplete_evidence", f"Missing required offer record(s): {', '.join(missing)}.")
+    rules_by_id: dict[str, RuleRecord] = {}
+    for raw in rule_texts:
+        rec = parse_contract_rule_record(raw)
+        if rules_by_id.get(rec.record_id, rec) != rec:
+            raise EvidenceError("conflicting_evidence", f"Conflicting rule records found for {rec.record_id}.")
+        rules_by_id[rec.record_id] = rec
+    if "B2" not in rules_by_id:
+        raise EvidenceError("incomplete_evidence", "Missing contract brief record B2.")
+    if expected_rule_count == 1 and "F2" in rules_by_id:
+        raise EvidenceError(
+            "unexpected_evidence", "Found unexpected correction F2 when only the contract brief was expected."
+        )
+    if expected_rule_count == 2 and "F2" not in rules_by_id:
+        raise EvidenceError("incomplete_evidence", "Expected contract correction F2 is missing from memory.")
+    rules = [rules_by_id["B2"]]
+    if "F2" in rules_by_id:
+        if rules_by_id["F2"].cap > rules[0].cap:
+            raise EvidenceError("invalid_rule_cap", "Correction cap exceeds the contract brief cap.")
+        rules.append(rules_by_id["F2"])
+    return [offers_by_id[i] for i in sorted(offers_by_id)], rules
+
+
+def _assess_contract_offer(
+    mode: str,
+    credits: int,
+    required_mode: str,
+    cap: int,
+    *,
+    lowest_price: int | None = None,
+) -> dict[str, Any]:
+    """The contract rule: a full review covers a quick one; a quick scan cannot stand in for a full one."""
+    supports_mode = mode == "full" or required_mode == "scan"
+    within_budget = credits <= cap
+    if supports_mode and within_budget:
+        status_label, reason = "Available", None
+    elif not supports_mode and not within_budget:
+        status_label = "Quick scan only and over budget"
+        reason = f"Quick scan only, and costs {credits} credits (cap is {cap})."
+    elif not supports_mode:
+        status_label = "Quick scan only"
+        reason = "Quick scan only; Harbor now requires a full contract review."
+    else:
+        status_label, reason = "Over budget", f"Costs {credits} credits, above the {cap}-credit budget."
+    assessment: dict[str, Any] = {
+        "eligible": supports_mode and within_budget,
+        "selected": False,
+        "status_label": status_label,
+        "exclusion_reason": reason,
+    }
+    if lowest_price is not None:
+        breakdown = {
+            "style": 40 if supports_mode else 0,
+            "budget": 40 if within_budget else 0,
+            "price": max(0, 20 - 2 * (credits - lowest_price)),
+        }
+        assessment.update(breakdown=breakdown, score=sum(breakdown.values()))
+    return assessment
+
+
+def _rule_rows(rules: Sequence[RuleRecord]) -> list[dict[str, Any]]:
+    return [
+        {"record_id": r.record_id, "kind": r.kind, "mode": r.mode, "cap": r.cap, "target_id": r.target_id, "text": r.text}
+        for r in rules
+    ]
+
+
+def evaluate_contract_offers(offers: Sequence[OfferRecord], rules: Sequence[RuleRecord]) -> dict[str, Any]:
+    effective_mode = "full" if any(r.mode == "full" for r in rules) else "scan"
+    effective_cap = min(r.cap for r in rules)
+    evaluated = [
+        {
+            "record_id": o.record_id,
+            "seller_id": o.seller_id,
+            "seller_name": o.seller_name,
+            "mode": o.mode,
+            "credits": o.credits,
+            **_assess_contract_offer(o.mode, o.credits, effective_mode, effective_cap),
+            "text": o.text,
+        }
+        for o in sorted(offers, key=lambda o: (o.credits, o.record_id))
+    ]
+    eligible = [e for e in evaluated if e["eligible"]]
+    winner = eligible[0] if eligible else None
+    if winner:
+        winner["selected"] = True
+        summary = f"Selected {winner['seller_name']} at {winner['credits']} credits for a {REVIEW_TIERS[winner['mode']]}."
+    else:
+        summary = f"No hire: no seller offers a {REVIEW_TIERS[effective_mode]} within {effective_cap} credits."
+    return {
+        "status": "selected" if winner else "refused",
+        "reason_code": None if winner else "no_eligible_seller",
+        "summary": summary,
+        "effective_rule": {"mode": effective_mode, "cap": effective_cap},
+        "product": "contract_review",
+        "offers": evaluated,
+        "rules": _rule_rows(rules),
+        "selected": dict(winner) if winner else None,
+        "excluded": [dict(e) for e in evaluated if e is not winner],
+    }
+
+
+def decide_contract_from_records(
+    offer_texts: Sequence[str],
+    rule_texts: Sequence[str],
+    *,
+    expected_rule_count: int = 1,
+) -> dict[str, Any]:
+    offers, rules = validate_contract_evidence_set(offer_texts, rule_texts, expected_rule_count=expected_rule_count)
+    return evaluate_contract_offers(offers, rules)
+
+
 _SEARCH_FILLERS = frozenset(
     "a an the for in of on to at with my our this some i me please need want looking find "
     "get add create generate buy hire can you video recording recordings".split()
@@ -472,34 +664,30 @@ def _kind(tier: dict[str, Any]) -> str:
     return str(tier.get("deliverable_kind", "webvtt"))
 
 
-def _assess_review_offer(credits: int, cap: int, lowest_price: int) -> dict[str, Any]:
-    """Harbor's budget-only contract brief: any review tier is acceptable within the cap."""
-    within_budget = credits <= cap
-    breakdown = {"style": 40, "budget": 40 if within_budget else 0, "price": max(0, 20 - 2 * (credits - lowest_price))}
-    return {
-        "eligible": within_budget,
-        "selected": False,
-        "status_label": "Available" if within_budget else "Over budget",
-        "exclusion_reason": None if within_budget else f"Costs {credits} credits, above the {cap}-credit budget.",
-        "breakdown": breakdown,
-        "score": sum(breakdown.values()),
-    }
+def _product_of(matches: Sequence[dict[str, Any]]) -> str:
+    return "contract_review" if matches and all(_kind(t) == "contract_review" for t in matches) else "captions"
 
 
 def _rank_matches(
-    memory: dict[str, Any],
+    memories: dict[str, dict[str, Any]],
     matches: list[dict[str, Any]],
     *,
     offer_id: str | None = None,
+    product: str | None = None,
 ) -> dict[str, Any]:
-    """Rank verified live tiers under the freshly recalled workshop policy."""
-    rule = memory["effective_rule"]
-    bulletin = {row["record_id"]: row for row in memory["offers"]}
+    """Rank verified live tiers under each product's freshly recalled policy.
+
+    memories maps "captions" and/or "contract_review" to that product's recalled decision.
+    """
+    product = product or _product_of(matches)
+    memory = memories[product]
+    bulletin = {
+        row["record_id"]: row for recalled in memories.values() for row in recalled["offers"]
+    }
     lowest: dict[str, int] = {}
     for tier in matches:
         kind = _kind(tier)
         lowest[kind] = min(lowest.get(kind, tier["credits"]), tier["credits"])
-    product = "contract_review" if matches and all(_kind(t) == "contract_review" for t in matches) else "captions"
     offers: list[dict[str, Any]] = []
     for tier in matches:
         # Only M1 and P1 have original bulletin records. Other live tiers
@@ -510,8 +698,12 @@ def _rank_matches(
                 "conflicting_evidence", "Live offer conflicts with the recalled seller bulletin."
             )
         if _kind(tier) == "contract_review":
-            assessment = _assess_review_offer(tier["credits"], CONTRACT_BRIEF_CAP, lowest["contract_review"])
+            rule = memories["contract_review"]["effective_rule"]
+            assessment = _assess_contract_offer(
+                tier["mode"], tier["credits"], rule["mode"], rule["cap"], lowest_price=lowest["contract_review"]
+            )
         else:
+            rule = memories["captions"]["effective_rule"]
             assessment = _assess_offer(
                 tier["mode"], tier["credits"], rule["mode"], rule["cap"], lowest_price=lowest[_kind(tier)]
             )
@@ -542,9 +734,9 @@ def _rank_matches(
                 f"for {selected['mode']} WebVTT."
             )
     elif offer_id is not None and product == "contract_review":
-        summary = "The chosen review is unavailable or over Harbor's contract budget. No order placed."
+        summary = "The chosen review is unavailable or outside Harbor's contract rules. No order placed."
     elif product == "contract_review":
-        summary = f"No contract review fits Harbor's {CONTRACT_BRIEF_CAP}-credit budget."
+        summary = "No contract review meets Harbor's contract rules."
     elif offer_id is not None:
         summary = "The chosen offer is unavailable or outside the workshop rules. No order placed."
     else:
@@ -554,7 +746,7 @@ def _rank_matches(
         "status": "selected" if selected else "refused",
         "reason_code": None if selected else "no_eligible_seller",
         "summary": summary,
-        "effective_rule": rule,
+        "effective_rule": memory["effective_rule"],
         "product": product,
         "rules": memory["rules"],
         "offers": offers,
@@ -739,8 +931,10 @@ def build_decision_timeline(
     order_elapsed_ms: float | None = None,
 ) -> list[dict[str, Any]]:
     rule = decision["effective_rule"]
-    if decision.get("product") == "contract_review":
-        rule_detail = f"Contract review brief: any tier, budget cap {CONTRACT_BRIEF_CAP} credits."
+    contract = decision.get("product") == "contract_review"
+    if contract:
+        need = "Full review required" if rule["mode"] == "full" else "Quick review allowed"
+        rule_detail = f"{need}, budget cap {rule['cap']} credits."
     elif rule["mode"] == "speakers":
         rule_detail = f"Speaker names needed, budget cap {rule['cap']} credits."
     else:
@@ -751,7 +945,11 @@ def build_decision_timeline(
     steps: list[dict[str, Any]] = [
         {
             "step": "Checked memory",
-            "detail": "Recalled seller offers and workshop rules live from Cognee.",
+            "detail": (
+                "Recalled contract offers and Harbor's contract brief live from Cognee."
+                if contract
+                else "Recalled seller offers and workshop rules live from Cognee."
+            ),
             "elapsed_ms": recall_ms,
             "status": "ok",
         },
@@ -795,16 +993,16 @@ def build_decision_timeline(
 
 
 def _job(decision: dict[str, Any]) -> dict[str, Any]:
+    rule = decision["effective_rule"]
     if decision.get("product") == "contract_review":
         return {
             "title": "Harbor contract review",
             "format": "Contract review",
             "document": "Sample mutual NDA (fictional)",
-            "required_mode": "any",
-            "required_label": "Any review tier",
-            "budget_cap": CONTRACT_BRIEF_CAP,
+            "required_mode": rule["mode"],
+            "required_label": "Full review required" if rule["mode"] == "full" else "Quick review allowed",
+            "budget_cap": rule["cap"],
         }
-    rule = decision["effective_rule"]
     return {
         "title": "Harbor Workshop Captions",
         "format": "WebVTT",
@@ -854,6 +1052,9 @@ class BuyerService:
     async def load(self, offers_path: Any, brief_path: Any) -> dict[str, Any]:
         return await self.adapter.load_seeds(offers_path, brief_path)
 
+    async def load_contracts(self, contracts_path: Any) -> dict[str, Any]:
+        return await self.adapter.load_contracts(contracts_path)
+
     async def ask(self) -> dict[str, Any]:
         recalled = await self.adapter.recall_evidence(include_graph=True)
         return format_decision_response(recalled, action="ask")
@@ -883,6 +1084,21 @@ class BuyerService:
         self._check_connected()
         return recalled
 
+    async def _recall_contracts(self) -> dict[str, Any]:
+        self._check_connected()
+        recalled = await self.adapter.recall_contract_evidence(include_graph=True)
+        self._check_connected()
+        return recalled
+
+    async def _recall_for(self, kinds: set[str]) -> dict[str, dict[str, Any]]:
+        """Recall each product's memory that the live tiers need, captions first."""
+        recalled: dict[str, dict[str, Any]] = {}
+        if kinds - {"contract_review"}:
+            recalled["captions"] = await self._recall_market()
+        if "contract_review" in kinds:
+            recalled["contract_review"] = await self._recall_contracts()
+        return recalled
+
     async def search(self, query: str) -> dict[str, Any]:
         # Import here because the memory adapter itself uses the buyer's parser.
         from market.memory import MemoryError as MarketMemoryError
@@ -892,7 +1108,7 @@ class BuyerService:
         if not matches:
             return {"status": "empty", "query": query, "offers": []}
         try:
-            recalled = await self._recall_market()
+            recalled = await self._recall_for({_kind(t) for t in matches})
         except MarketMemoryError as exc:
             if exc.code != "not_loaded":
                 raise
@@ -903,8 +1119,9 @@ class BuyerService:
                 "query": query,
                 "offers": matches,
             }
-        decision = _rank_matches(recalled["decision"], matches)
-        response = format_decision_response({**recalled, "decision": decision}, action="search")
+        decision = _rank_matches({k: r["decision"] for k, r in recalled.items()}, matches)
+        primary = recalled[decision["product"]]
+        response = format_decision_response({**primary, "decision": decision}, action="search")
         return {**response, "query": query}
 
     async def purchase(self, query: str, offer_id: str) -> dict[str, Any]:
@@ -913,10 +1130,13 @@ class BuyerService:
             raise EvidenceError("bad_request", "Choose a specific offer to purchase.")
         # A previous search grants no authority to buy. Recheck the rules
         # before contacting any seller, then verify the exact tier is still live.
-        recalled = await self._recall_market()
-        matches = await self._discover_matches(query)
-        decision = _rank_matches(recalled["decision"], matches, offer_id=offer_id)
-        recalled = {**recalled, "decision": decision}
+        # The offer ID fixes the product, so its own memory is recalled first.
+        kind = OFFER_KINDS.get(offer_id, "webvtt")
+        product = "contract_review" if kind == "contract_review" else "captions"
+        memory = await (self._recall_contracts() if product == "contract_review" else self._recall_market())
+        matches = [t for t in await self._discover_matches(query) if _kind(t) == kind]
+        decision = _rank_matches({product: memory["decision"]}, matches, offer_id=offer_id, product=product)
+        recalled = {**memory, "decision": decision}
         selected = decision["selected"]
         if selected is None:
             return {**format_decision_response(recalled, action="purchase"), "query": query}
@@ -953,8 +1173,13 @@ class BuyerService:
         response["order"] = order
         return response
 
-    async def feedback(self, mode: str, cap: int) -> dict[str, Any]:
-        updated = await self.adapter.record_feedback(mode, cap)
+    async def feedback(self, mode: str, cap: int, product: str = "captions") -> dict[str, Any]:
+        if product == "contract_review":
+            updated = await self.adapter.record_contract_feedback(mode, cap)
+        elif product == "captions":
+            updated = await self.adapter.record_feedback(mode, cap)
+        else:
+            raise EvidenceError("invalid_feedback", "Correction product must be 'captions' or 'contract_review'.")
         response = format_decision_response(updated, action="feedback")
         response["mutated"] = updated.get("mutated", True)
         response["feedback_text"] = updated.get("feedback_text")
