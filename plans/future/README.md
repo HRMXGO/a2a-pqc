@@ -11,3 +11,4 @@ approval before any code changes.
 | 3 | Learning loops: 💡House proposes rules you approve; selling agents learn from lost deals | [03_learning_loops.md](03_learning_loops.md) | Design, 2026-12-16 |
 | 4 | Delivery time (ETA): sellers quote a delivery window, 💡House says it on the receipt | [04_delivery_eta.md](04_delivery_eta.md) | Design, 2026-12-16 |
 | 5 | Closest matches: when nothing fits exactly, 💡House shows the nearest offers and what each misses | [05_closest_matches.md](05_closest_matches.md) | Design, 2026-12-16 |
+| 6 | Money dashboards: marketplace earnings, our operating costs (Luxor, Anthropic, Gemini, one-offs) and the net | [06_money_dashboards.md](06_money_dashboards.md) | Design, 2026-12-16 |
