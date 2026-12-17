@@ -3,11 +3,13 @@
 Owner: LUXTR (deployment). Scope: `deploy/` and `plans/deploy/` only. Implementer: AGYBLD (Caption Desk,
 `plans/codex/a2a_market_build_state_20261215_121457.md`, handoff `plans/codex/a2a_market_handoff_20261215_121457.md:195-205`).
 
-Status 01:02 PST, 2026-12-16: **final main live on `demo4`.** The sandbox serves main
-`2d6a80b028dfaa58368b39e71aa778027258423e` (Trail #44, the 💡House rename, on top of chat, voice, session
+Status 18:28 PST, 2026-12-16: **`demo4` live again** after the timeout pause: resumed, restarted, TLS leaves
+rotated, 12/12 read-only checks passed (see the 18:24 log). The sandbox serves `2d6a80b028dfaa58368b39e71aa778027258423e`,
+final main at 01:00 (Trail #44, the 💡House rename, on top of chat, voice, session
 memory, pinned notes, rule history, the lighthouse avatar and contract memory) on the fresh run
 `MARKET_RUN=demo4`: captions and contract review in Cognee, uncorrected, and the chat reads messages with
-Gemini Decision 2. Nothing was deleted: `demo`, `demo2`, `demo3` and `stage` are kept. See "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4, trail_8_9_10 I2) are in Trails 23-25.
+Gemini Decision 2. Main has moved on since (the grocery agents); that is not deployed. Nothing was deleted:
+`demo`, `demo2`, `demo3` and `stage` are kept. See "Demo run log". The P8 review fixes (trail_13 B1/I1/I2, trail_1 I4, trail_8_9_10 I2) are in Trails 23-25.
 
 ## Live deployment
 
@@ -17,8 +19,8 @@ Gemini Decision 2. Nothing was deleted: `demo`, `demo2`, `demo3` and `stage` are
 | Release | `2d6a80b028dfaa58368b39e71aa778027258423e` on `MARKET_RUN=demo4` (previous release `dc0d464`, for rollback; it has no chat, and it was never run against `demo4`'s store, so prefer a fresh run over a rollback). `dc0d464` served `demo3`; `4fb0139` served `stage` at P8. |
 | Chat intent reader | Gemini Decision 2: `GEMINI_API_KEY` reaches the release's `.env` through `~/.deploy/intent.env` (600), the only place the app reads it (see the 00:59 log). Without the key the chat uses keyword rules. `deploy/luxor_deploy.sh status` prints which. |
 | Sandbox | name `a2a-pqc` (id: `luxor sandbox get a2a-pqc`; not recorded here), 2 vCPU / 4096 MB / 10 GiB, created 12:30 PST |
-| Lifetime | `timeout_at` 2026-12-16 20:30 UTC (24h, not sticky). After that it pauses, keeping disk and memory. |
-| Credits | $100.00 in event credits and $0 paid at 12:30. At 22:06: $98.41 available, $1.58 spent, $0 paid. At 00:59 on 2026-12-16: $97.94 available, $2.06 spent, $0 paid. (Cognee's LLM calls bill the provider key, not Luxor.) No payment, top-up or upgrade. |
+| Lifetime | `timeout_at` 2026-12-18 02:24:58 UTC (18:24 PST Dec 17; 24 h from the last resume, not sticky). At the timeout the sandbox pauses and keeps **disk only**: a resume is a cold boot, no process survives, and the app stays down until `deploy/luxor_deploy.sh restart` (then run the read-only verifier). Tested at the first timeout, 2026-12-16 20:30 UTC; see the 18:24 log. |
+| Credits | $100.00 in event credits and $0 paid at 12:30. At 22:06: $98.41 available, $1.58 spent, $0 paid. At 00:59 on 2026-12-16: $97.94 available, $2.06 spent, $0 paid. At 18:28: $96.02 available, $3.97 spent, $0 paid. (Cognee's LLM calls bill the provider key, not Luxor.) No payment, top-up or upgrade. |
 | Guest | Ubuntu 24.04.5 x86_64, user `tenki`, HOME `/home/tenki`, system Python 3.12.3, `uv` preinstalled. The venv uses uv Python 3.13.14. |
 | Verified | cognee 1.6.13 installs and imports; `cognee[anthropic]==1.6.13` comes from requirements. MiniLM is warm: 384 dims, 87 MB in `~/state/models`. Disk is 4.4 of 9.8 GB used. |
 
@@ -341,10 +343,32 @@ Downtime: 00:59:37 to 01:01:22, about 1 min 45 s.
 
 The two chat messages kept their conversations' filters in Cognee session memory; that is not a rule.
 
-Deadlines: `init` issued `demo4`'s TLS leaves at 00:59:41 PST, so they expire about 00:59 PST on 2026-12-18.
-Before that, rotate in place (README "Expiry deadline on Luxor"). The sandbox `timeout_at` comes first:
-2026-12-16 20:30 UTC (12:30 PST, not sticky). Then it pauses, keeping disk and memory. Extending it is the
-coordinator's call.
+Deadlines at 01:02 (both reached or replaced by 18:28, see the next entry): `init` issued `demo4`'s TLS leaves
+at 00:59:41 PST, expiring about 00:59 PST on 2026-12-18; the sandbox `timeout_at` came first, 2026-12-16
+20:30 UTC (12:30 PST, not sticky).
+
+**18:24 (2026-12-16) pause, resume, restart and TLS rotation on `demo4`** (the user's GOs through the
+coordinator; no deploy, no Cognee write, no paid call).
+
+| PST | Step | Result |
+|---|---|---|
+| 12:31:05 | The sandbox passed `timeout_at` (20:30:31 UTC) and paused at 20:31:05 UTC | The public URL was down from then on |
+| 18:22 | Read-only check | `state PAUSED`. No request was sent to the preview URL, so as not to wake it. |
+| 18:24:58 | `luxor sandbox resume --wait a2a-pqc` | `RUNNING` at 18:25:32; no extend needed. New `timeout_at` 2026-12-18 02:24:58 UTC, `sticky` still false, preview URL unchanged. |
+| 18:25 | `deploy/luxor_deploy.sh status` | **App down.** The resume was a cold boot (the VM booted at 02:25:30 UTC), so no process survived: the supervisor was not running (stale pid file), local health failed and public `/health` returned 502. Disk was intact: release `2d6a80b`, `MARKET_RUN=demo4`, the protected runs, the Gemini key link, and `run-state demo4` unchanged. Stopped and reported. |
+| 18:26:42 | `deploy/luxor_deploy.sh restart` (the coordinator's go) | Public `/health` `run=demo4`, `memory_connected true` at 18:27:02 |
+| 18:27:07 | Read-only verifier, the 12 checks of 01:01 | 12/12 PASS; the chat is read by Gemini Decision 2 |
+| 18:27:41 | `stop`, then `run python -m market --run demo4 init --rotate-tls`, then `restart` | `status rotated` for broker, mint, pine, oak, cedar and willow. `not_valid_after` is 2026-12-19 02:27:43 UTC (was 2026-12-18 08:59:41 UTC). All six certificate fingerprints changed. No key material was read or printed. Public `/health` `run=demo4` at 18:27:59. |
+| 18:28:09 | Read-only verifier again | 12/12 PASS, with the same results as at 01:01: chat Mint M1 100 and Willow W1 100 / Cedar C2 98, both searches, build checkpoint `01M9XVCCJDESHFF8V6NTQWWMRK` |
+
+Downtime: from the pause at 12:31 PST to 18:27:02, because a pause stops every process; the rotation added
+18:27:42 to 18:27:59, about 17 s. `run-state demo4` afterwards: `rules=1 contracts=1 contract_rules=1
+corrected=0`.
+
+**A pause keeps disk only.** After any resume, run `deploy/luxor_deploy.sh restart`, then the read-only
+verifier. Next deadlines: the sandbox pauses at 2026-12-18 02:24:58 UTC (18:24 PST Dec 17). The new leaves expire
+later, at 2026-12-19 02:27:43 UTC, and `serve` refuses to start once less than 1 h is left. So after a resume
+on Dec 18, restart before 01:27 UTC, or rotate first.
 
 ### P8 procedure as run at 14:29 (historical; it caused trail_13 B1)
 
@@ -450,7 +474,7 @@ no LLM key. Results:
 | App restart (`restart`, supervisor respawn) | kept | kept | probe read after restart; rewarm took 0.1 s with no download |
 | Redeploy (new release swapped in, deps reinstalled) | kept | kept | probe read with pid 2683 after a redeploy |
 | `rollback` | kept | kept | probe read with pid 3031 after a rollback |
-| Sandbox pause/resume, or the 24h timeout (which pauses) | kept, per docs: "memory and durable filesystem state" | kept | not tested live, to protect the URL |
+| Sandbox pause/resume, or the 24h timeout (which pauses) | kept (disk) | kept (disk) | Tested live at the 2026-12-16 timeout: the resume at 18:25 PST was a cold boot. Every run's Cognee store and the model cache were intact (`run-state demo4` unchanged; 12/12 checks after `restart`), but **no process survived**, so the app needs `restart`. The docs' "memory" claim did not hold. |
 | `luxor sandbox snapshot create` then restore | disk kept; `/tmp` cleared | kept, because it is not in `/tmp` | per docs, not tested |
 | `down --yes` (terminate) | **lost** | lost | unless `VOLUME_ID` was mounted at `~/state` at create time |
 
