@@ -120,7 +120,11 @@ def test_web_console_full_flow_controls_badges_and_security(tmp_path: Path) -> N
                     assert "A2A SS Marketplace*<small>* A2A Secure and Smart Marketplace.</small>" in html
                     assert "Caption Desk" not in html
                     assert "Tell 💡House what you need." in html
-                    assert 'placeholder="Workshop captions or contract review"' in html
+                    assert (
+                        "Where buying and selling agents trade securely, whether your business is open or closed. "
+                        "Your buying and selling agents work side by side: buy what you need, and earn from what you sell."
+                    ) in html
+                    assert 'placeholder="Groceries, workshop captions or contract review"' in html
                     assert "value=" not in html.split('<input id="query"', 1)[1].split(">", 1)[0]
                     assert 'id="sidebar" aria-label="Your order and what LightHouse remembers" hidden' in html
                     # Keep the ticking clock outside the live status announcement.

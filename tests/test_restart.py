@@ -131,8 +131,9 @@ def test_live_restart_m1_to_m5_and_paired_recall_latency(tmp_path: Path) -> None
     assert ask1["timing_ms"]["recall_ms"] >= 0
 
     # 4. Launch persistent TLS 1.3 peers and run fresh-process `buy` -> Mint basic VTT
+    from market.wire import TLS_LEAF_ROLES
     paths = resolve_run_paths(run=run_name, env=base_env, repo_root=REPO_ROOT)
-    base_port = _free_port_block(4)
+    base_port = _free_port_block(len(TLS_LEAF_ROLES))
 
     async def _run_with_peers() -> dict[str, Any]:
         cluster = PeerCluster(paths, base_port=base_port, repo_root=REPO_ROOT)

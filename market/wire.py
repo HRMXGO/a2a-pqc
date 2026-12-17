@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
 from pathlib import Path
@@ -23,6 +24,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from market.buyer import BUYER_ID, OFFER_KINDS, VALID_OFFER_IDS, VALID_SELLERS
 from market.contract_review import MAX_CONTRACT_CHARS, ReviewError, validate_review
 from market.contract_review import TIERS as REVIEW_TIERS
+from market.groceries import ITEMS as GROCERY_ITEMS
+from market.groceries import MAX_ITEM_PRICE, MIN_ITEM_PRICE, SEED_RE as GROCERY_SEED_RE, WEEKS as GROCERY_WEEKS
 from market.memory import RunPaths
 
 WIRE_VERSION = 1
@@ -137,7 +140,13 @@ def _generate_self_signed_leaf(role: str, *, now: dt.datetime | None = None) -> 
     return key_pem, cert_pem
 
 
-def init_run_crypto(paths: RunPaths) -> dict[str, Any]:
+def init_run_crypto(paths: RunPaths, *, grocery_seed: str | None = None) -> dict[str, Any]:
+    seed = secrets.token_hex(8) if grocery_seed is None else grocery_seed
+    if not isinstance(seed, str) or not GROCERY_SEED_RE.fullmatch(seed):
+        raise WireError(
+            "bad_request",
+            "Grocery seed must be 'demo' or 16 lowercase hexadecimal characters.",
+        )
     cdir = crypto_dir(paths)
     if cdir.exists():
         raise WireError(
@@ -178,12 +187,18 @@ def init_run_crypto(paths: RunPaths) -> dict[str, Any]:
         "run": paths.run,
         "roles": list(TLS_LEAF_ROLES),
         "suite": SUITE_ID,
+        "grocery_seed": seed,
     }
     _write_private_bytes(
         cdir / "crypto_manifest.json",
         (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
     )
-    return {"status": "initialized", "run": paths.run, "roles": manifest["roles"]}
+    return {
+        "status": "initialized",
+        "run": paths.run,
+        "roles": manifest["roles"],
+        "grocery_seed": seed,
+    }
 
 
 def rotate_run_tls(paths: RunPaths) -> dict[str, Any]:
@@ -472,9 +487,23 @@ def canonical_aad(header: Mapping[str, Any]) -> bytes:
 
 
 # Each product has its own exact order and receipt shape; the offer ID fixes which one applies.
-_KIND_MODES = {"webvtt": ("basic", "speakers"), "contract_review": tuple(REVIEW_TIERS)}
-_ORDER_PAYLOAD = {"webvtt": "cues", "contract_review": "contract"}
-_RECEIPT_PAYLOAD = {"webvtt": "vtt", "contract_review": "review"}
+_KIND_MODES = {
+    "webvtt": ("basic", "speakers"),
+    "contract_review": tuple(REVIEW_TIERS),
+    "grocery_basket": ("conventional", "organic"),
+}
+_ORDER_PAYLOAD = {
+    "webvtt": "cues",
+    "contract_review": "contract",
+    "grocery_basket": "basket",
+}
+_RECEIPT_PAYLOAD = {
+    "webvtt": "vtt",
+    "contract_review": "review",
+    "grocery_basket": "basket",
+}
+_PRICED_KINDS = ("webvtt", "contract_review")
+_GROCERY_ITEM_INDEX = {name: idx for idx, name in enumerate(GROCERY_ITEMS)}
 
 
 def _offer_kind(body: Any, code: str) -> str:
@@ -487,37 +516,99 @@ def _offer_kind(body: Any, code: str) -> str:
 def make_order_body(
     *,
     offer_id: str,
-    credits: int,
     mode: str,
+    credits: int | None = None,
     cues: Sequence[Mapping[str, Any]] | None = None,
     contract: str | None = None,
+    basket: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "offer_id": offer_id,
         "revision": 1,
-        "credits": credits,
         "mode": mode,
     }
-    if _offer_kind(body, "invalid_order_body") == "contract_review":
+    kind = _offer_kind(body, "invalid_order_body")
+    if kind in _PRICED_KINDS or credits is not None:
+        body["credits"] = credits
+    if kind == "contract_review":
         body.update(format="contract_review", contract=contract)
+    elif kind == "grocery_basket":
+        body.update(format="grocery_basket", basket=dict(basket) if isinstance(basket, Mapping) else basket)
     else:
         body.update(format="webvtt", cues=[dict(c) for c in cues or ()])
     return validate_order_body(body)
 
 
+def _validate_grocery_order_basket(basket: Any) -> None:
+    if not isinstance(basket, dict) or set(basket.keys()) != {"week", "items", "total"}:
+        raise WireError("invalid_order_body", "Grocery basket has missing or unknown fields.")
+    if not _is_strict_int(basket["week"]) or not (1 <= basket["week"] <= GROCERY_WEEKS):
+        raise WireError("invalid_order_body", "Grocery basket week must be an integer 1..4.")
+    if not _is_strict_int(basket["total"]) or not (1 <= basket["total"] <= 99):
+        raise WireError("invalid_order_body", "Grocery basket total must be an integer 1..99.")
+    items = basket["items"]
+    if not isinstance(items, list) or not (1 <= len(items) <= len(GROCERY_ITEMS)):
+        raise WireError("invalid_order_body", "Grocery basket must list 1 to 12 items.")
+    prev = -1
+    for item in items:
+        if not isinstance(item, str) or item not in _GROCERY_ITEM_INDEX:
+            raise WireError("invalid_order_body", "Unknown grocery item in basket.")
+        idx = _GROCERY_ITEM_INDEX[item]
+        if idx <= prev:
+            raise WireError("invalid_order_body", "Grocery basket items must be unique and in canonical order.")
+        prev = idx
+
+
+def _validate_grocery_receipt_basket(basket: Any) -> None:
+    if not isinstance(basket, dict) or set(basket.keys()) != {"week", "lines", "delivery", "total"}:
+        raise WireError("invalid_receipt", "Grocery receipt basket has missing or unknown fields.")
+    if not _is_strict_int(basket["week"]) or not (1 <= basket["week"] <= GROCERY_WEEKS):
+        raise WireError("invalid_receipt", "Grocery receipt week must be an integer 1..4.")
+    if not _is_strict_int(basket["delivery"]) or not (1 <= basket["delivery"] <= 99):
+        raise WireError("invalid_receipt", "Grocery receipt delivery fee must be an integer 1..99.")
+    if not _is_strict_int(basket["total"]) or not (1 <= basket["total"] <= 99):
+        raise WireError("invalid_receipt", "Grocery receipt total must be an integer 1..99.")
+    lines = basket["lines"]
+    if not isinstance(lines, list) or not (1 <= len(lines) <= len(GROCERY_ITEMS)):
+        raise WireError("invalid_receipt", "Grocery receipt must list 1 to 12 item lines.")
+    prev = -1
+    subtotal = 0
+    for entry in lines:
+        if not isinstance(entry, list) or len(entry) != 2:
+            raise WireError("invalid_receipt", "Grocery receipt line must be [item, price].")
+        item, price = entry
+        if not isinstance(item, str) or item not in _GROCERY_ITEM_INDEX:
+            raise WireError("invalid_receipt", "Unknown grocery item in receipt.")
+        idx = _GROCERY_ITEM_INDEX[item]
+        if idx <= prev:
+            raise WireError("invalid_receipt", "Grocery receipt items must be unique and in canonical order.")
+        if not _is_strict_int(price) or not (MIN_ITEM_PRICE <= price <= MAX_ITEM_PRICE):
+            raise WireError("invalid_receipt", "Grocery receipt line price must be an integer 1..20.")
+        prev = idx
+        subtotal += price
+    if subtotal + basket["delivery"] != basket["total"]:
+        raise WireError("invalid_receipt", "Grocery receipt total does not equal lines plus delivery.")
+
+
 def validate_order_body(body: Any) -> dict[str, Any]:
     kind = _offer_kind(body, "invalid_order_body")
-    expected = {"offer_id", "revision", "credits", "mode", "format", _ORDER_PAYLOAD[kind]}
+    expected = {"offer_id", "revision", "mode", "format", _ORDER_PAYLOAD[kind]}
+    if kind in _PRICED_KINDS:
+        expected.add("credits")
     if set(body.keys()) != expected:
         raise WireError("invalid_order_body", "Order body has missing or unknown fields.")
     if not _is_strict_int(body["revision"]) or body["revision"] != 1:
         raise WireError("invalid_order_body", "Unsupported offer revision.")
-    if not _is_strict_int(body["credits"]) or not (1 <= body["credits"] <= 99):
-        raise WireError("invalid_order_body", "Order credits must be an integer 1..99.")
+    if kind in _PRICED_KINDS:
+        if not _is_strict_int(body["credits"]) or not (1 <= body["credits"] <= 99):
+            raise WireError("invalid_order_body", "Order credits must be an integer 1..99.")
     if body["mode"] not in _KIND_MODES[kind]:
         raise WireError("invalid_order_body", "Order mode is not offered for this product.")
     if body["format"] != kind:
         raise WireError("invalid_order_body", "Order format does not match the offer.")
+    if kind == "grocery_basket":
+        _validate_grocery_order_basket(body["basket"])
+        return body
     if kind == "contract_review":
         contract = body["contract"]
         if not isinstance(contract, str) or not contract.strip() or len(contract) > MAX_CONTRACT_CHARS:
@@ -547,10 +638,11 @@ def make_receipt_body(
     status: str,
     order_id: str,
     offer_id: str,
-    credits: int,
     mode: str,
+    credits: int | None = None,
     vtt: str | None = None,
     review: dict[str, Any] | None = None,
+    basket: Mapping[str, Any] | None = None,
     decline_code: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
@@ -558,12 +650,19 @@ def make_receipt_body(
         "order_id": order_id,
         "offer_id": offer_id,
         "revision": 1,
-        "credits": credits,
         "mode": mode,
         "decline_code": decline_code,
     }
     kind = _offer_kind(body, "invalid_receipt")
-    body.update({"format": kind, _RECEIPT_PAYLOAD[kind]: review if kind == "contract_review" else vtt})
+    if kind in _PRICED_KINDS or credits is not None:
+        body["credits"] = credits
+    if kind == "contract_review":
+        payload_val: Any = review
+    elif kind == "grocery_basket":
+        payload_val = dict(basket) if isinstance(basket, Mapping) else basket
+    else:
+        payload_val = vtt
+    body.update({"format": kind, _RECEIPT_PAYLOAD[kind]: payload_val})
     return validate_receipt_body(body)
 
 
@@ -575,12 +674,13 @@ def validate_receipt_body(body: Any) -> dict[str, Any]:
         "order_id",
         "offer_id",
         "revision",
-        "credits",
         "mode",
         "format",
         payload,
         "decline_code",
     }
+    if kind in _PRICED_KINDS:
+        expected.add("credits")
     if set(body.keys()) != expected:
         raise WireError("invalid_receipt", "Receipt body has missing or unknown fields.")
     if body["status"] not in ("ok", "declined"):
@@ -593,12 +693,25 @@ def validate_receipt_body(body: Any) -> dict[str, Any]:
         raise WireError("invalid_receipt", "Invalid offer_id in receipt.")
     if not _is_strict_int(body["revision"]) or body["revision"] != 1:
         raise WireError("invalid_receipt", "Invalid revision in receipt.")
-    if not _is_strict_int(body["credits"]) or not (1 <= body["credits"] <= 99):
-        raise WireError("invalid_receipt", "Invalid credits in receipt.")
+    if kind in _PRICED_KINDS:
+        if not _is_strict_int(body["credits"]) or not (1 <= body["credits"] <= 99):
+            raise WireError("invalid_receipt", "Invalid credits in receipt.")
     if body["mode"] not in _KIND_MODES[kind]:
         raise WireError("invalid_receipt", "Invalid mode in receipt.")
     if body["format"] != kind:
         raise WireError("invalid_receipt", "Invalid format in receipt.")
+    if kind == "grocery_basket":
+        if body["status"] == "declined":
+            if body["basket"] is not None or body["decline_code"] not in _DECLINE_CODES:
+                raise WireError(
+                    "invalid_receipt",
+                    "Declined grocery receipt must include a valid decline_code and no basket.",
+                )
+            return body
+        if body["decline_code"] is not None:
+            raise WireError("invalid_receipt", "Approved receipt must have no decline_code.")
+        _validate_grocery_receipt_basket(body["basket"])
+        return body
     if kind == "contract_review":
         if body["status"] == "declined":
             if body["review"] is not None or body["decline_code"] not in _DECLINE_CODES:

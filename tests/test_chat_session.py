@@ -139,3 +139,76 @@ def test_only_harbors_own_rule_notes_map_onto_a_correction() -> None:
         assert rule_correction(other) is None
     assert speaker_rule_cap("Contract reviews must be a full clause review.") == (False, None)
     assert speaker_rule_cap("Workshop captions must include speaker names.") == (True, None)
+
+
+def test_grocery_filter_state_per_product_keys_i18_and_notes() -> None:
+    from market.chat_session import (
+        Correction,
+        KEY_FIELD,
+        NoteFilters,
+        compose_note,
+        money,
+        parse_note,
+        rule_correction,
+        SELLER_NAMES,
+    )
+    from market.groceries import ITEMS, USUAL_LIST
+    from market.pins import rule_content
+
+    assert KEY_FIELD == {"captions": "style", "contract_review": "depth", "groceries": "line"}
+    assert money("groceries", 60) == "$60"
+    assert money("captions", 4) == "4 credits"
+
+    # SD3 / I24: 6 keys for captions & contracts, 8 keys for groceries; mismatches refused.
+    cap_d = FilterState("captions", style="speakers", cap=4).to_dict()
+    con_d = FilterState("contract_review", depth="full_review", cap=6).to_dict()
+    gro_state = FilterState("groceries", line="organic", cap=60, items=USUAL_LIST + ("avocados",))
+    gro_d = gro_state.to_dict()
+    assert set(cap_d) == {"product", "style", "depth", "cap", "exclude", "lasting"}
+    assert set(con_d) == {"product", "style", "depth", "cap", "exclude", "lasting"}
+    assert set(gro_d) == {"product", "style", "depth", "cap", "exclude", "lasting", "line", "items"}
+    assert FilterState.from_dict(gro_d) == gro_state
+    assert gro_state.query == "groceries"
+    assert gro_state.describe() == "organic groceries, 8 items, max $60"
+
+    with pytest.raises(ChatSessionError):
+        FilterState.from_dict({**cap_d, "line": "not_mentioned", "items": []})
+    with pytest.raises(ChatSessionError):
+        FilterState.from_dict({k: v for k, v in gro_d.items() if k not in ("line", "items")})
+    with pytest.raises(ChatSessionError):
+        FilterState("captions", line="organic")
+    with pytest.raises(ChatSessionError):
+        FilterState("captions", items=("spinach",))
+    with pytest.raises(ChatSessionError):
+        FilterState("groceries", items=("avocados", "spinach"))  # non-canonical order
+
+    # I18: filter context fits <= 400 chars at schema maximum (12 items, 9 excluded, cap 99, line not_mentioned).
+    max_state = FilterState(
+        "groceries",
+        cap=99,
+        exclude=tuple(sorted(SELLER_NAMES)),
+        lasting=True,
+        line="not_mentioned",
+        items=ITEMS,
+    )
+    ctx = max_state.to_context()
+    assert len(ctx) <= 400
+    assert FilterState.from_context(ctx) == max_state
+
+    # SD4 / I25 / D10: grocery notes compose and parse back identically, including rule_content.
+    n_org = compose_note(FilterState("groceries", line="organic", cap=60), {"line"}, "rule", 0.95)
+    assert n_org is not None and n_org.content == "Groceries must be organic."
+    assert parse_note(n_org.content) == NoteFilters("groceries", "rule", "organic", None, ())
+    assert rule_correction(n_org.content) == Correction("groceries", "organic", None)
+
+    rc = rule_content("groceries", "organic", 60)
+    assert rc == "Groceries must be organic, within $60."
+    assert parse_note(rc) == NoteFilters("groceries", "rule", "organic", 60, ())
+    assert rule_correction(rc) == Correction("groceries", "organic", 60)
+
+    n_excl = compose_note(FilterState("groceries", exclude=("corner",)), {"exclude"}, "rule", 0.95)
+    assert n_excl is not None and n_excl.content == "Never hire Corner for groceries."
+    assert parse_note(n_excl.content) == NoteFilters("groceries", "rule", "not_mentioned", None, ("corner",))
+
+    # Wrong currency unit on grocery note is rejected.
+    assert parse_note("Groceries must be organic, within 60 credits.") is None

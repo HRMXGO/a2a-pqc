@@ -27,7 +27,7 @@ from market.memory import (
 )
 from market.peers import BuyerWorkerController
 from market.web import APP_ID, InProcessBuyerBackend, create_web_app
-from market.wire import WireError, init_run_crypto
+from market.wire import TLS_LEAF_ROLES, WireError, init_run_crypto
 from tests.test_memory import FakeCogneeSDK
 
 # Placeholder public origin; the real preview URL is never committed (the repo is public).
@@ -36,7 +36,7 @@ LUXOR_ORIGIN = "https://caption-desk-demo.example"
 
 # serve + one port per peer (broker and each seller), with headroom so adding a seller cannot push a peer
 # outside the reserved block.
-PORT_BLOCK = 8
+PORT_BLOCK = len(TLS_LEAF_ROLES) + 3
 
 
 def _free_port_block(count: int = PORT_BLOCK) -> int:

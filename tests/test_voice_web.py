@@ -406,3 +406,149 @@ def test_the_ledger_records_what_the_order_really_cost(tmp_path: Path) -> None:
         assert bought["voice"]["receipt"] == "Bought Pine, 5 credits." and bought["voice"]["spent"] == 5
 
     _run(market, scenario)
+
+
+def test_grocery_voice_purchase_a9_to_a9f_ledger_untouched_and_i27(tmp_path: Path) -> None:
+    from market.groceries import USUAL_LIST
+    from market.memory import read_grocery_orders, record_grocery_delivery
+    from tests.test_grocery_chat import GROCERIES_FILE
+
+    market = Market(tmp_path)
+    market.client.execute_order.side_effect = lambda tier, required_mode: {
+        "order_elapsed_ms": 2.0,
+        "seller_id": tier["seller_id"],
+        "seller_name": tier["seller_name"],
+        "offer_id": tier["record_id"],
+        "mode": required_mode,
+        "deliverable_kind": "grocery_basket",
+        "basket": {
+            "week": tier["quote"]["week"],
+            "lines": tier["quote"]["lines"],
+            "delivery": tier["quote"]["delivery"],
+            "total": tier["quote"]["total"],
+        },
+        "receipt_text": "Week 2 delivery",
+    }
+
+    async def scenario(post, session, base, clock, guard) -> None:
+        await market.service.load_groceries(GROCERIES_FILE)
+        # Seed a credit spend first so voice_spend.json already exists on disk, then verify byte-identical (I8).
+        ledger_path = market.paths.run_dir / LEDGER_FILE
+        await guard.ledger.reserve("chat-" + "a" * 32 + "-" + "b" * 32, 4, 10)
+        ledger_before = ledger_path.read_bytes()
+
+        # Advance to week 2 and set organic rule (matching A7 / A9).
+        record_grocery_delivery(market.paths, USUAL_LIST)
+        await post("feedback", {"product": "groceries", "mode": "organic", "cap": 60})
+        eight = list(USUAL_LIST) + ["avocados"]
+
+        chat = await post("chat", {"message": "Same list, plus avocados. Under $60."})
+        sid = chat["chat"]["session_id"]
+        assert "credit" not in json.dumps(chat).casefold()
+
+        # SD9: week/total refused on /api/voice/challenge.
+        await post(
+            "voice/challenge",
+            {"session_id": sid, "query": "groceries", "offer_id": "G3", "budget": 60, "items": eight, "week": 2, "total": 55},
+            400,
+        )
+
+        # A9f: Valley G5 ($63 > $60) is unavailable -> no read-back.
+        over = await post(
+            "voice/challenge",
+            {"session_id": sid, "query": "groceries", "offer_id": "G5", "budget": 60, "items": eight},
+        )
+        assert over["status"] == "unavailable" and _orders(market) == 0
+
+        # A9: Challenge for Greenleaf organic G3 ($55).
+        ch = await post(
+            "voice/challenge",
+            {"session_id": sid, "query": "groceries", "offer_id": "G3", "budget": 60, "items": eight},
+        )
+        assert ch["status"] == "challenge"
+        assert ch["voice"]["prompt"] == "To confirm, say: buy Greenleaf, organic, fifty five dollars."
+        assert ch["voice"]["currency"] == "usd" and ch["voice"]["total"] == 55
+        assert "credit" not in json.dumps(ch).casefold()
+
+        # A9c / A9d: bare yes, wrong seller/tier/price, negated, echo, expired, used -> nothing bought.
+        for bad_said, expected_code in (
+            ("yes", "bare_yes"),
+            ("buy Harvest, organic, 55", "wrong_seller"),
+            ("buy Greenleaf, conventional, 55", "wrong_tier"),
+            ("buy Greenleaf, organic, 50 dollars", "wrong_price"),
+            ("no, buy Greenleaf, organic, 55", "negated"),
+            ("to confirm say buy Greenleaf organic 55", "echo"),
+        ):
+            c = await post(
+                "voice/challenge",
+                {"session_id": sid, "query": "groceries", "offer_id": "G3", "budget": 60, "items": eight},
+            )
+            rej = await post(
+                "voice/confirm",
+                {"session_id": sid, "challenge_id": c["voice"]["challenge_id"], "transcript": bad_said},
+            )
+            assert rej["status"] == "rejected" and rej["voice"]["code"] == expected_code
+            assert _orders(market) == 0
+
+        # A9b: Confirm with exact spoken phrase -> bought, delivery counter 1 -> 2, ledger byte-identical (I8).
+        c_ok = await post(
+            "voice/challenge",
+            {"session_id": sid, "query": "groceries", "offer_id": "G3", "budget": 60, "items": eight},
+        )
+        bought = await post(
+            "voice/confirm",
+            {
+                "session_id": sid,
+                "challenge_id": c_ok["voice"]["challenge_id"],
+                "transcript": "buy Greenleaf, organic, fifty five dollars",
+            },
+        )
+        assert bought["status"] == "bought"
+        assert bought["voice"]["spoken"] == "Bought Greenleaf, 55 dollars delivered."
+        assert "credit" not in json.dumps(bought).casefold()
+        assert _orders(market) == 1
+        assert read_grocery_orders(market.paths)["delivered"] == 2
+        assert ledger_path.read_bytes() == ledger_before
+
+        # A9e / I27: week changes between challenge and confirm (another tab bought) -> refused, no order sealed.
+        c_stale = await post(
+            "voice/challenge",
+            {"session_id": sid, "query": "groceries", "offer_id": "G3", "budget": 60, "items": eight},
+        )
+        assert c_stale["status"] == "challenge"
+        record_grocery_delivery(market.paths, eight)  # simulates another tab buying in between
+        stale_resp = await post(
+            "voice/confirm",
+            {
+                "session_id": sid,
+                "challenge_id": c_stale["voice"]["challenge_id"],
+                "transcript": f"buy Greenleaf, organic, {c_stale['voice']['total']} dollars",
+            },
+            400,
+        )
+        assert stale_resp["reason_code"] == "bad_request"
+        assert stale_resp["message"] == "The prices changed since your search. Search again."
+        assert _orders(market) == 1
+        assert ledger_path.read_bytes() == ledger_before
+
+        # Rule tightens between challenge and confirm -> 409 refused, no order sealed, no "credit".
+        c_rule = await post(
+            "voice/challenge",
+            {"session_id": sid, "query": "groceries", "offer_id": "G3", "budget": 60, "items": list(USUAL_LIST)},
+        )
+        assert c_rule["status"] == "challenge"
+        await post("feedback", {"product": "groceries", "mode": "organic", "cap": 30})
+        refused = await post(
+            "voice/confirm",
+            {
+                "session_id": sid,
+                "challenge_id": c_rule["voice"]["challenge_id"],
+                "transcript": f"buy Greenleaf, organic, {c_rule['voice']['total']} dollars",
+            },
+            409,
+        )
+        assert refused["status"] == "refused" and "credit" not in json.dumps(refused).casefold()
+        assert _orders(market) == 1
+        assert ledger_path.read_bytes() == ledger_before
+
+    _run(market, scenario)

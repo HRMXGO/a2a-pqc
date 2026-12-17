@@ -401,7 +401,9 @@ def test_gemini_answers_the_fixed_questions_and_the_number_parser_reads_the_budg
 def test_the_questions_are_fixed_and_classification_only() -> None:
     assert set(DECISION_QUESTIONS) == {"product", "caption_style", "contract_depth", "lasting", "note_kind"}
     assert {q["type"] for q in DECISION_QUESTIONS.values()} == {"choice"}
-    assert set(DECISION_QUESTIONS["product"]["criteria"]) == {"captions", "contract_review", "not_offered", "not_mentioned"}
+    assert set(DECISION_QUESTIONS["product"]["criteria"]) == {
+        "captions", "contract_review", "groceries", "not_offered", "not_mentioned",
+    }
     assert set(DECISION_QUESTIONS["caption_style"]["criteria"]) == {"basic", "speakers", "not_mentioned"}
     assert set(DECISION_QUESTIONS["contract_depth"]["criteria"]) == {"quick_scan", "full_review", "not_mentioned"}
     assert set(DECISION_QUESTIONS["lasting"]["criteria"]) == {"lasting", "just_this_time", "not_stated"}
@@ -649,3 +651,92 @@ def test_contract_risks_and_review_tiers_by_name_point_to_a_contract_review() ->
     assert (deal["contract_depth"].value, deal["lasting"].value, deal["note_kind"].value) == ("full_review", "lasting", "rule")
     once = keyword_slots("only for this purchase, go up to 6 credits")
     assert once["lasting"].value == "just_this_time"
+
+
+def test_parse_dollars_f3_budget_helper_items_line_and_c7_sd8_stores() -> None:
+    from market.groceries import USUAL_LIST, parse_items
+    from market.intent import SellerFilter, parse_dollars
+
+    # Inclusive dollar parsing (D3), $60.00, fractions, conflicts, bounds.
+    assert parse_dollars(["Veggies and fruit for the week, under $60"]).value == 60
+    assert parse_dollars(["Under 60."]).value == 60
+    assert parse_dollars(["budget $60.00"]).value == 60
+    assert parse_dollars(["60 dollars"]).value == 60
+    assert parse_dollars(["55 bucks"]).value == 55
+    assert parse_dollars(["50 usd"]).value == 50
+    assert parse_dollars(["$54.50"]).status == "out_of_range"
+    assert parse_dollars(["54.5 dollars"]).status == "out_of_range"
+    assert parse_dollars(["$0"]).status == "out_of_range"
+    assert parse_dollars(["$120"]).status == "out_of_range"
+    assert parse_dollars(["$55 or $60"]) == Budget(None, "conflict", None, (55, 60))
+    assert parse_dollars(["under 5 credits"]).status == "none"
+
+    # C7 negatives and SD8 two-word store exclusions / re-inclusions.
+    for benign in ("around the corner", "harvest season", "the valley"):
+        assert parse_seller_filter(benign) == SellerFilter()
+    assert parse_seller_filter("not Corner Fresh and Valley Organics").exclude == ("corner", "valley")
+    assert parse_seller_filter("Valley Organics is fine again").include == ("valley",)
+    assert parse_seller_filter("Harvest Co-op is fine").include == ("harvest",)
+
+    # Grocery product cues and unsure mixed cues.
+    assert keyword_slots("Veggies and fruit for the week, under $60")["product"].value == "groceries"
+    assert keyword_slots("Same list, plus avocados. Under $60.")["product"].value == "groceries"
+    assert keyword_slots("captions and avocados")["product"].confidence < 0.7
+
+    # V1 + F3: IntentReader sets dollars and line, emitted in to_dict(); plan_chat uses intent.line.
+    reader = IntentReader()
+    i1 = asyncio.run(reader.read(["Veggies and fruit for the week, under $60"]))
+    assert i1.dollars.value == 60 and i1.line == "not_mentioned"
+    d1 = i1.to_dict()
+    assert d1["dollars"]["value"] == 60 and d1["line"] == "not_mentioned"
+    p1 = plan_chat(i1, items=parse_items("Veggies and fruit for the week, under $60"))
+    assert p1["status"] == "search" and p1["query"] == "groceries" and p1["budget"] == 60
+    assert p1["items"] == list(USUAL_LIST) and p1["line"] is None
+    assert "credit" not in p1["reply"].casefold()
+
+    # Budget-only follow-up ("Under 50.") carries grocery product over (F3).
+    s1 = FilterState.from_dict(p1["filters"])
+    i_follow = asyncio.run(reader.read(["Under 50."]))
+    p_follow = plan_chat(i_follow, prior=s1, items=parse_items("Under 50."))
+    assert p_follow["status"] == "search" and p_follow["budget"] == 50 and p_follow["refined"] is True
+
+    # Under $60 in a caption conversation sets no credits budget (F3).
+    cap_state = FilterState("captions", style="speakers", cap=4)
+    i_usd = asyncio.run(reader.read(["Under $60"]))
+    p_cap = plan_chat(i_usd, prior=cap_state)
+    assert p_cap["status"] == "search" and p_cap["budget"] == 4
+
+    # Both dollar clarify texts (conflict and out of range).
+    i_conf = asyncio.run(reader.read(["groceries, $55 or $60"]))
+    p_conf = plan_chat(i_conf, items=parse_items("groceries, $55 or $60"))
+    assert p_conf["status"] == "clarify" and p_conf["clarify"]["slot"] == "budget"
+    assert p_conf["reply"] == "Which budget did you mean: $55 or $60?"
+    assert p_conf["clarify"]["options"] == [{"value": 55, "label": "$55"}, {"value": 60, "label": "$60"}]
+
+    i_oor = asyncio.run(reader.read(["groceries under $54.50"]))
+    p_oor = plan_chat(i_oor, items=parse_items("groceries under $54.50"))
+    assert p_oor["status"] == "clarify" and "whole number of dollars from 1 to 99" in p_oor["reply"]
+
+    # A3b: "Wait, none of this is organic." refines to organic with no note.
+    i_a3b = asyncio.run(reader.read(["Wait, none of this is organic."]))
+    assert i_a3b.line == "organic"
+    p_a3b = plan_chat(i_a3b, prior=s1, items=parse_items("Wait, none of this is organic."))
+    assert p_a3b["status"] == "search" and p_a3b["line"] == "organic" and p_a3b["note"] is None
+    assert p_a3b["items"] == list(USUAL_LIST)
+
+    # A4: "From now on, my groceries need to be organic." creates the exact note.
+    s_a3b = FilterState.from_dict(p_a3b["filters"])
+    i_a4 = asyncio.run(reader.read(["From now on, my groceries need to be organic."]))
+    p_a4 = plan_chat(i_a4, prior=s_a3b, items=parse_items("From now on, my groceries need to be organic."))
+    assert p_a4["note"] is not None and p_a4["note"]["content"] == "Groceries must be organic."
+
+    # A7: "Same list, plus avocados. Under $60." starting from pinned organic rule + last delivered list.
+    pinned = {"groceries": FilterState("groceries", line="organic", cap=60, lasting=True)}
+    i_a7 = asyncio.run(reader.read(["Same list, plus avocados. Under $60."]))
+    p_a7 = plan_chat(i_a7, pinned=pinned, items=parse_items("Same list, plus avocados. Under $60."), usual=USUAL_LIST)
+    assert p_a7["items"] == list(USUAL_LIST) + ["avocados"]
+    assert p_a7["line"] == "organic" and p_a7["budget"] == 60
+    assert (
+        "You asked for organic groceries: spinach, carrots, broccoli, tomatoes, apples, bananas, "
+        "strawberries and avocados, for at most $60 a week, delivery included."
+    ) in p_a7["reply"]

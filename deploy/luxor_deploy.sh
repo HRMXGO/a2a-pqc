@@ -7,12 +7,12 @@
 #   restart   restart the app with the sandbox's saved app.conf (only keys you set explicitly are changed)
 #   run CMD.. one-off command in ~/app with the app's exact env, e.g.: run python -m market --run demo init
 #             (`feedback` needs ALLOW_WRITES=1 and is always refused on protected runs, default: demo)
-#   bootstrap-run RUN  check-config + init + load (+ load-contracts when the release ships data/contracts.txt)
-#             + load-build for a NEW run (live Cognee writes, once per run); never feedback. The served app keeps
-#             running unless RUN is the served run.
+#   bootstrap-run RUN  check-config + init (--grocery-seed demo for protected runs) + load (+ load-contracts
+#             + load-groceries when shipped) + load-build for a NEW run (live Cognee writes, once per run);
+#             never feedback. The served app keeps running unless RUN is the served run.
 #   switch-run RUN     serve RUN (sets MARKET_RUN in app.conf), restart, check /health reports RUN
 #   reset-run RUN      move a broken run's state aside (nothing deleted) after a failed load/feedback
-#   run-state RUN      initialized / loaded / built / contracts / corrected (F1 or F2) / checkpoint for RUN
+#   run-state RUN      initialized / loaded / built / contracts / groceries / corrected (F1, F2 or F3) / checkpoint
 #   config    show the saved app config (and change only the keys set below), without restarting
 #   warm      (re)download + load the fastembed model into the persistent cache
 #   stop      stop the app (e.g. before CLI init/load on the served run: single memory owner)
@@ -248,10 +248,17 @@ cmd_bootstrap_run() {
   esac
   say "bootstrapping run '$run' (live Cognee writes; never feedback)"
   remote run python -m market --run "$run" --json check-config
-  remote run python -m market --run "$run" init
+  if [[ " ${EFF_PROTECTED_RUNS//,/ } " == *" $run "* ]]; then
+    remote run python -m market --run "$run" init --grocery-seed demo
+  else
+    remote run python -m market --run "$run" init
+  fi
   remote run python -m market --run "$run" --json load
   if [[ $st == *contracts_available=1* ]]; then   # release ships contract memory (data/contracts.txt)
     remote run python -m market --run "$run" --json load-contracts
+  fi
+  if [[ $st == *groceries_available=1* ]]; then   # release ships grocery memory (data/groceries.txt)
+    remote run python -m market --run "$run" --json load-groceries
   fi
   remote run python -m market --run "$run" --json load-build
   say "after: $(remote run-state "$run" | grep '^run=')"
@@ -265,7 +272,10 @@ cmd_switch_run() {
   say "target: $st"
   case $st in *loaded=1*built=1*) ;; *) die "run '$run' is not loaded and built; run: $0 bootstrap-run $run" ;; esac
   if [[ " ${EFF_PROTECTED_RUNS//,/ } " == *" $run "* ]] && [[ $st == *corrected=1* ]]; then
-    die "run '$run' is protected but already holds a correction (F1 or F2); it would not open on the original choice. Bootstrap a new run (Recovery)"
+    die "run '$run' is protected but already holds a correction (F1, F2 or F3); it would not open on the original choice. Bootstrap a new run (Recovery)"
+  fi
+  if [[ " ${EFF_PROTECTED_RUNS//,/ } " == *" $run "* ]] && [[ $st =~ grocery_delivered=([1-9][0-9]*) ]]; then
+    die "run '$run' is protected but already has ${BASH_REMATCH[1]} grocery delivery/deliveries; it would not open on week 1. Bootstrap a new run (Recovery)"
   fi
   local extra="" kv
   for kv in ${EFF_APP_EXTRA_ENV:-}; do case $kv in MARKET_RUN=*) ;; *) extra+="$kv " ;; esac; done

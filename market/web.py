@@ -21,8 +21,12 @@ from market.buyer import (
     error_payload,
     validate_budget,
     validate_exclude,
+    validate_items,
+    validate_line,
+    validate_shown_price,
 )
-from market.chat_session import SELLER_NAMES, ChatSessionError, ChatSessionIds, FilterState, credits, parse_note
+from market.chat_session import SELLER_NAMES, ChatSessionError, ChatSessionIds, FilterState, credits, money, parse_note
+from market.groceries import USUAL_LIST, parse_items
 from market.intent import (
     ChatRequestError,
     IntentReader,
@@ -31,7 +35,7 @@ from market.intent import (
     parse_seller_filter,
     plan_chat,
 )
-from market.memory import MemoryError, RunPaths
+from market.memory import MemoryError, RunPaths, read_grocery_orders
 from market.peers import (
     DEFAULT_BASE_PORT,
     BuyerWorkerController,
@@ -66,6 +70,10 @@ STATIC_ALLOWLIST: dict[str, tuple[str, str]] = {
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/static/voice.js": ("voice.js", "application/javascript; charset=utf-8"),
     "/static/lighthouse.js": ("lighthouse.js", "application/javascript; charset=utf-8"),
+    "/static/logos/corner.svg": ("logos/corner.svg", "image/svg+xml; charset=utf-8"),
+    "/static/logos/greenleaf.svg": ("logos/greenleaf.svg", "image/svg+xml; charset=utf-8"),
+    "/static/logos/harvest.svg": ("logos/harvest.svg", "image/svg+xml; charset=utf-8"),
+    "/static/logos/valley.svg": ("logos/valley.svg", "image/svg+xml; charset=utf-8"),
 }
 
 CSP_HEADER = (
@@ -259,10 +267,13 @@ async def _parse_api_body(request: web.Request) -> dict[str, Any]:
         raise WireError("bad_request", "Request body must be one UTF-8 JSON object.") from exc
 
 
-def _search_query(body: dict[str, Any], *, purchase: bool = False) -> str:
+def _search_query(body: dict[str, Any], *, purchase: bool = False, quoted: bool = False) -> str:
     keys = {"query", "offer_id"} if purchase else {"query"}
+    optional = {"budget", "exclude", "items", "line"}
+    if quoted:
+        optional |= {"week", "total"}
     query = body.get("query")
-    if set(body) - {"budget", "exclude"} != keys or not isinstance(query, str) or not query.strip() or len(query) > 120:
+    if set(body) - optional != keys or not isinstance(query, str) or not query.strip() or len(query) > 120:
         raise WireError("bad_request", "Enter a search of 1 to 120 characters.")
     if purchase:
         offer_id = body["offer_id"]
@@ -281,7 +292,7 @@ def _budget_kwargs(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def _narrow_kwargs(body: dict[str, Any]) -> dict[str, Any]:
-    """An optional budget and excluded sellers (from the chat). Both only narrow the choice."""
+    """Optional narrowing filters from the chat (budget, exclude, grocery items and line)."""
     extra = _budget_kwargs(body)
     if "exclude" in body:
         if body["exclude"] is None:
@@ -289,18 +300,40 @@ def _narrow_kwargs(body: dict[str, Any]) -> dict[str, Any]:
         excluded = validate_exclude(body["exclude"])
         if excluded:
             extra["exclude"] = list(excluded)
+    if "items" in body:
+        if body["items"] is None:
+            raise WireError("bad_request", "Grocery items must be a list of 1 to 12 known items.")
+        items = validate_items(body["items"])
+        if items:
+            extra["items"] = list(items)
+    if "line" in body:
+        if body["line"] is None:
+            raise WireError("bad_request", "Grocery line filter must be 'organic' or omitted.")
+        extra["line"] = validate_line(body["line"])
     return extra
 
 
 NOTE_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 NOTE_ACTIONS = ("helpful", "harmful", "permanent")
 PIN_ID_RE = re.compile(r"^pin-[0-9a-f]{16}$")
-# How the thread names each correction mode (F1 captions, F2 contract review).
+# How the thread names each correction mode (F1 captions, F2 contract review, F3 groceries).
 RULE_WORDS = {
     "speakers": "speaker names",
     "basic": "basic captions",
     "full": "a full clause review",
     "scan": "a quick risk scan",
+    "organic": "organic groceries",
+    "any": "conventional or organic groceries",
+}
+_RULE_KIND = {
+    "captions": "caption rule",
+    "contract_review": "contract rule",
+    "groceries": "grocery rule",
+}
+_BRIEF_KIND = {
+    "captions": "brief",
+    "contract_review": "contract brief",
+    "groceries": "grocery brief",
 }
 
 
@@ -314,13 +347,13 @@ def _permanent_confirmations(outcome: Mapping[str, Any]) -> list[dict[str, Any]]
     out: list[dict[str, Any]] = []
     rule = outcome.get("rule")
     if rule is not None:
-        contract = rule.get("product") == "contract_review"
-        kind = "contract rule" if contract else "caption rule"
+        product = str(rule.get("product") or "captions")
+        kind = _RULE_KIND.get(product, "caption rule")
         if rule["ok"]:
-            limit = f"{RULE_WORDS[rule['mode']]} required within {credits(rule['cap'])}"
+            limit = f"{RULE_WORDS[rule['mode']]} required within {money(product, rule['cap'])}"
             if rule.get("requested") is not None and rule["requested"] > rule["brief_cap"]:
-                brief = "contract brief" if contract else "brief"
-                limit += f" (your {brief} allows at most {credits(rule['brief_cap'])})"
+                brief = _BRIEF_KIND.get(product, "brief")
+                limit += f" (your {brief} allows at most {money(product, rule['brief_cap'])})"
             if rule.get("mutated"):
                 version = f" (v{rule['version']})" if rule.get("version") else ""
                 reason = rule.get("reason")
@@ -337,7 +370,7 @@ def _permanent_confirmations(outcome: Mapping[str, Any]) -> list[dict[str, Any]]
                 if old:
                     out.append(_confirm(
                         "long_term", True,
-                        f"Replaced your earlier rule: {RULE_WORDS[old['mode']]} within {credits(old['cap'])} "
+                        f"Replaced your earlier rule: {RULE_WORDS[old['mode']]} within {money(product, old['cap'])} "
                         f"(v{old['version']}). Harbor follows the latest version; the history stays in Cognee.",
                     ))
             else:
@@ -573,9 +606,14 @@ def create_web_app(
             if set(body) == {"test_cutoff"} and body["test_cutoff"] is True:
                 data = await backend.call("buy", test_cutoff=True)
             elif body:
-                query = _search_query(body, purchase=True)
+                query = _search_query(body, purchase=True, quoted=True)
+                extra = _narrow_kwargs(body)
+                if "week" in body or "total" in body:
+                    week, total = validate_shown_price(body.get("week"), body.get("total"))
+                    extra["week"] = week
+                    extra["total"] = total
                 data = await backend.call(
-                    "purchase", query=query, offer_id=body["offer_id"], **_narrow_kwargs(body)
+                    "purchase", query=query, offer_id=body["offer_id"], **extra
                 )
             else:
                 data = await backend.call("buy")
@@ -637,11 +675,15 @@ def create_web_app(
             # Pinned notes: one small local read, applied where this conversation has no filters yet.
             board, pinned_view = await pins.load()
             intent = await reader.read(req.turns, req.resolved)
+            joined = " ".join(req.turns)
+            usual = read_grocery_orders(paths)["last_items"] or USUAL_LIST
             plan = plan_chat(
                 intent,
                 prior=prior,
-                sellers=parse_seller_filter(" ".join(req.turns)),
+                sellers=parse_seller_filter(joined),
                 pinned=board.baselines() if board is not None else None,
+                items=parse_items(joined),
+                usual=usual,
             )
             if pinned_view["problem"] and prior is None:
                 confirmations.append(_confirm(
@@ -763,6 +805,8 @@ def create_web_app(
                 "query": state.query,
                 "budget": state.cap,
                 "exclude": list(state.exclude),
+                "items": list(state.items) if state.product == "groceries" and state.items else None,
+                "line": state.line if state.product == "groceries" and state.line != "not_mentioned" else None,
                 "filters": state.to_dict(),
             })
             data = await backend.call("search", query=state.query, **narrowing_kwargs(chat))
@@ -898,7 +942,7 @@ def create_web_app(
             if brief is None:
                 truth = await backend.call("pins_truth", notes=[])
                 brief = brief_for(truth, pin.product)
-            kind = "contract rule" if pin.product == "contract_review" else "caption rule"
+            kind = _RULE_KIND.get(pin.product, "caption rule")
             if brief is None:
                 return _confirm("pinned", False, f"Harbor couldn’t read your {kind}’s brief, so “{pin.content}” stays pinned.")
             try:
@@ -916,7 +960,7 @@ def create_web_app(
             return _confirm(
                 "pinned", True,
                 f"{lead}Unpinned “{pin.content}”. Your {kind} is back to the brief: "
-                f"{RULE_WORDS[brief[0]]} within {credits(brief[1])}{version}; the history stays in Cognee.",
+                f"{RULE_WORDS[brief[0]]} within {money(pin.product, brief[1])}{version}; the history stays in Cognee.",
             )
         await pins.unpin(pin.id, reason)
         lead = "A harmful note never stays pinned. " if reason == "harmful" else ""
@@ -1001,26 +1045,56 @@ def create_web_app(
                 return _voice("unavailable", {
                     "spoken": "That offer doesn't fit your rules and budget any more, so I can't buy it. Search again to see current offers.",
                 })
+            if offer.get("deliverable_kind") == "grocery_basket":
+                grocery_info = (data.get("decision") or {}).get("grocery") or {}
+                binding = Binding(
+                    session_id=session_id,
+                    offer_id=offer_id,
+                    seller_id=offer["seller_id"],
+                    seller=offer["seller_name"],
+                    tier=offer["mode"],
+                    price=int(offer["quote"]["total"]),
+                    query=query,
+                    budget=narrow.get("budget"),
+                    exclude=tuple(narrow.get("exclude", ())),
+                    currency="usd",
+                    week=int(grocery_info["week"]),
+                    items=tuple(grocery_info.get("items") or ()),
+                    line=narrow.get("line"),
+                )
+                challenge = guard.issue(binding)
+                return _voice("challenge", {
+                    "challenge_id": challenge.id,
+                    "prompt": binding.prompt,
+                    "spoken": binding.prompt,
+                    "phrase": binding.phrase,
+                    "expires_in_s": guard.ttl_s,
+                    "offer_id": offer_id,
+                    "seller": binding.seller,
+                    "tier": TIER_SPOKEN[binding.tier],
+                    "total": binding.price,
+                    "currency": "usd",
+                })
             binding = Binding(
                 session_id=session_id,
                 offer_id=offer_id,
                 seller_id=offer["seller_id"],
                 seller=offer["seller_name"],
                 tier=offer["mode"],
-                credits=int(offer["credits"]),
+                price=int(offer["credits"]),
                 query=query,
                 budget=narrow.get("budget"),
                 exclude=tuple(narrow.get("exclude", ())),
             )
             spent = await guard.ledger.spent(session_id)
-            if spent + binding.credits > guard.cap:
+            if spent + binding.price > guard.cap:
                 return _voice("tap", {
                     "code": "voice_cap",
                     "spent": spent,
                     "cap": guard.cap,
                     "spoken": (
                         f"Buying by voice is limited to {say_credits(guard.cap)} per conversation, and you've "
-                        f"used {spent}. Tap Buy to confirm {binding.seller} for {say_credits(binding.credits)}."
+                        f"used {spent}. Tap Buy to confirm {binding.seller} for {say_credits(binding.price)}."
                     ),
                 })
             challenge = guard.issue(binding)
@@ -1033,7 +1107,7 @@ def create_web_app(
                 "offer_id": offer_id,
                 "seller": binding.seller,
                 "tier": TIER_SPOKEN[binding.tier],
-                "credits": binding.credits,
+                "credits": binding.price,
                 "spent": spent,
                 "cap": guard.cap,
             })
@@ -1068,7 +1142,37 @@ def create_web_app(
             if not verdict.ok:
                 tail = "" if verdict.code == "negated" else " Say yes to hear the phrase again, or tap Buy."
                 return _voice("rejected", {"code": verdict.code, "spoken": verdict.message + tail})
-            if not await guard.ledger.reserve(session_id, binding.credits, guard.cap):
+            if binding.currency == "usd":
+                expect = {"seller_id": binding.seller_id, "mode": binding.tier, "total": binding.price}
+                narrow = {
+                    "budget": binding.budget,
+                    "exclude": list(binding.exclude),
+                    "items": list(binding.items) if binding.items else None,
+                    "line": binding.line,
+                }
+                data = await backend.call(
+                    "purchase",
+                    query=binding.query,
+                    offer_id=binding.offer_id,
+                    expect=expect,
+                    week=binding.week,
+                    total=binding.price,
+                    **narrowing_kwargs(narrow),
+                )
+                order = data.get("order")
+                if not order:
+                    return _voice("refused", {
+                        "code": "refused",
+                        "spoken": "LightHouse didn't buy it: the offer no longer meets your rules. Nothing was spent.",
+                    }, data, http=409)
+                text = receipt(binding.seller, int(order["basket"]["total"]), currency="usd")
+                return _voice("bought", {
+                    "code": "bought",
+                    "receipt": text,
+                    "spoken": text,
+                    "currency": "usd",
+                }, data)
+            if not await guard.ledger.reserve(session_id, binding.price, guard.cap):
                 spent = await guard.ledger.spent(session_id)
                 return _voice("tap", {
                     "code": "voice_cap",
@@ -1076,24 +1180,24 @@ def create_web_app(
                     "cap": guard.cap,
                     "spoken": f"That would pass the {say_credits(guard.cap)} voice limit for this conversation. Tap Buy to confirm.",
                 })
-            expect = {"seller_id": binding.seller_id, "mode": binding.tier, "credits": binding.credits}
+            expect = {"seller_id": binding.seller_id, "mode": binding.tier, "credits": binding.price}
             narrow = {"budget": binding.budget, "exclude": list(binding.exclude)}
             try:
                 data = await backend.call(
                     "purchase", query=binding.query, offer_id=binding.offer_id, expect=expect, **narrowing_kwargs(narrow)
                 )
             except BaseException:
-                await guard.ledger.adjust(session_id, -binding.credits)  # nothing was spent
+                await guard.ledger.adjust(session_id, -binding.price)  # nothing was spent
                 raise
             order = data.get("order")
             if not order:
-                await guard.ledger.adjust(session_id, -binding.credits)
+                await guard.ledger.adjust(session_id, -binding.price)
                 return _voice("refused", {
                     "code": "refused",
                     "spoken": "LightHouse didn't buy it: the offer no longer meets your rules. Nothing was spent.",
                 }, data, http=409)
-            if order["credits"] != binding.credits:  # the seller price check should prevent this; record the real spend
-                await guard.ledger.adjust(session_id, order["credits"] - binding.credits)
+            if order["credits"] != binding.price:  # the seller price check should prevent this; record the real spend
+                await guard.ledger.adjust(session_id, order["credits"] - binding.price)
             text = receipt(binding.seller, order["credits"])
             return _voice("bought", {
                 "code": "bought",
@@ -1119,9 +1223,15 @@ def create_web_app(
             mode = body["mode"]
             cap = body["cap"]
             # Each saved rule becomes the next correction version; the latest one is Harbor's rule.
-            modes = {"captions": ("basic", "speakers"), "contract_review": ("scan", "full")}
+            modes = {
+                "captions": ("basic", "speakers"),
+                "contract_review": ("scan", "full"),
+                "groceries": ("organic", "any"),
+            }
             if product not in modes:
-                raise WireError("invalid_feedback", "Correction product must be 'captions' or 'contract_review'.")
+                raise WireError(
+                    "invalid_feedback", "Correction product must be 'captions', 'contract_review', or 'groceries'."
+                )
             if mode not in modes[product] or isinstance(cap, bool) or not isinstance(cap, int) or not (1 <= cap <= 99):
                 raise WireError(
                     "invalid_feedback",

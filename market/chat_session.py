@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from market.buyer import SELLER_REGISTRY
+from market.groceries import ITEMS as GROCERY_ITEMS, canonical_items as canonical_grocery_items
 
 CHAT_DATASET = "harbor_chat_v1"
 SESSION_KEY_FILE = "chat_session.key"
@@ -42,9 +43,11 @@ NOTE_MAX_CHARS = 280
 NOTE_SECTIONS = {"rule": "rules", "preference": "preferences"}
 NOTE_KINDS = {section: kind for kind, section in NOTE_SECTIONS.items()}
 
-PRODUCTS = ("captions", "contract_review")
+PRODUCTS = ("captions", "contract_review", "groceries")
 CAPTION_STYLES = ("basic", "speakers", "not_mentioned")
 CONTRACT_DEPTHS = ("quick_scan", "full_review", "not_mentioned")
+GROCERY_LINES = ("organic", "not_mentioned")
+KEY_FIELD: dict[str, str] = {"captions": "style", "contract_review": "depth", "groceries": "line"}
 MIN_BUDGET, MAX_BUDGET = 1, 99
 SELLER_NAMES: dict[str, str] = {sid: seller.company.split()[0] for sid, seller in SELLER_REGISTRY.items()}
 
@@ -56,6 +59,8 @@ CANONICAL_QUERIES: dict[tuple[str, str], str] = {
     ("contract_review", "quick_scan"): "quick risk scan contract review",
     ("contract_review", "full_review"): "full clause review",
     ("contract_review", "not_mentioned"): "contract review",
+    ("groceries", "organic"): "groceries",
+    ("groceries", "not_mentioned"): "groceries",
 }
 
 
@@ -71,6 +76,10 @@ class ChatSessionError(ValueError):
 
 def credits(amount: int) -> str:
     return f"{amount} credit{'' if amount == 1 else 's'}"
+
+
+def money(product: str, amount: int) -> str:
+    return f"${amount}" if product == "groceries" else credits(amount)
 
 
 def join_names(names: Sequence[str], last: str = "or") -> str:
@@ -157,12 +166,26 @@ class FilterState:
     cap: int | None = None
     exclude: tuple[str, ...] = ()
     lasting: bool = False
+    line: str = "not_mentioned"
+    items: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.product not in PRODUCTS:
             raise ChatSessionError("Unknown product in the conversation filters.")
-        if self.style not in CAPTION_STYLES or self.depth not in CONTRACT_DEPTHS:
+        if (
+            self.style not in CAPTION_STYLES
+            or self.depth not in CONTRACT_DEPTHS
+            or self.line not in GROCERY_LINES
+        ):
             raise ChatSessionError("Unknown style in the conversation filters.")
+        if self.product != "groceries" and (self.line != "not_mentioned" or self.items):
+            raise ChatSessionError("Grocery filters apply only to groceries.")
+        if not isinstance(self.items, tuple) or any(
+            not isinstance(item, str) or item not in GROCERY_ITEMS for item in self.items
+        ):
+            raise ChatSessionError("Unknown item in the conversation filters.")
+        if self.items and canonical_grocery_items(self.items) != self.items:
+            raise ChatSessionError("Grocery items in conversation filters must be unique and canonical.")
         if self.cap is not None and (
             isinstance(self.cap, bool) or not isinstance(self.cap, int) or not MIN_BUDGET <= self.cap <= MAX_BUDGET
         ):
@@ -178,14 +201,14 @@ class FilterState:
 
     @property
     def style_key(self) -> str:
-        return self.style if self.product == "captions" else self.depth
+        return str(getattr(self, KEY_FIELD[self.product]))
 
     @property
     def query(self) -> str:
         return CANONICAL_QUERIES[(self.product, self.style_key)]
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "product": self.product,
             "style": self.style,
             "depth": self.depth,
@@ -193,12 +216,33 @@ class FilterState:
             "exclude": list(self.exclude),
             "lasting": self.lasting,
         }
+        if self.product == "groceries":
+            out["line"] = self.line
+            out["items"] = list(self.items)
+        return out
 
     @classmethod
     def from_dict(cls, raw: Any) -> "FilterState":
-        keys = {"product", "style", "depth", "cap", "exclude", "lasting"}
-        if not isinstance(raw, Mapping) or set(raw) != keys or not isinstance(raw["exclude"], list):
+        base_keys = {"product", "style", "depth", "cap", "exclude", "lasting"}
+        if not isinstance(raw, Mapping):
             raise ChatSessionError("Invalid conversation filters.")
+        product = raw.get("product")
+        expected = base_keys | {"line", "items"} if product == "groceries" else base_keys
+        if set(raw) != expected or not isinstance(raw["exclude"], list):
+            raise ChatSessionError("Invalid conversation filters.")
+        if product == "groceries":
+            if not isinstance(raw["items"], list):
+                raise ChatSessionError("Invalid conversation filters.")
+            return cls(
+                product=product,
+                style=raw["style"],
+                depth=raw["depth"],
+                cap=raw["cap"],
+                exclude=tuple(raw["exclude"]),
+                lasting=raw["lasting"],
+                line=raw["line"],
+                items=tuple(raw["items"]),
+            )
         return cls(
             product=raw["product"],
             style=raw["style"],
@@ -225,10 +269,14 @@ class FilterState:
         """Short words for confirmations: "speaker names, max 4 credits, not Oak"."""
         if self.product == "captions":
             parts = [{"speakers": "speaker names", "basic": "basic captions"}.get(self.style, "workshop captions")]
-        else:
+        elif self.product == "contract_review":
             parts = [{"quick_scan": "quick risk scan", "full_review": "full clause review"}.get(self.depth, "contract review")]
+        else:
+            parts = ["organic groceries" if self.line == "organic" else "groceries"]
+            if self.items:
+                parts.append(f"{len(self.items)} item{'' if len(self.items) == 1 else 's'}")
         if self.cap is not None:
-            parts.append(f"max {credits(self.cap)}")
+            parts.append(f"max {money(self.product, self.cap)}")
         if self.exclude:
             parts.append("not " + join_names([SELLER_NAMES[sid] for sid in self.exclude]))
         return ", ".join(parts)
@@ -275,29 +323,35 @@ NOTE_HEADS: dict[tuple[str, str, str], str] = {
     ("contract_review", "preference", "full_review"): "You prefer full clause reviews for contracts",
     ("contract_review", "preference", "quick_scan"): "You prefer quick risk scans for contracts",
     ("contract_review", "preference", "not_mentioned"): "You prefer contract reviews",
+    ("groceries", "rule", "organic"): "Groceries must be organic",
+    ("groceries", "rule", "not_mentioned"): "Groceries",
+    ("groceries", "preference", "organic"): "You prefer organic groceries",
+    ("groceries", "preference", "not_mentioned"): "You prefer groceries",
 }
-NOTE_SUBJECTS = {"captions": "workshop captions", "contract_review": "contract reviews"}
+NOTE_SUBJECTS = {
+    "captions": "workshop captions",
+    "contract_review": "contract reviews",
+    "groceries": "groceries",
+}
 
 
 def compose_note(state: FilterState, mentioned: set[str], kind: str, confidence: float) -> NoteCandidate | None:
     """Word a lasting statement as one short sentence. Only what the message named goes in.
 
-    ``mentioned`` holds the fields this message set ("style", "depth", "cap", "exclude");
+    ``mentioned`` holds the fields this message set ("style", "depth", "line", "cap", "exclude");
     a bare "remember that" uses the whole conversation's filters instead.
     """
     if kind not in NOTE_SECTIONS or not 0.0 <= confidence <= 1.0:
         return None
-    fields = mentioned or {"style", "depth", "cap", "exclude"}
+    fields = mentioned or {"style", "depth", "line", "cap", "exclude"}
     names = [SELLER_NAMES[sid] for sid in state.exclude] if "exclude" in fields else []
     limits: list[str] = []
     if "cap" in fields and state.cap is not None:
-        limits.append(f"within {credits(state.cap)}")
+        limits.append(f"within {money(state.product, state.cap)}")
     if names:
         limits.append(("never from " if kind == "rule" else "not from ") + join_names(names))
-    if state.product == "captions":
-        key = state.style if "style" in fields else "not_mentioned"
-    else:
-        key = state.depth if "depth" in fields else "not_mentioned"
+    key_field = KEY_FIELD[state.product]
+    key = str(getattr(state, key_field)) if key_field in fields else "not_mentioned"
     head = NOTE_HEADS[(state.product, kind, key)]
     bare = key == "not_mentioned"
     if bare and not limits:
@@ -320,27 +374,26 @@ class NoteFilters:
 
     product: str
     kind: str
-    key: str = "not_mentioned"  # the caption style or contract depth the note names
+    key: str = "not_mentioned"  # the caption style, contract depth or grocery line the note names
     cap: int | None = None
     exclude: tuple[str, ...] = ()
 
     @property
     def slots(self) -> frozenset[str]:
-        """The single-valued filters this note decides ("style" or "depth", "cap")."""
+        """The single-valued filters this note decides ("style"/"depth"/"line", "cap")."""
         named = set()
         if self.key != "not_mentioned":
-            named.add("style" if self.product == "captions" else "depth")
+            named.add(KEY_FIELD[self.product])
         if self.cap is not None:
             named.add("cap")
         return frozenset(named)
 
     def state(self, cap: int | None = None) -> FilterState:
         """These filters as conversation filters (``cap`` overrides the note's own budget)."""
-        captions = self.product == "captions"
+        field_name = KEY_FIELD[self.product]
         return FilterState(
             self.product,
-            style=self.key if captions else "not_mentioned",
-            depth="not_mentioned" if captions else self.key,
+            **{field_name: self.key},
             cap=self.cap if cap is None else cap,
             exclude=self.exclude,
             lasting=True,
@@ -348,7 +401,7 @@ class NoteFilters:
 
     def content(self, cap: int | None = None) -> str:
         """Harbor's wording for these filters, e.g. with the budget a brief allowed."""
-        mentioned = {"style", "depth"} if self.key != "not_mentioned" else set()
+        mentioned = {KEY_FIELD[self.product]} if self.key != "not_mentioned" else set()
         state = self.state(cap)
         if state.cap is not None:
             mentioned.add("cap")
@@ -363,7 +416,11 @@ class NoteFilters:
 _SELLER_IDS = {name: sid for sid, name in SELLER_NAMES.items()}
 _NAME = "(?:" + "|".join(re.escape(n) for n in sorted(_SELLER_IDS, key=len, reverse=True)) + ")"
 _NAMES = rf"(?P<names>{_NAME}(?:(?:, | or ){_NAME})*)"
-_CAP = r"within (?P<cap>[1-9][0-9]?) credits?"
+_CAP_BY_PRODUCT = {
+    "captions": r"within (?P<cap>[1-9][0-9]?) credits?",
+    "contract_review": r"within (?P<cap>[1-9][0-9]?) credits?",
+    "groceries": r"within \$(?P<cap>[1-9][0-9]?)",
+}
 
 
 def _note_patterns() -> list[tuple[re.Pattern[str], str, str, str]]:
@@ -374,8 +431,9 @@ def _note_patterns() -> list[tuple[re.Pattern[str], str, str, str]]:
             re.compile(rf"^You’d rather not hire {_NAMES} for {subject}\.$"), product, "preference", "not_mentioned",
         ))
     for (product, kind, key), head in NOTE_HEADS.items():
+        cap_pat = _CAP_BY_PRODUCT[product]
         sellers = ("never" if kind == "rule" else "not") + rf" from {_NAMES}"
-        limits = [_CAP, rf"{_CAP}, {sellers}", sellers]
+        limits = [cap_pat, rf"{cap_pat}, {sellers}", sellers]
         if key == "not_mentioned":
             lead = re.escape(head) + (" must stay " if kind == "rule" else " ")
             forms = [lead + limit for limit in limits]
@@ -440,6 +498,7 @@ CORRECTION_MODES: dict[tuple[str, str], str] = {
     ("captions", "basic"): "basic",
     ("contract_review", "full_review"): "full",
     ("contract_review", "quick_scan"): "scan",
+    ("groceries", "organic"): "organic",
 }
 
 

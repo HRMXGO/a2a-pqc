@@ -7,7 +7,7 @@ import socket
 import statistics
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from uuid import uuid4
 
 import aiohttp
@@ -33,6 +33,7 @@ from market.wire import (
     A2A_VERSION,
     EXTENSION_URI,
     SUITE_ID,
+    TLS_LEAF_ROLES,
     WIRE_VERSION,
     WireError,
     build_client_ssl_context,
@@ -74,14 +75,21 @@ def _free_port_block(count: int = 3) -> int:
 
 
 async def _start_inprocess_cluster(
-    paths: Any, base_port: int, *, include_oak: bool = False
+    paths: Any,
+    base_port: int,
+    *,
+    include_oak: bool = False,
+    sellers: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    sellers = {"mint": base_port + 1, "pine": base_port + 2}
-    if include_oak:
-        sellers["oak"] = base_port + 3
-    ports = {**sellers, "broker": base_port}
-    apps = {sid: create_seller_app(paths, sid, broker_port=base_port) for sid in sellers}
-    apps["broker"] = create_broker_app(paths, seller_ports=sellers)
+    if sellers is not None:
+        seller_ports = {sid: base_port + idx for idx, sid in enumerate(sellers, start=1)}
+    else:
+        seller_ports = {"mint": base_port + 1, "pine": base_port + 2}
+        if include_oak:
+            seller_ports["oak"] = base_port + 3
+    ports = {**seller_ports, "broker": base_port}
+    apps = {sid: create_seller_app(paths, sid, broker_port=base_port) for sid in seller_ports}
+    apps["broker"] = create_broker_app(paths, seller_ports=seller_ports)
     runners = {role: web.AppRunner(app, access_log=None) for role, app in apps.items()}
 
     async def start(role: str) -> None:
@@ -97,9 +105,9 @@ async def _start_inprocess_cluster(
 
     try:
         await start("broker")
-        await asyncio.gather(*(start(sid) for sid in sellers))
+        await asyncio.gather(*(start(sid) for sid in seller_ports))
         async with asyncio.timeout(5):
-            await asyncio.gather(*(apps[sid][PUBLISHED_KEY].wait() for sid in sellers))
+            await asyncio.gather(*(apps[sid][PUBLISHED_KEY].wait() for sid in seller_ports))
     except BaseException:
         for runner in runners.values():
             await runner.cleanup()
@@ -107,6 +115,7 @@ async def _start_inprocess_cluster(
     return {
         **{f"{role}_port": port for role, port in ports.items()},
         **{f"{role}_app": app for role, app in apps.items()},
+        "seller_order": tuple(seller_ports),
         "runners": list(runners.values()),
     }
 
@@ -371,8 +380,8 @@ def test_real_subprocess_peer_cluster_and_restartable_buyer_worker(tmp_path: Pat
             else:
                 assert "oak_port" not in info
             assert os.getpid() not in info["pids"].values()
-            # Cheapest first; equal prices keep registry order (captions, then contract review).
-            expected = ["M1", "P2", "C1", "P1", "O1", "W1", "C2"]
+            # Cheapest first; equal prices keep registry order (captions, contract review), then groceries.
+            expected = ["M1", "P2", "C1", "P1", "O1", "W1", "C2", "G1", "G2", "G3", "G4", "G5"]
             assert [row["record_id"] for row in await client.discover()] == expected
 
             # Execute real multi-process TLS 1.3 + AES-256-GCM order against Pine
@@ -563,7 +572,7 @@ def test_cli_buy_card_negatives_and_peer_server_lifecycle(
     init_run_crypto(paths2)
     adapter2 = MemoryAdapter(paths2, sdk=sdk2)
     asyncio.run(adapter2.load_seeds(offers, brief))
-    cli_port = _free_port_block(4)
+    cli_port = _free_port_block(len(TLS_LEAF_ROLES))
     rc = run_cli(
         ["buy", "--broker-port", str(cli_port), "--launch-peers"],
         adapter_factory=lambda _r: adapter2,

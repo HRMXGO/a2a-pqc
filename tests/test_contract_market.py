@@ -24,6 +24,7 @@ from market.contract_review import (
     load_sample_contract,
     review_contract,
 )
+from market.groceries import GROCERY_SELLERS, ITEMS as GROCERY_ITEMS, STORES as GROCERY_STORES, flyer as grocery_flyer
 from market.memory import MemoryAdapter, resolve_run_paths
 from market.peers import MarketplaceClient, create_broker_app, create_seller_app
 from market.wire import (
@@ -39,19 +40,32 @@ from tests.test_memory import FakeCogneeSDK, _write_seed_files
 from tests.test_peers import _free_port_block, _stop_inprocess_cluster
 
 CONTRACT_IDS = {"cedar", "willow"}
+GROCERY_IDS = set(GROCERY_SELLERS)
 
 
-def _rows_from_registry() -> list[dict[str, Any]]:
+def _rows_from_registry(seed: str = "demo") -> list[dict[str, Any]]:
     rows = []
     for sid, seller in SELLER_REGISTRY.items():
+        is_grocery = seller.deliverable_kind == "grocery_basket"
         for offer_id, tier in seller.tiers.items():
-            rows.append({
+            row: dict[str, Any] = {
                 "seller_id": sid, "seller_name": sid.title(), "company": seller.company,
                 "service": seller.service, "deliverable_kind": seller.deliverable_kind,
                 "label": tier.label, "record_id": offer_id, "mode": tier.mode,
-                "credits": tier.credits, "description": tier.description,
+                "description": tier.description,
                 "card_path": f"/agents/{sid}/.well-known/agent-card.json", "tags": list(tier.tags),
-            })
+            }
+            if is_grocery:
+                store = GROCERY_STORES[sid]
+                row["store"] = {
+                    "distance_tenths": store.distance_tenths,
+                    "delivery": store.delivery,
+                    "items": list(GROCERY_ITEMS),
+                }
+                row["flyer"] = [list(r) for r in grocery_flyer(seed, offer_id)]
+            else:
+                row["credits"] = tier.credits
+            rows.append(row)
     return rows
 
 
@@ -61,8 +75,10 @@ def _matching(query: str) -> set[str]:
 
 
 def test_registry_lists_contract_sellers_after_the_caption_sellers() -> None:
-    assert list(SELLER_REGISTRY)[:3] == ["mint", "pine", "oak"]
-    assert set(SELLER_REGISTRY) - {"mint", "pine", "oak"} == CONTRACT_IDS == set(CONTRACT_SELLERS)
+    assert list(SELLER_REGISTRY)[:5] == ["mint", "pine", "oak", "cedar", "willow"]
+    assert list(SELLER_REGISTRY)[5:] == ["corner", "greenleaf", "harvest", "valley"]
+    assert set(SELLER_REGISTRY) - {"mint", "pine", "oak"} == CONTRACT_IDS | GROCERY_IDS
+    assert CONTRACT_IDS == set(CONTRACT_SELLERS)
     for sid in CONTRACT_IDS:
         seller = SELLER_REGISTRY[sid]
         assert seller.company == CONTRACT_COMPANIES[sid]

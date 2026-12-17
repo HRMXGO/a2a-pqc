@@ -52,10 +52,10 @@ deploy/luxor_deploy.sh logs            # tail ~/.deploy/logs/app.log (LINES_N=20
 deploy/luxor_deploy.sh restart         # restart with the SAVED app.conf; no sync, no .env refresh
 deploy/luxor_deploy.sh stop            # stop the app (before CLI init/load: single Cognee owner)
 deploy/luxor_deploy.sh run CMD...      # one-off command in ~/app with the app's exact env
-deploy/luxor_deploy.sh bootstrap-run R # check-config + init + load (+ load-contracts) + load-build for a NEW run R; never feedback
+deploy/luxor_deploy.sh bootstrap-run R # check-config + init (--grocery-seed demo if protected) + load (+ load-contracts + load-groceries) + load-build; never feedback
 deploy/luxor_deploy.sh switch-run R    # serve run R (MARKET_RUN in app.conf), restart, /health must say run=R
 deploy/luxor_deploy.sh reset-run R     # move a broken run's state aside (nothing deleted)
-deploy/luxor_deploy.sh run-state R     # initialized / loaded / built / contracts / corrected (F1 or F2) / checkpoint
+deploy/luxor_deploy.sh run-state R     # initialized / loaded / built / contracts / groceries / corrected (F1, F2 or F3) / checkpoint
 deploy/luxor_deploy.sh rollback        # previous release back + restart with the same app.conf; ~/state untouched
 deploy/luxor_deploy.sh warm            # re-download/load MiniLM into ~/state/models (0.1 s when cached)
 deploy/luxor_deploy.sh verify          # Python, egress (pypi/anthropic/huggingface/github), cognee import, warmup
@@ -69,16 +69,16 @@ terminal keeps `market serve` on the same run (trail_13 I1: it used to swap in t
 no `START_CMD`/`APP_MODULE` is refused unless `SMOKE=1`, and the public health check must match the saved
 `EXPECT_APP` and `MARKET_RUN`.
 
-**Write guards (trail_13 B1).** `run ... feedback` (stores the next F1 or F2 rule version; versions are never removed) needs `ALLOW_WRITES=1` and is
+**Write guards (trail_13 B1, F4).** `run ... feedback` (stores the next F1, F2 or F3 rule version; versions are never removed) needs `ALLOW_WRITES=1` and is
 always refused on a protected run (`PROTECTED_RUNS`, default `demo`), whether the run comes from `MARKET_RUN`
 or `--run`. The verifier reads the served run from `/health` before any step; its write steps (`feedback`,
-`cut`, `restore`) need `--allow-writes` and are always refused when the served run is protected. On the demo
-run only `anon page health ask buy build` are possible.
+`cut`, `restore`, and `purchase:` when the selected offer is a `grocery_basket`, which advances the demo week in `grocery_orders.json`) need `--allow-writes` and are always refused when the served run is protected. On a protected demo
+run only read-only steps (`anon`, `page`, `health`, `state`, `ask`, caption/contract `buy`/`purchase`, `search`, `chat`, `build`) are possible.
 
 `run-state` reads the app's own markers (`loading.json` is written when a load starts and never cleared,
-`ready.json` when it finishes, `build_checkpoint_id` after load-build, `expected_rule_count` +1 per saved F1 version).
-`bootstrap-run` refuses a name that already had a load attempt; `switch-run` refuses a run that is not
-loaded and built, and a protected run that is already corrected.
+`ready.json` when it finishes, `build_checkpoint_id` after load-build, `expected_rule_count`/`contract_expected_rule_count`/`grocery_expected_rule_count` +1 per saved F1/F2/F3 version, and `grocery_orders.json` `delivered`).
+`bootstrap-run` passes `--grocery-seed demo` for protected runs and refuses a name that already had a load attempt; `switch-run` refuses a run that is not
+loaded and built, and a protected run that is already corrected or has `grocery_delivered>0`.
 
 Each run of `deploy` does the following, in about 10 s once the venv is warm:
 
@@ -148,11 +148,12 @@ became corrected. To show the demo again from the start, reset as below.
 
 ```bash
 deploy/luxor_deploy.sh stop
-deploy/luxor_deploy.sh bootstrap-run demo5           # fresh name: check-config, init, load, load-contracts, load-build; never feedback
+deploy/luxor_deploy.sh bootstrap-run demo5           # fresh name: check-config, init (--grocery-seed demo), load, load-contracts, load-groceries, load-build; never feedback
 PROTECTED_RUNS='demo demo2 demo3 demo4 demo5' deploy/luxor_deploy.sh switch-run demo5
 python3 -I deploy/luxor_verify_app.py --expect-run=demo5 --protected-runs=demo,demo2,demo3,demo4,demo5 \
   "$(deploy/luxor_deploy.sh url)" health state:gemini search:captions:Mint "search:contract review:Cedar,Willow" \
-  "chat:I need a full clause review of a contract:Cedar,Willow"
+  "chat:I need a full clause review of a contract:Cedar,Willow" \
+  "chat:Veggies and fruit for the week, under \$60:Corner"
 ```
 
 `bootstrap-run` works from the release already deployed (no redeploy). With the app left running instead of
