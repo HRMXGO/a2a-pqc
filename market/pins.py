@@ -61,6 +61,7 @@ _MAX_FILE_BYTES = 64 * 1024
 MODE_KEYS: dict[str, dict[str, str]] = {
     "captions": {"basic": "basic", "speakers": "speakers"},
     "contract_review": {"scan": "quick_scan", "full": "full_review"},
+    "groceries": {"organic": "organic", "any": "not_mentioned"},
 }
 
 
@@ -243,6 +244,10 @@ class Board:
                 continue
             key = next((p.filters.key for p in mine if p.filters.key != "not_mentioned"), "not_mentioned")
             cap = next((p.filters.cap for p in mine if p.filters.cap is not None), None)
+            if product == "groceries" and cap is None:
+                rule_pin = self.rule_pin("groceries")
+                if rule_pin is not None and rule_pin.rule is not None:
+                    cap = rule_pin.rule[1]
             exclude = tuple(sorted({sid for p in mine for sid in p.filters.exclude}))
             out[product] = NoteFilters(product, "rule", key, cap, exclude).state()
         return out
@@ -254,6 +259,15 @@ def describe_pins(baselines: Mapping[str, FilterState]) -> str | None:
     for product in PRODUCTS:
         state = baselines.get(product)
         if state is None:
+            continue
+        if product == "groceries":
+            head = "organic produce" if state.line == "organic" else "groceries"
+            words = [head]
+            if state.cap is not None:
+                words.append(f"${state.cap} budget")
+            if state.exclude:
+                words.append("not " + join_names([SELLER_NAMES[sid] for sid in state.exclude]))
+            parts.append(", ".join(words))
             continue
         if product == "captions":
             head = {"speakers": "speaker names", "basic": "basic captions"}.get(state.style, "workshop captions")
@@ -415,7 +429,8 @@ class PinStore:
         ):
             raise PinError("pins_invalid", "The pinned notes file is not valid.")
         board = Board(tuple(Pin.from_dict(p) for p in data["pins"]), tuple(Removed.from_dict(h) for h in data["history"]))
-        if len({p.id for p in board.pins}) != len(board.pins) or sum(1 for p in board.pins if p.rule) > len(PRODUCTS):
+        rule_products = [p.product for p in board.pins if p.rule is not None]
+        if len({p.id for p in board.pins}) != len(board.pins) or len(rule_products) != len(set(rule_products)):
             raise PinError("pins_invalid", "The pinned notes file is not valid.")
         return board
 

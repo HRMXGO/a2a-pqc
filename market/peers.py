@@ -14,7 +14,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from uuid import uuid4
 
 import aiohttp
@@ -23,6 +23,14 @@ from aiohttp import web
 from market import contract_review
 from market.buyer import SELLER_REGISTRY, SAMPLE_CUES, EvidenceError, render_webvtt, validate_webvtt
 from market.contract_review import ReviewError, load_sample_contract, render_review_text, review_contract
+from market.groceries import (
+    ITEMS as GROCERY_ITEMS,
+    SEED_RE as GROCERY_SEED_RE,
+    STORES as GROCERY_STORES,
+    flyer as grocery_flyer,
+    price_order as price_grocery_order,
+    render_receipt_text as render_grocery_receipt_text,
+)
 from market.memory import (
     IMPROVE_TIMEOUT_S,
     READ_TIMEOUT_S,
@@ -139,14 +147,50 @@ def _extract_live_tls_version(
     return "unknown"
 
 
-def _agent_card(sid: str, broker_port: int, epoch: str) -> dict[str, Any]:
+def _strict_numbers(value: Any) -> bool:
+    """Reject bool or float anywhere in card params (Python's == equates 2.0==2 and True==1)."""
+    if isinstance(value, (bool, float)):
+        return False
+    if isinstance(value, dict):
+        return all(_strict_numbers(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return all(_strict_numbers(v) for v in value)
+    return True
+
+
+def _agent_card(sid: str, broker_port: int, epoch: str, seed: str | None = None) -> dict[str, Any]:
     seller = SELLER_REGISTRY[sid]
+    is_grocery = seller.deliverable_kind == "grocery_basket"
+    if is_grocery and (not isinstance(seed, str) or not GROCERY_SEED_RE.fullmatch(seed)):
+        raise WireError("invalid_keys", "Run has no grocery catalog seed; initialise a new run.")
     skills, tiers = [], []
     for offer_id, tier in seller.tiers.items():
         skills.append({
             "id": offer_id, "name": tier.label, "description": tier.description, "tags": list(tier.tags),
         })
-        tiers.append({"offer_id": offer_id, "mode": tier.mode, "credits": tier.credits})
+        if is_grocery and seed is not None:
+            tiers.append({
+                "offer_id": offer_id,
+                "mode": tier.mode,
+                "flyer": [list(row) for row in grocery_flyer(seed, offer_id)],
+            })
+        else:
+            tiers.append({"offer_id": offer_id, "mode": tier.mode, "credits": tier.credits})
+    params: dict[str, Any] = {
+        "epoch": epoch,
+        "seller": sid,
+        "company": seller.company,
+        "service": seller.service,
+        "deliverable_kind": seller.deliverable_kind,
+        "tiers": tiers,
+    }
+    if is_grocery:
+        store = GROCERY_STORES[sid]
+        params["store"] = {
+            "distance_tenths": store.distance_tenths,
+            "delivery": store.delivery,
+            "items": list(GROCERY_ITEMS),
+        }
     return {
         "name": seller.company,
         "description": seller.service,
@@ -163,16 +207,15 @@ def _agent_card(sid: str, broker_port: int, epoch: str) -> dict[str, Any]:
             "extensions": [{
                 "uri": EXTENSION_URI,
                 "required": True,
-                "params": {
-                    "epoch": epoch, "seller": sid, "company": seller.company,
-                    "service": seller.service, "deliverable_kind": seller.deliverable_kind, "tiers": tiers,
-                },
+                "params": params,
             }]
         },
     }
 
 
-def _card_params(card: Mapping[str, Any], sid: str, broker_port: int) -> dict[str, Any]:
+def _card_params(
+    card: Mapping[str, Any], sid: str, broker_port: int, seed: str | None = None
+) -> dict[str, Any]:
     """Only accept this run's exact A2A profile, including the broker's pinned route."""
     try:
         ext = card["capabilities"]["extensions"][0]
@@ -184,10 +227,9 @@ def _card_params(card: Mapping[str, Any], sid: str, broker_port: int) -> dict[st
         sid not in SELLER_REGISTRY
         or not isinstance(epoch, str)
         or not re.fullmatch("[0-9a-f]{32}", epoch)
-        or card != _agent_card(sid, broker_port, epoch)
-        # Python's equality otherwise admits 1 for true and 2.0 for 2.
+        or card != _agent_card(sid, broker_port, epoch, seed=seed)
         or ext["required"] is not True
-        or any(type(tier["credits"]) is not int for tier in params["tiers"])
+        or not _strict_numbers(params)
     ):
         raise WireError("invalid_card", "Unexpected seller, terms or Agent Card interface.")
     return params
@@ -204,12 +246,14 @@ def create_seller_app(
         raise WireError("invalid_role", f"Unknown seller role '{seller_id}'.")
     if type(broker_port) is not int or not 1 <= broker_port <= 65535:
         raise WireError("bad_request", "Invalid broker port.")
-    policy = SELLER_REGISTRY[seller_id].tiers
+    seller = SELLER_REGISTRY[seller_id]
+    policy = seller.tiers
+    grocery_seed = run_grocery_seed(paths) if seller.deliverable_kind == "grocery_basket" else None
     role_keys = load_role_keys(paths, seller_id)[seller_id]
     broker_ctx = build_client_ssl_context(paths, "broker")
     active_epoch = make_epoch() if epoch is None else epoch
-    card = _agent_card(seller_id, broker_port, active_epoch)
-    _card_params(card, seller_id, broker_port)
+    card = _agent_card(seller_id, broker_port, active_epoch, seed=grocery_seed)
+    _card_params(card, seller_id, broker_port, seed=grocery_seed)
     # A copy of the public card cannot publish it. Only its pinned HTTPS endpoint
     # can confirm this process's one-time publication proof.
     proof = secrets.token_hex(32)
@@ -293,6 +337,8 @@ def create_seller_app(
         # Atomic replay & capacity check (no await between check and insert).
         order_id = header["order_id"]
         decline_code: str | None = None
+        is_grocery = order["format"] == "grocery_basket"
+        receipt_basket: dict[str, Any] | None = None
         if order_id in seen_orders:
             decline_code = "duplicate_order"
         elif len(seen_orders) >= MAX_EPOCH_ORDERS:
@@ -302,6 +348,15 @@ def create_seller_app(
             tier = policy.get(order["offer_id"])
             if tier is None or order["revision"] != 1:
                 decline_code = "invalid_terms"
+            elif is_grocery:
+                if order["mode"] != tier.mode:
+                    decline_code = "capability_unsupported"
+                elif grocery_seed is None:  # pragma: no cover
+                    decline_code = "invalid_terms"
+                else:
+                    decline_code, receipt_basket = price_grocery_order(
+                        grocery_seed, order["offer_id"], order["basket"]
+                    )
             elif order["credits"] != tier.credits:
                 decline_code = "price_mismatch"
             elif order["mode"] != tier.mode:
@@ -318,25 +373,44 @@ def create_seller_app(
 
         if decline_code is not None:
             stats["orders_declined"] += 1
-            receipt_body = make_receipt_body(
-                status="declined",
-                order_id=order_id,
-                offer_id=order["offer_id"],
-                credits=order["credits"],
-                mode=order["mode"],
-                decline_code=decline_code,
-            )
+            if is_grocery:
+                receipt_body = make_receipt_body(
+                    status="declined",
+                    order_id=order_id,
+                    offer_id=order["offer_id"],
+                    mode=order["mode"],
+                    basket=None,
+                    decline_code=decline_code,
+                )
+            else:
+                receipt_body = make_receipt_body(
+                    status="declined",
+                    order_id=order_id,
+                    offer_id=order["offer_id"],
+                    credits=order["credits"],
+                    mode=order["mode"],
+                    decline_code=decline_code,
+                )
         else:
             stats["orders_ok"] += 1
-            receipt_body = make_receipt_body(
-                status="ok",
-                order_id=order_id,
-                offer_id=order["offer_id"],
-                credits=order["credits"],
-                mode=order["mode"],
-                vtt=render_webvtt(order["mode"], order["cues"]) if review is None else None,
-                review=review,
-            )
+            if is_grocery:
+                receipt_body = make_receipt_body(
+                    status="ok",
+                    order_id=order_id,
+                    offer_id=order["offer_id"],
+                    mode=order["mode"],
+                    basket=receipt_basket,
+                )
+            else:
+                receipt_body = make_receipt_body(
+                    status="ok",
+                    order_id=order_id,
+                    offer_id=order["offer_id"],
+                    credits=order["credits"],
+                    mode=order["mode"],
+                    vtt=render_webvtt(order["mode"], order["cues"]) if review is None else None,
+                    review=review,
+                )
 
         receipt_header = {
             "v": WIRE_VERSION,
@@ -373,6 +447,11 @@ def create_broker_app(
         for sid, port in ports.items()
     ):
         raise WireError("invalid_role", "Invalid seller route.")
+    grocery_seed = (
+        run_grocery_seed(paths)
+        if any(SELLER_REGISTRY[sid].deliverable_kind == "grocery_basket" for sid in ports)
+        else None
+    )
     registered: dict[str, dict[str, Any]] = {}
     sessions: dict[str, aiohttp.ClientSession] = {}
     client_ctxs = {sid: build_client_ssl_context(paths, sid) for sid in ports}
@@ -420,7 +499,7 @@ def create_broker_app(
     def check_card(request: web.Request, sid: str, card: dict[str, Any]) -> None:
         if request.transport is None:
             raise WireError("peer_error", "Connection closed.")
-        _card_params(card, sid, request.transport.get_extra_info("sockname")[1])
+        _card_params(card, sid, request.transport.get_extra_info("sockname")[1], seed=grocery_seed)
 
     async def fetch_card(
         request: web.Request, sid: str, *, proof: str | None = None
@@ -465,8 +544,26 @@ def create_broker_app(
         return web.Response(status=204)
 
     async def handle_directory(request: web.Request) -> web.Response:
+        seller_params = request.rel_url.query.getall("sellers", [])
+        if len(seller_params) > 1:
+            return _safe_error_json("invalid_card", "Duplicate sellers parameter.", status=400)
+        if seller_params:
+            raw_sellers = seller_params[0]
+            if not raw_sellers:
+                return _safe_error_json("invalid_card", "Empty sellers filter.", status=400)
+            requested = raw_sellers.split(",")
+            if (
+                len(requested) > len(SELLER_REGISTRY)
+                or len(set(requested)) != len(requested)
+                or any(sid not in SELLER_REGISTRY for sid in requested)
+            ):
+                return _safe_error_json("invalid_card", "Unknown or duplicate seller filter.", status=400)
+            requested_set = set(requested)
+            scope = [sid for sid in ports if sid in requested_set]
+        else:
+            scope = list(ports)
         telemetry["request_count"] += 1
-        sellers = [sid for sid in ports if sid in registered]
+        sellers = [sid for sid in scope if sid in registered]
         for sid in sellers:
             telemetry["directory_hits"][sid] += 1
         live = await asyncio.gather(*(fetch_card(request, sid) for sid in sellers))
@@ -585,6 +682,11 @@ class MarketplaceClient:
         self.paths = paths
         self.broker_port = int(broker_port)
         self._keys = load_role_keys(paths, "buyer")
+        self._grocery_seed = (
+            run_grocery_seed(paths)
+            if any(SELLER_REGISTRY[sid].deliverable_kind == "grocery_basket" for sid in self._keys)
+            else None
+        )
         self._ssl_ctx = build_client_ssl_context(paths, "broker")
         self._session: aiohttp.ClientSession | None = None
         self._hop1_group: str | None = None
@@ -612,7 +714,7 @@ class MarketplaceClient:
         self._session = None
 
     def _validate_agent_card(self, card: Mapping[str, Any], seller_id: str) -> str:
-        return _card_params(card, seller_id, self.broker_port)["epoch"]
+        return _card_params(card, seller_id, self.broker_port, seed=self._grocery_seed)["epoch"]
 
     async def _fetch(self, path: str) -> dict[str, Any]:
         await self.open()
@@ -629,20 +731,32 @@ class MarketplaceClient:
         except (aiohttp.ClientError, TimeoutError) as exc:
             raise WireError("peer_timeout", "Could not reach the Agent Card directory.") from exc
 
-    async def discover(self) -> list[dict[str, Any]]:
+    async def discover(self, sellers: Sequence[str] | None = None) -> list[dict[str, Any]]:
         """Read the currently reachable, registered tiers and remember their seller epochs."""
         self._discovered_epochs = {}
-        result = await self._fetch("/directory")
+        if sellers is not None:
+            requested = list(sellers)
+            if not requested:
+                return []
+            if len(set(requested)) != len(requested) or any(sid not in self._keys for sid in requested):
+                raise WireError("invalid_card", "Unknown or duplicate seller filter.")
+            allowed = set(requested)
+            path = f"/directory?sellers={','.join(requested)}"
+        else:
+            allowed = set(self._keys)
+            path = "/directory"
+        result = await self._fetch(path)
         cards = result.get("cards")
-        if set(result) != {"cards"} or not isinstance(cards, dict) or not cards.keys() <= self._keys.keys():
+        if set(result) != {"cards"} or not isinstance(cards, dict) or not cards.keys() <= allowed:
             raise WireError("invalid_card", "Unexpected seller directory response.")
         rows: list[dict[str, Any]] = []
         epochs = {}
         for sid, card in cards.items():
-            params = _card_params(card, sid, self.broker_port)
+            params = _card_params(card, sid, self.broker_port, seed=self._grocery_seed)
             epochs[sid] = params["epoch"]
+            is_grocery = params["deliverable_kind"] == "grocery_basket"
             for tier, skill in zip(params["tiers"], card["skills"], strict=True):
-                rows.append({
+                row: dict[str, Any] = {
                     "seller_id": sid,
                     "seller_name": sid.title(),
                     "company": params["company"],
@@ -651,13 +765,18 @@ class MarketplaceClient:
                     "label": skill["name"],
                     "record_id": tier["offer_id"],
                     "mode": tier["mode"],
-                    "credits": tier["credits"],
                     "description": skill["description"],
                     "card_path": f"/agents/{sid}{CARD_PATH}",
                     "tags": skill["tags"],
-                })
+                }
+                if is_grocery:
+                    row["store"] = params["store"]
+                    row["flyer"] = tier["flyer"]
+                else:
+                    row["credits"] = tier["credits"]
+                rows.append(row)
         self._discovered_epochs = epochs
-        return sorted(rows, key=lambda row: row["credits"])
+        return sorted(rows, key=lambda row: ("credits" not in row, row.get("credits", 0)))
 
     async def execute_order(
         self,
@@ -671,7 +790,24 @@ class MarketplaceClient:
         if self._discovered_epochs is not None and seller_id not in self._discovered_epochs:
             raise WireError("peer_error", "Seller unavailable in the latest search.")
         offer_id = str(selected_offer["record_id"])
-        credits = selected_offer["credits"]
+        kind = SELLER_REGISTRY[seller_id].deliverable_kind
+        is_grocery = kind == "grocery_basket"
+        credits: int | None = None
+        expected_receipt_basket: dict[str, Any] | None = None
+        order_basket: dict[str, Any] | None = None
+        if is_grocery:
+            q = selected_offer.get("quote")
+            if not isinstance(q, Mapping):
+                raise WireError("invalid_order_body", "Grocery order requires a quote.")
+            order_basket = {"week": q["week"], "items": list(q["items"]), "total": q["total"]}
+            expected_receipt_basket = {
+                "week": q["week"],
+                "lines": [list(line) for line in q["lines"]],
+                "delivery": q["delivery"],
+                "total": q["total"],
+            }
+        else:
+            credits = selected_offer["credits"]
         t0 = time.perf_counter()
 
         # 1. Recheck the live seller through the broker immediately before sealing.
@@ -694,15 +830,21 @@ class MarketplaceClient:
             "suite": SUITE_ID,
             "extension": EXTENSION_URI,
         }
-        kind = SELLER_REGISTRY[seller_id].deliverable_kind
         contract_text = load_sample_contract() if kind == "contract_review" else None
-        order_body = make_order_body(
-            offer_id=offer_id,
-            credits=credits,
-            mode=required_mode,
-            cues=SAMPLE_CUES if contract_text is None else None,
-            contract=contract_text,
-        )
+        if is_grocery:
+            order_body = make_order_body(
+                offer_id=offer_id,
+                mode=required_mode,
+                basket=order_basket,
+            )
+        else:
+            order_body = make_order_body(
+                offer_id=offer_id,
+                credits=credits,
+                mode=required_mode,
+                cues=SAMPLE_CUES if contract_text is None else None,
+                contract=contract_text,
+            )
         sealed_order = seal_envelope(order_header, order_body, self._keys[seller_id]["order"])
         local_preview = ciphertext_preview(sealed_order)
         rpc_req = wrap_a2a_request(sealed_order)
@@ -744,7 +886,7 @@ class MarketplaceClient:
         except (aiohttp.ClientError, TimeoutError) as exc:
             raise WireError("peer_timeout", "Order request timed out or failed.") from exc
 
-        # 3. Unwrap, authenticate, and verify receipt terms + WebVTT output.
+        # 3. Unwrap, authenticate, and verify receipt terms + deliverable.
         rpc_resp = strict_loads_json(resp_bytes)
         receipt_env, _ = unwrap_a2a_response(
             rpc_resp,
@@ -768,18 +910,29 @@ class MarketplaceClient:
             )
         if (
             receipt["offer_id"] != offer_id
-            or receipt["credits"] != credits
             or receipt["mode"] != required_mode
             or receipt["revision"] != 1
-            or receipt["format"] != SELLER_REGISTRY[seller_id].deliverable_kind
+            or receipt["format"] != kind
+            or (not is_grocery and receipt["credits"] != credits)
         ):
             raise WireError("invalid_receipt", "Seller receipt terms do not match the ordered terms.")
 
-        if contract_text is not None:
+        if is_grocery:
+            if receipt["basket"] != expected_receipt_basket:
+                raise WireError("invalid_receipt", "Delivered grocery receipt does not match the quoted basket.")
+            deliverable: dict[str, Any] = {
+                "deliverable_kind": kind,
+                "company": SELLER_REGISTRY[seller_id].company,
+                "basket": receipt["basket"],
+                "receipt_text": render_grocery_receipt_text(
+                    receipt["basket"], company=SELLER_REGISTRY[seller_id].company, mode=required_mode
+                ),
+            }
+        elif contract_text is not None:
             # The review is deterministic, so Harbor can check every finding it paid for.
             if receipt["review"] != contract_review.review_contract(contract_text, required_mode):
                 raise WireError("invalid_receipt", "Delivered review does not match the contract sent.")
-            deliverable: dict[str, Any] = {
+            deliverable = {
                 "deliverable_kind": kind,
                 "review": receipt["review"],
                 "review_text": render_review_text(
@@ -796,12 +949,11 @@ class MarketplaceClient:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         hop1_group = self._hop1_group or "Group unavailable"
         hop2_group = relay_diag["hop2_group"]
-        return {
+        result: dict[str, Any] = {
             "order_id": order_id,
             "seller_id": seller_id,
             "seller_name": str(selected_offer["seller_name"]),
             "offer_id": offer_id,
-            "credits": credits,
             "mode": required_mode,
             "epoch": epoch,
             **deliverable,
@@ -819,6 +971,9 @@ class MarketplaceClient:
                 },
             },
         }
+        if not is_grocery:
+            result["credits"] = credits
+        return result
 
 
 def run_tls_roles(paths: RunPaths) -> tuple[str, ...]:
@@ -834,6 +989,25 @@ def run_tls_roles(paths: RunPaths) -> tuple[str, ...]:
     if roles != list(TLS_LEAF_ROLES):
         raise WireError("invalid_keys", "Invalid peer list in crypto manifest.")
     return tuple(roles)
+
+
+def run_grocery_seed(paths: RunPaths) -> str:
+    """Read the run's grocery catalog seed from the crypto manifest."""
+    manifest = crypto_dir(paths) / "crypto_manifest.json"
+    try:
+        with manifest.open("rb") as stream:
+            seed = strict_loads_json(stream.read(MAX_WIRE_BYTES + 1)).get("grocery_seed")
+    except (OSError, ValueError, RecursionError) as exc:
+        raise WireError(
+            "invalid_keys",
+            "Run has no grocery catalog seed; initialise a new run.",
+        ) from exc
+    if not isinstance(seed, str) or not GROCERY_SEED_RE.fullmatch(seed):
+        raise WireError(
+            "invalid_keys",
+            "Run has no grocery catalog seed; initialise a new run.",
+        )
+    return seed
 
 
 async def run_peer_server(
@@ -1059,14 +1233,22 @@ def narrowing_kwargs(msg: Mapping[str, Any]) -> dict[str, Any]:
         extra["budget"] = msg["budget"]
     if msg.get("exclude"):
         extra["exclude"] = msg["exclude"]
+    if msg.get("items") is not None:
+        extra["items"] = msg["items"]
+    if msg.get("line") is not None:
+        extra["line"] = msg["line"]
     return extra
 
 
 def purchase_kwargs(msg: Mapping[str, Any]) -> dict[str, Any]:
-    """Narrowing, plus the seller, tier and price a voice confirmation bound the purchase to."""
+    """Narrowing, plus voice expectation and grocery shown price."""
     extra = narrowing_kwargs(msg)
     if msg.get("expect") is not None:
         extra["expect"] = msg["expect"]
+    if msg.get("week") is not None:
+        extra["week"] = msg["week"]
+    if msg.get("total") is not None:
+        extra["total"] = msg["total"]
     return extra
 
 

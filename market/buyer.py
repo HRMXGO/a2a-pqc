@@ -7,11 +7,25 @@ from typing import Any, Mapping, Sequence
 
 from market.contract_review import CONTRACT_COMPANIES, CONTRACT_SELLERS, CONTRACT_SERVICE
 from market.contract_review import TIERS as REVIEW_TIERS
+from market.groceries import (
+    GROCERY_SELLERS,
+    GROCERY_SERVICE,
+    ITEMS as GROCERY_ITEMS,
+    LINE_LABELS,
+    STORES,
+    USUAL_LIST,
+    WEEKS as GROCERY_WEEKS,
+    canonical_items as canonical_grocery_items,
+    quote as grocery_quote,
+    week_of as grocery_week_of,
+)
 
 OFFERS_DATASET = "caption_offers_v1"
 RULES_DATASET = "harbor_rules_v1"
 CONTRACT_OFFERS_DATASET = "contract_offers_v1"
 CONTRACT_RULES_DATASET = "contract_rules_v1"
+GROCERY_OFFERS_DATASET = "grocery_offers_v1"
+GROCERY_RULES_DATASET = "grocery_rules_v1"
 BUILD_DATASET = "caption_build_v1"
 
 BUYER_ID = "harbor"
@@ -21,7 +35,7 @@ BUYER_ID = "harbor"
 class Tier:
     label: str
     mode: str
-    credits: int
+    credits: int | None
     description: str
     tags: tuple[str, ...]
 
@@ -63,6 +77,20 @@ SELLER_REGISTRY.update({
     })
     for sid, tiers in CONTRACT_SELLERS.items()
 })
+# The third product: weekly grocery selling agents. Appended after willow so caption and
+# contract sellers keep their loopback port offsets.
+SELLER_REGISTRY.update({
+    sid: Seller(STORES[sid].company, GROCERY_SERVICE, "grocery_basket", {
+        offer_id: Tier(LINE_LABELS[line], line, None, description, ("groceries", "produce", line))
+        for offer_id, (line, description) in tiers.items()
+    })
+    for sid, tiers in GROCERY_SELLERS.items()
+})
+KIND_PRODUCTS: dict[str, str] = {
+    "webvtt": "captions",
+    "contract_review": "contract_review",
+    "grocery_basket": "groceries",
+}
 VALID_SELLERS = tuple(SELLER_REGISTRY)
 OFFER_KINDS = {
     offer_id: seller.deliverable_kind for seller in SELLER_REGISTRY.values() for offer_id in seller.tiers
@@ -130,6 +158,28 @@ _CONTRACT_FEEDBACK_V_RE = re.compile(
 )
 _MODE_TO_REVIEW_WORD = {mode: word for word, mode in _REVIEW_WORD_TO_MODE.items()}
 
+# Grocery records: static store/line traits + weekly dollar brief and versioned F3 rules.
+_GROCERY_ID_TO_SELLER = {
+    offer_id: (sid, STORES[sid].company.split()[0])
+    for sid, tiers in GROCERY_SELLERS.items()
+    for offer_id in tiers
+}
+_GROCERY_WORD_TO_MODE = {"conventional or organic": "any", "organic": "organic"}
+_MODE_TO_GROCERY_WORD = {mode: word for word, mode in _GROCERY_WORD_TO_MODE.items()}
+_GROCERY_OFFER_RE = re.compile(
+    r"^(G[1-5]) (Corner|Greenleaf|Harvest|Valley) offers (conventional|organic) groceries, "
+    r"([0-9]+)\.([0-9]) miles away, delivery ([1-9][0-9]?) dollars\.$"
+)
+_GROCERY_BRIEF_RE = re.compile(
+    r"^B3 Harbor needs (conventional or organic|organic) groceries within ([1-9][0-9]?) "
+    r"dollars a week, delivery included\.$"
+)
+_GROCERY_FEEDBACK_V_RE = re.compile(
+    r"^F3 v([1-9][0-9]?) Harbor requires (organic|conventional or organic) groceries within "
+    r"([1-9][0-9]?) dollars for B3"
+    + _VERSIONED
+)
+
 
 class EvidenceError(ValueError):
     """Raised when recalled memory evidence is missing, malformed, or inconsistent."""
@@ -147,6 +197,17 @@ class OfferRecord:
     seller_name: str
     mode: str
     credits: int
+    text: str
+
+
+@dataclass(frozen=True)
+class GroceryOfferRecord:
+    record_id: str
+    seller_id: str
+    seller_name: str
+    mode: str
+    distance_tenths: int
+    delivery: int
     text: str
 
 
@@ -726,6 +787,131 @@ def decide_contract_from_records(
     return evaluate_contract_offers(offers, rules)
 
 
+# --- grocery memory ---------------------------------------------------------------------
+
+def parse_grocery_offer_record(raw: str) -> GroceryOfferRecord:
+    text = normalize_record_text(raw)
+    match = _GROCERY_OFFER_RE.fullmatch(text)
+    if not match:
+        raise EvidenceError(
+            "malformed_evidence", "Offer record does not match the expected grocery offer format."
+        )
+    record_id, seller_name, mode, miles_int, miles_tenth, delivery_str = match.groups()
+    seller_id, expected_name = _GROCERY_ID_TO_SELLER[record_id]
+    expected_line, _ = GROCERY_SELLERS[seller_id][record_id]
+    store = STORES[seller_id]
+    distance_tenths = int(miles_int) * 10 + int(miles_tenth)
+    delivery = int(delivery_str)
+    if (
+        seller_name != expected_name
+        or mode != expected_line
+        or distance_tenths != store.distance_tenths
+        or delivery != store.delivery
+    ):
+        raise EvidenceError(
+            "malformed_evidence", f"Offer ID {record_id} does not match the grocery catalog."
+        )
+    return GroceryOfferRecord(
+        record_id=record_id,
+        seller_id=seller_id,
+        seller_name=seller_name,
+        mode=mode,
+        distance_tenths=distance_tenths,
+        delivery=delivery,
+        text=text,
+    )
+
+
+def parse_grocery_rule_record(raw: str) -> RuleRecord:
+    text = normalize_record_text(raw)
+    brief = _GROCERY_BRIEF_RE.fullmatch(text)
+    if brief:
+        word, cap_str = brief.groups()
+        return RuleRecord("B3", "brief", _GROCERY_WORD_TO_MODE[word], int(cap_str), None, text)
+    versioned = _GROCERY_FEEDBACK_V_RE.fullmatch(text)
+    if versioned:
+        version, word, cap_str, replaces, saved_at, note = versioned.groups()
+        return _versioned_correction(
+            "F3", "B3", _GROCERY_WORD_TO_MODE[word], cap_str, (version, replaces, saved_at, note), text
+        )
+    raise EvidenceError(
+        "malformed_evidence", "Rule record does not match the expected grocery brief or correction format."
+    )
+
+
+def format_grocery_feedback_sentence(
+    mode: str, cap: int, *, max_cap: int = 99, version: int, saved_at: str, note: str | None = None
+) -> str:
+    if mode not in _MODE_TO_GROCERY_WORD:
+        raise ValueError("Grocery corrections are 'organic' or 'any'.")
+    suffix = _correction_suffix(cap, max_cap, version, saved_at, note)
+    word = _MODE_TO_GROCERY_WORD[mode]
+    return f"F3 v{version} Harbor requires {word} groceries within {cap} dollars for B3{suffix}"
+
+
+def validate_grocery_evidence_set(
+    offer_texts: Sequence[str],
+    rule_texts: Sequence[str],
+    *,
+    expected_rule_count: int = 1,
+) -> tuple[list[GroceryOfferRecord], list[RuleRecord]]:
+    _check_rule_count(expected_rule_count)
+    offers_by_id: dict[str, GroceryOfferRecord] = {}
+    for raw in offer_texts:
+        rec = parse_grocery_offer_record(raw)
+        if offers_by_id.get(rec.record_id, rec) != rec:
+            raise EvidenceError("conflicting_evidence", f"Conflicting offer records found for {rec.record_id}.")
+        offers_by_id[rec.record_id] = rec
+    required = set(_GROCERY_ID_TO_SELLER)
+    if set(offers_by_id) != required:
+        missing = sorted(required - set(offers_by_id))
+        raise EvidenceError("incomplete_evidence", f"Missing required offer record(s): {', '.join(missing)}.")
+    rules = _validate_rule_history(
+        [parse_grocery_rule_record(raw) for raw in rule_texts],
+        brief_id="B3",
+        correction_id="F3",
+        expected_rule_count=expected_rule_count,
+    )
+    return [offers_by_id[i] for i in sorted(offers_by_id)], rules
+
+
+def decide_grocery_from_records(
+    offer_texts: Sequence[str],
+    rule_texts: Sequence[str],
+    *,
+    expected_rule_count: int = 1,
+) -> dict[str, Any]:
+    """Recalled grocery rule and static store bulletin; live prices come from the cards."""
+    offers, rules = validate_grocery_evidence_set(
+        offer_texts, rule_texts, expected_rule_count=expected_rule_count
+    )
+    latest = _latest_rule(rules)
+    effective_mode, effective_cap = latest.mode, latest.cap
+    need = "organic groceries" if effective_mode == "organic" else "conventional or organic groceries"
+    return {
+        "status": "recalled",
+        "reason_code": None,
+        "product": "groceries",
+        "effective_rule": {"mode": effective_mode, "cap": effective_cap},
+        "rules": _rule_rows(rules),
+        "offers": [
+            {
+                "record_id": o.record_id,
+                "seller_id": o.seller_id,
+                "seller_name": o.seller_name,
+                "mode": o.mode,
+                "distance_tenths": o.distance_tenths,
+                "delivery": o.delivery,
+                "text": o.text,
+            }
+            for o in offers
+        ],
+        "selected": None,
+        "excluded": [],
+        "summary": f"Recalled grocery rule: {need} within ${effective_cap} a week, delivery included.",
+    }
+
+
 _SEARCH_FILLERS = frozenset(
     "a an the for in of on to at with my our this some i me please need want looking find "
     "get add create generate buy hire can you video recording recordings".split()
@@ -756,12 +942,50 @@ def _matches_query(offer: dict[str, Any], terms: set[str]) -> bool:
     return bool(terms) and terms <= _search_terms(" ".join(fields))
 
 
+_REGISTRY_TIER_TERMS: tuple[tuple[str, str, frozenset[str]], ...] = tuple(
+    (
+        sid,
+        tier.mode,
+        frozenset(
+            _search_terms(" ".join([seller.company, seller.service, tier.label, tier.description, *tier.tags]))
+        ),
+    )
+    for sid, seller in SELLER_REGISTRY.items()
+    for tier in seller.tiers.values()
+)
+
+
+def _registry_candidate_sellers(terms: set[str]) -> list[str]:
+    """Static sellers whose published card can match ``terms`` (exact by Agent Card equality)."""
+    if not terms:
+        return []
+    style_gated = "speakers" in terms or "basic" in terms
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for sid, mode, tier_terms in _REGISTRY_TIER_TERMS:
+        if sid in seen_set:
+            continue
+        if style_gated and mode not in terms:
+            continue
+        if terms <= tier_terms:
+            seen.append(sid)
+            seen_set.add(sid)
+    return seen
+
+
 def _kind(tier: dict[str, Any]) -> str:
     return str(tier.get("deliverable_kind", "webvtt"))
 
 
 def _product_of(matches: Sequence[dict[str, Any]]) -> str:
-    return "contract_review" if matches and all(_kind(t) == "contract_review" for t in matches) else "captions"
+    if not matches:
+        return "captions"
+    kinds = {_kind(t) for t in matches}
+    if len(kinds) == 1:
+        return KIND_PRODUCTS[next(iter(kinds))]
+    if "grocery_basket" in kinds:
+        raise EvidenceError("bad_request", "Search for groceries on their own.")
+    return "captions"
 
 
 def validate_budget(budget: Any) -> int | None:
@@ -773,20 +997,68 @@ def validate_budget(budget: Any) -> int | None:
     return budget
 
 
-def validate_expect(expect: Any) -> tuple[str, str, int] | None:
-    """The seller, tier and price a voice confirmation named; the purchase must match all three."""
+def validate_items(items: Any) -> tuple[str, ...] | None:
+    """Buyer-requested grocery items: 1 to 12 unique known produce items, returned canonical."""
+    if items is None:
+        return None
+    if not isinstance(items, list) or not (1 <= len(items) <= len(GROCERY_ITEMS)):
+        raise EvidenceError("bad_request", "Grocery items must be a list of 1 to 12 known items.")
+    if len(set(items)) != len(items):
+        raise EvidenceError("bad_request", "Grocery items must not repeat.")
+    try:
+        return canonical_grocery_items(items)
+    except ValueError as exc:
+        raise EvidenceError("bad_request", str(exc)) from exc
+
+
+def validate_line(line: Any) -> str | None:
+    """Session-level grocery produce line filter: 'organic' or None."""
+    if line is None:
+        return None
+    if line != "organic":
+        raise EvidenceError("bad_request", "Grocery line filter must be 'organic' or omitted.")
+    return "organic"
+
+
+def validate_shown_price(week: Any, total: Any) -> tuple[int, int]:
+    """Shown week (1..4) and delivered total ($1..$99) required on every grocery purchase."""
+    if (
+        isinstance(week, bool)
+        or not isinstance(week, int)
+        or not (1 <= week <= GROCERY_WEEKS)
+        or isinstance(total, bool)
+        or not isinstance(total, int)
+        or not (1 <= total <= 99)
+    ):
+        raise EvidenceError(
+            "bad_request",
+            "A grocery purchase must include the shown week (1 to 4) and total ($1 to $99).",
+        )
+    return week, total
+
+
+def validate_expect(expect: Any) -> tuple[str, str, str, int] | None:
+    """The seller, tier and price a voice confirmation named; accepts credits or grocery total."""
     if expect is None:
         return None
+    if not isinstance(expect, Mapping):
+        raise EvidenceError("bad_request", "A confirmed offer needs its seller, tier and price.")
+    keys = set(expect)
+    if keys == {"seller_id", "mode", "credits"}:
+        price_key = "credits"
+    elif keys == {"seller_id", "mode", "total"}:
+        price_key = "total"
+    else:
+        raise EvidenceError("bad_request", "A confirmed offer needs its seller, tier and price.")
+    amount = expect[price_key]
     if (
-        not isinstance(expect, Mapping)
-        or set(expect) != {"seller_id", "mode", "credits"}
-        or not isinstance(expect["seller_id"], str)
+        not isinstance(expect["seller_id"], str)
         or not isinstance(expect["mode"], str)
-        or isinstance(expect["credits"], bool)
-        or not isinstance(expect["credits"], int)
+        or isinstance(amount, bool)
+        or not isinstance(amount, int)
     ):
         raise EvidenceError("bad_request", "A confirmed offer needs its seller, tier and price.")
-    return expect["seller_id"], expect["mode"], expect["credits"]
+    return price_key, expect["seller_id"], expect["mode"], amount
 
 
 def validate_exclude(exclude: Any) -> tuple[str, ...]:
@@ -803,6 +1075,153 @@ def validate_exclude(exclude: Any) -> tuple[str, ...]:
     return tuple(sorted(exclude))
 
 
+def _rank_groceries(
+    memory: Mapping[str, Any],
+    matches: list[dict[str, Any]],
+    *,
+    offer_id: str | None = None,
+    budget: int | None = None,
+    exclude: Sequence[str] = (),
+    week: int = 1,
+    wanted: Sequence[str] = USUAL_LIST,
+    line: str | None = None,
+) -> dict[str, Any]:
+    """Rank live grocery tiers by rules (organic, budget) -> items supplied -> delivered total -> distance."""
+    rule = memory["effective_rule"]
+    applied_cap = rule["cap"] if budget is None else min(rule["cap"], budget)
+    require_organic = rule["mode"] == "organic" or line == "organic"
+    excluded_sellers = frozenset(exclude)
+    wanted_canon = canonical_grocery_items(wanted)
+    bulletin = {row["record_id"]: row for row in memory["offers"]}
+
+    offers: list[dict[str, Any]] = []
+    for tier in matches:
+        prior = bulletin.get(tier["record_id"])
+        store = tier.get("store") or {}
+        if (
+            prior is None
+            or tier["seller_id"] != prior["seller_id"]
+            or tier["mode"] != prior["mode"]
+            or store.get("delivery") != prior["delivery"]
+            or store.get("distance_tenths") != prior["distance_tenths"]
+        ):
+            raise EvidenceError(
+                "conflicting_evidence",
+                "Live grocery offer conflicts with the recalled seller bulletin.",
+            )
+        q = grocery_quote(tier["flyer"], store["delivery"], week, wanted_canon)
+        q_dict = q.to_dict()
+        if require_organic and tier["mode"] != "organic":
+            eligible = False
+            status_label = "Not organic"
+            exclusion_reason: str | None = "Conventional produce; your grocery rule requires organic."
+        elif q.total > applied_cap:
+            eligible = False
+            status_label = f"Over budget: ${q.total} > ${applied_cap}"
+            exclusion_reason = f"Delivered total is ${q.total}, above the ${applied_cap} budget."
+        elif not q.items:
+            eligible = False
+            status_label = "None of your items in stock"
+            exclusion_reason = "None of your requested items are in stock this week."
+        elif tier["seller_id"] in excluded_sellers:
+            eligible = False
+            status_label = "Excluded by you"
+            exclusion_reason = f"You asked Harbor not to hire {tier['seller_name']}."
+        else:
+            eligible = True
+            if q.missing:
+                status_label = f"{len(q.items)}/{len(wanted_canon)} items: no {', '.join(q.missing)}"
+            else:
+                status_label = f"{len(q.items)}/{len(wanted_canon)} items"
+            exclusion_reason = None
+
+        offers.append({
+            **tier,
+            "quote": q_dict,
+            "eligible": eligible,
+            "selected": False,
+            "status_label": status_label,
+            "exclusion_reason": exclusion_reason,
+            "text": prior["text"],
+        })
+
+    offers.sort(
+        key=lambda o: (
+            not o["eligible"],
+            -len(o["quote"]["items"]),
+            o["quote"]["total"],
+            o["store"]["distance_tenths"],
+            o["seller_id"],
+            o["record_id"],
+        )
+    )
+    selected = next(
+        (
+            o for o in offers
+            if o["eligible"] and (offer_id is None or o["record_id"] == offer_id)
+        ),
+        None,
+    )
+    if selected is not None:
+        selected["selected"] = True
+        sel_n = len(selected["quote"]["items"])
+        sel_total = selected["quote"]["total"]
+        sel_dist = selected["store"]["distance_tenths"]
+        for o in offers:
+            if o is selected or not o["eligible"]:
+                continue
+            o_n = len(o["quote"]["items"])
+            o_total = o["quote"]["total"]
+            if o_n < sel_n:
+                o["exclusion_reason"] = f"Fewer of your items than {selected['seller_name']} ({o_n} vs {sel_n})."
+            elif o_total > sel_total:
+                o["exclusion_reason"] = (
+                    f"Costs ${o_total} delivered, more than {selected['seller_name']}'s ${sel_total}."
+                )
+            elif o["store"]["distance_tenths"] > sel_dist:
+                o["exclusion_reason"] = (
+                    f"Further away than {selected['seller_name']} "
+                    f"({o['store']['distance_tenths'] / 10:.1f} mi vs {sel_dist / 10:.1f} mi)."
+                )
+            else:
+                o["exclusion_reason"] = f"Tied with {selected['seller_name']}."
+        summary = (
+            f"Selected {selected['company']} ({LINE_LABELS[selected['mode']]}) at "
+            f"${sel_total} delivered ({sel_n}/{len(wanted_canon)} items, week {week})."
+        )
+    elif offer_id is not None:
+        summary = "The chosen grocery offer is unavailable or outside your grocery rules. No order placed."
+    else:
+        summary = f"No grocery store meets your rules within ${applied_cap}."
+
+    extra: dict[str, Any] = {}
+    if excluded_sellers:
+        extra["excluded_sellers"] = sorted(excluded_sellers)
+    if budget is not None:
+        extra["budget"] = {
+            "requested": budget,
+            "rule_cap": rule["cap"],
+            "applied": applied_cap,
+        }
+    return {
+        **extra,
+        "status": "selected" if selected else "refused",
+        "reason_code": None if selected else "no_eligible_seller",
+        "summary": summary,
+        "effective_rule": dict(rule),
+        "product": "groceries",
+        "grocery": {
+            "week": week,
+            "items": list(wanted_canon),
+            "line": "organic" if line == "organic" else "not_mentioned",
+        },
+        "offers": offers,
+        "rules": memory["rules"],
+        "selected": dict(selected) if selected else None,
+        "excluded": [dict(o) for o in offers if o is not selected],
+    }
+
+
 def _rank_matches(
     memories: dict[str, dict[str, Any]],
     matches: list[dict[str, Any]],
@@ -811,16 +1230,30 @@ def _rank_matches(
     product: str | None = None,
     budget: int | None = None,
     exclude: Sequence[str] = (),
+    week: int = 1,
+    wanted: Sequence[str] = USUAL_LIST,
+    line: str | None = None,
 ) -> dict[str, Any]:
     """Rank verified live tiers under each product's freshly recalled policy.
 
-    memories maps "captions" and/or "contract_review" to that product's recalled decision.
+    memories maps "captions", "contract_review" and/or "groceries" to that product's recalled decision.
     A buyer-stated ``budget`` can only tighten each product's cap (the lower of it and the
     rule wins), and ``exclude`` (seller ids) only removes sellers: the score each tier gets is
     unchanged, an excluded tier is just not eligible.
     """
-    excluded_sellers = frozenset(exclude)
     product = product or _product_of(matches)
+    if product == "groceries":
+        return _rank_groceries(
+            memories["groceries"],
+            matches,
+            offer_id=offer_id,
+            budget=budget,
+            exclude=exclude,
+            week=week,
+            wanted=wanted,
+            line=line,
+        )
+    excluded_sellers = frozenset(exclude)
     memory = memories[product]
     bulletin = {
         row["record_id"]: row for recalled in memories.values() for row in recalled["offers"]
@@ -1115,8 +1548,17 @@ def build_decision_timeline(
     order_elapsed_ms: float | None = None,
 ) -> list[dict[str, Any]]:
     rule = decision["effective_rule"]
-    contract = decision.get("product") == "contract_review"
-    if contract:
+    product = decision.get("product")
+    contract = product == "contract_review"
+    groceries = product == "groceries"
+    versions = [r for r in decision.get("rules") or [] if r.get("kind") == "feedback"]
+    if groceries:
+        need = "organic" if rule["mode"] == "organic" else "conventional or organic"
+        if versions:
+            rule_detail = f"Your grocery rule: {need}, ${rule['cap']} a week."
+        else:
+            rule_detail = f"Grocery brief: {need}, ${rule['cap']} a week, delivery included."
+    elif contract:
         need = "Full review required" if rule["mode"] == "full" else "Quick review allowed"
         rule_detail = f"{need}, budget cap {rule['cap']} credits."
     elif rule["mode"] == "speakers":
@@ -1125,32 +1567,45 @@ def build_decision_timeline(
         rule_detail = f"Basic captions allowed, budget cap {rule['cap']} credits."
     asked = decision.get("budget")
     if asked:
-        if asked["requested"] <= asked["rule_cap"]:
+        if groceries:
+            if asked["requested"] <= asked["rule_cap"]:
+                rule_detail += f" You asked to spend at most ${asked['requested']}."
+            else:
+                rule_detail += (
+                    f" You offered up to ${asked['requested']}, but the rule caps orders at "
+                    f"${asked['rule_cap']}, so Harbor kept ${asked['rule_cap']}."
+                )
+        elif asked["requested"] <= asked["rule_cap"]:
             rule_detail += f" You asked to spend at most {asked['requested']} credits."
         else:
             rule_detail += (
                 f" You offered up to {asked['requested']} credits, but the rule caps orders at "
                 f"{asked['rule_cap']}, so Harbor kept {asked['rule_cap']}."
             )
+    grocery_info = decision.get("grocery")
+    if groceries and grocery_info:
+        rule_detail += f" Week {grocery_info['week']} list: {len(grocery_info['items'])} items."
     left_out = [
         SELLER_REGISTRY[sid].company.split()[0] for sid in decision.get("excluded_sellers", ()) if sid in SELLER_REGISTRY
     ]
     if left_out:
         rule_detail += f" You asked Harbor not to hire {_join_names(left_out)}."
-    versions = [r for r in decision.get("rules") or [] if r.get("kind") == "feedback"]
     if versions:
         rule_detail += f" Your correction {versions[-1]['record_id']} v{versions[-1].get('version') or 1} is the latest of {len(versions)}."
     recall_ms = float(timing_ms.get("recall_ms", 0.0))
     total_ms = float(timing_ms.get("total_ms", recall_ms))
 
+    if groceries:
+        memory_detail = "Recalled grocery store offers and Harbor's grocery brief live from Cognee."
+    elif contract:
+        memory_detail = "Recalled contract offers and Harbor's contract brief live from Cognee."
+    else:
+        memory_detail = "Recalled seller offers and workshop rules live from Cognee."
+
     steps: list[dict[str, Any]] = [
         {
             "step": "Checked memory",
-            "detail": (
-                "Recalled contract offers and Harbor's contract brief live from Cognee."
-                if contract
-                else "Recalled seller offers and workshop rules live from Cognee."
-            ),
+            "detail": memory_detail,
             "elapsed_ms": recall_ms,
             "status": "ok",
         },
@@ -1205,6 +1660,20 @@ def _job(decision: dict[str, Any]) -> dict[str, Any]:
 
 def _rule_job(decision: dict[str, Any]) -> dict[str, Any]:
     rule = decision["effective_rule"]
+    if decision.get("product") == "groceries":
+        grocery_info = decision.get("grocery") or {}
+        week = grocery_info.get("week")
+        item_count = len(grocery_info.get("items") or ())
+        return {
+            "title": "Harbor weekly groceries",
+            "format": "Grocery delivery",
+            "week": week,
+            "item_count": item_count,
+            "list_label": f"Week {week} list: {item_count} items" if week else "Weekly grocery list",
+            "required_mode": rule["mode"],
+            "required_label": "Organic required" if rule["mode"] == "organic" else "Conventional or organic",
+            "budget_cap": rule["cap"],
+        }
     if decision.get("product") == "contract_review":
         return {
             "title": "Harbor contract review",
@@ -1266,6 +1735,9 @@ class BuyerService:
     async def load_contracts(self, contracts_path: Any) -> dict[str, Any]:
         return await self.adapter.load_contracts(contracts_path)
 
+    async def load_groceries(self, groceries_path: Any) -> dict[str, Any]:
+        return await self.adapter.load_groceries(groceries_path)
+
     async def ask(self) -> dict[str, Any]:
         recalled = await self.adapter.recall_evidence(include_graph=True)
         return format_decision_response(recalled, action="ask")
@@ -1284,44 +1756,58 @@ class BuyerService:
         self._check_connected()
         if self.client is None:
             raise EvidenceError("peer_error", "Marketplace client is not configured for discovery.")
-        live = await self.client.discover()
-        self._check_connected()
         terms = _search_terms(query)
+        candidates = _registry_candidate_sellers(terms)
+        if not candidates:
+            return []
+        live = await self.client.discover(sellers=candidates)
+        self._check_connected()
         return [tier for tier in live if _matches_query(tier, terms)]
 
-    async def _recall_market(self) -> dict[str, Any]:
-        self._check_connected()
-        recalled = await self.adapter.recall_evidence(include_graph=True)
-        self._check_connected()
-        return recalled
+    _RECALLS: dict[str, str] = {
+        "captions": "recall_evidence",
+        "contract_review": "recall_contract_evidence",
+        "groceries": "recall_grocery_evidence",
+    }
 
-    async def _recall_contracts(self) -> dict[str, Any]:
+    async def _recall_product(self, product: str, *, include_graph: bool = True) -> dict[str, Any]:
         self._check_connected()
-        recalled = await self.adapter.recall_contract_evidence(include_graph=True)
+        recalled = await getattr(self.adapter, self._RECALLS[product])(include_graph=include_graph)
         self._check_connected()
         return recalled
 
     async def _recall_for(self, kinds: set[str]) -> dict[str, dict[str, Any]]:
-        """Recall each product's memory that the live tiers need, captions first."""
+        """Recall each product's memory that the live tiers need."""
         recalled: dict[str, dict[str, Any]] = {}
-        if kinds - {"contract_review"}:
-            recalled["captions"] = await self._recall_market()
-        if "contract_review" in kinds:
-            recalled["contract_review"] = await self._recall_contracts()
+        needed = {KIND_PRODUCTS.get(kind, "captions") for kind in kinds}
+        for product in self._RECALLS:
+            if product in needed:
+                recalled[product] = await self._recall_product(product, include_graph=True)
         return recalled
 
     async def search(
-        self, query: str, *, budget: int | None = None, exclude: list[str] | None = None
+        self,
+        query: str,
+        *,
+        budget: int | None = None,
+        exclude: list[str] | None = None,
+        items: list[str] | None = None,
+        line: str | None = None,
     ) -> dict[str, Any]:
         # Import here because the memory adapter itself uses the buyer's parser.
-        from market.memory import MemoryError as MarketMemoryError
+        from market.memory import MemoryError as MarketMemoryError, read_grocery_orders
 
         query = self._validate_query(query)
         budget = validate_budget(budget)
         excluded = validate_exclude(exclude)
+        wanted_arg = validate_items(items)
+        line_arg = validate_line(line)
         matches = await self._discover_matches(query)
         if not matches:
             return {"status": "empty", "query": query, "offers": []}
+        product = _product_of(matches)
+        if product != "groceries" and (wanted_arg is not None or line_arg is not None):
+            raise EvidenceError("bad_request", "Grocery item and organic filters apply only to grocery searches.")
         try:
             recalled = await self._recall_for({_kind(t) for t in matches})
         except MarketMemoryError as exc:
@@ -1334,8 +1820,20 @@ class BuyerService:
                 "query": query,
                 "offers": matches,
             }
+        week = 1
+        wanted: Sequence[str] = USUAL_LIST
+        if product == "groceries":
+            order_state = read_grocery_orders(self.adapter.paths)
+            week = grocery_week_of(order_state["delivered"])
+            wanted = wanted_arg if wanted_arg is not None else (order_state["last_items"] or USUAL_LIST)
         decision = _rank_matches(
-            {k: r["decision"] for k, r in recalled.items()}, matches, budget=budget, exclude=excluded
+            {k: r["decision"] for k, r in recalled.items()},
+            matches,
+            budget=budget,
+            exclude=excluded,
+            week=week,
+            wanted=wanted,
+            line=line_arg,
         )
         primary = recalled[decision["product"]]
         response = format_decision_response({**primary, "decision": decision}, action="search")
@@ -1349,35 +1847,72 @@ class BuyerService:
         budget: int | None = None,
         exclude: list[str] | None = None,
         expect: Mapping[str, Any] | None = None,
+        items: list[str] | None = None,
+        line: str | None = None,
+        week: int | None = None,
+        total: int | None = None,
     ) -> dict[str, Any]:
+        from market.memory import read_grocery_orders, record_grocery_delivery
+
         query = self._validate_query(query)
         budget = validate_budget(budget)
         excluded = validate_exclude(exclude)
         expected = validate_expect(expect)
+        wanted_arg = validate_items(items)
+        line_arg = validate_line(line)
         if not isinstance(offer_id, str) or not offer_id.strip():
             raise EvidenceError("bad_request", "Choose a specific offer to purchase.")
         # A previous search grants no authority to buy. Recheck the rules
         # before contacting any seller, then verify the exact tier is still live.
         # The offer ID fixes the product, so its own memory is recalled first.
         kind = OFFER_KINDS.get(offer_id, "webvtt")
-        product = "contract_review" if kind == "contract_review" else "captions"
-        memory = await (self._recall_contracts() if product == "contract_review" else self._recall_market())
+        product = KIND_PRODUCTS[kind]
+        if expected is not None and (product == "groceries") != (expected[0] == "total"):
+            raise EvidenceError("bad_request", "Voice confirmation price unit does not match the product.")
+        shown_total: int | None = None
+        current_week = 1
+        wanted: Sequence[str] = USUAL_LIST
+        if product == "groceries":
+            shown_week, shown_total = validate_shown_price(week, total)
+            order_state = read_grocery_orders(self.adapter.paths)
+            current_week = grocery_week_of(order_state["delivered"])
+            if shown_week != current_week:
+                raise EvidenceError("bad_request", "The prices changed since your search. Search again.")
+            wanted = wanted_arg if wanted_arg is not None else (order_state["last_items"] or USUAL_LIST)
+        elif week is not None or total is not None or wanted_arg is not None or line_arg is not None:
+            raise EvidenceError("bad_request", "Grocery purchase fields apply only to grocery offers.")
+
+        memory = await self._recall_product(product, include_graph=True)
         matches = [t for t in await self._discover_matches(query) if _kind(t) == kind]
         decision = _rank_matches(
-            {product: memory["decision"]}, matches, offer_id=offer_id, product=product,
-            budget=budget, exclude=excluded,
+            {product: memory["decision"]},
+            matches,
+            offer_id=offer_id,
+            product=product,
+            budget=budget,
+            exclude=excluded,
+            week=current_week,
+            wanted=wanted,
+            line=line_arg,
         )
         recalled = {**memory, "decision": decision}
         selected = decision["selected"]
         if selected is None:
             return {**format_decision_response(recalled, action="purchase"), "query": query}
-        if expected is not None and (selected["seller_id"], selected["mode"], selected["credits"]) != expected:
-            # A voice confirmation names one seller, tier and price: never buy anything else.
-            raise EvidenceError(
-                "offer_changed", "The offer changed after Harbor read it back, so nothing was bought."
-            )
+        if expected is not None:
+            _, exp_seller, exp_mode, exp_amount = expected
+            actual_amount = selected["quote"]["total"] if product == "groceries" else selected["credits"]
+            if (selected["seller_id"], selected["mode"], actual_amount) != (exp_seller, exp_mode, exp_amount):
+                # A voice confirmation names one seller, tier and price: never buy anything else.
+                raise EvidenceError(
+                    "offer_changed", "The offer changed after Harbor read it back, so nothing was bought."
+                )
+        if product == "groceries" and selected["quote"]["total"] != shown_total:
+            raise EvidenceError("bad_request", "The prices changed since your search. Search again.")
         self._check_connected()
         order = await self.client.execute_order(selected, required_mode=selected["mode"])
+        if product == "groceries":
+            record_grocery_delivery(self.adapter.paths, selected["quote"]["items"])
         response = format_decision_response(
             recalled, action="purchase", order_elapsed_ms=order["order_elapsed_ms"]
         )
@@ -1416,10 +1951,14 @@ class BuyerService:
         linked = {"taught": taught} if taught is not None else {}
         if product == "contract_review":
             updated = await self.adapter.record_contract_feedback(mode, cap, **linked)
+        elif product == "groceries":
+            updated = await self.adapter.record_grocery_feedback(mode, cap, **linked)
         elif product == "captions":
             updated = await self.adapter.record_feedback(mode, cap, **linked)
         else:
-            raise EvidenceError("invalid_feedback", "Correction product must be 'captions' or 'contract_review'.")
+            raise EvidenceError(
+                "invalid_feedback", "Correction product must be 'captions', 'contract_review', or 'groceries'."
+            )
         response = format_decision_response(updated, action="feedback")
         response["mutated"] = updated.get("mutated", True)
         response["feedback_text"] = updated.get("feedback_text")
@@ -1550,10 +2089,8 @@ class BuyerService:
         from market.memory import MemoryError as MarketMemoryError
 
         rules: dict[str, Any] = {}
-        for product, recall in (
-            ("captions", self.adapter.recall_evidence),
-            ("contract_review", self.adapter.recall_contract_evidence),
-        ):
+        for product, method_name in self._RECALLS.items():
+            recall = getattr(self.adapter, method_name)
             try:
                 decision = (await recall(include_graph=False))["decision"]
             except (MarketMemoryError, EvidenceError) as exc:

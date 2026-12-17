@@ -4,13 +4,17 @@ Usage: python3 -I deploy/luxor_verify_app.py [--expect-run=RUN] [--allow-writes]
          [--expect-app=caption-market] [--expect-title=TEXT] [--env-file=deploy/.env.luxor] URL STEP...
 
 Read-only steps (safe on the demo run): anon, page, page-has:TEXT, page-lacks:TEXT, health, state[:PARSER], ask,
-buy[:SELLER], search:QUERY[:EXPECT], chat:MESSAGE[:EXPECT], purchase:QUERY[:SELLER], restart-buyer, build[:ID].
-(Orders, searches and chat messages never write a rule into the Cognee store; only load, load-build and feedback
-do. A chat message may keep that conversation's filters in Cognee session memory; it never buys or saves a rule.)
+buy[:SELLER], search:QUERY[:EXPECT], chat:MESSAGE[:EXPECT], purchase:QUERY[:SELLER] (captions and contract review
+only), restart-buyer, build[:ID].
+(Caption and contract orders, searches and chat messages never write a rule into the Cognee store; only load,
+load-build and feedback do. A chat message may keep that conversation's filters in Cognee session memory; it never
+buys or saves a rule. A grocery purchase advances the run's demo week in grocery_orders.json, so purchase: for a
+grocery_basket offer is treated as a write step.)
 Write steps change the run's Cognee store or persisted state: feedback (stores the next version of a rule;
-versions are never removed), cut and restore (persisted memory cutoff). They need --allow-writes and are ALWAYS refused when /health reports a
-protected run (default: demo), because a corrected demo store opens on Pine and loses the live learning
-moment (P8 review B1). The run is read from the anonymous /health before any step runs.
+versions are never removed), cut, restore (persisted memory cutoff), and purchase: when the selected offer is a
+grocery_basket (advances the demo week). They need --allow-writes and are ALWAYS refused when /health reports a
+protected run (default: demo), because a corrected or week-advanced demo store loses the live week-1 demo moment
+(P8 review B1, F4). The run is read from the anonymous /health before any step runs.
 
   anon            GET /health is open and says app=caption-market; GET / and POST /api/buy without auth -> 401
   page            authenticated GET / (HTML + CSP) and its static assets -> 200; non-empty <title>
@@ -27,12 +31,16 @@ moment (P8 review B1). The run is read from the anonymous /health before any ste
                   EXPECT: none (no matches) | any (at least one offer) | A,B,... (each seller name appears)
   chat:MESSAGE[:EXPECT]  POST /api/chat {"message": MESSAGE} (a new conversation; MESSAGE has no ':'), as the
                   page's chat box does -> prints the parser that read it and the scored offers; EXPECT as for search
-  purchase:QUERY[:SELLER]  search QUERY, then POST /api/buy {"query", "offer_id"} for the top eligible offer,
-                  as the page's Buy button does -> status selected (seller == SELLER if given)
+  purchase:QUERY[:SELLER]  search QUERY, then POST /api/buy {"query", "offer_id"} (plus shown week and total for
+                  groceries) for the top eligible offer, as the page's Buy button does -> status selected (seller ==
+                  SELLER if given). Read-only for captions and contracts; a grocery_basket purchase advances the demo
+                  week and is therefore a write step (refused with exit 3 on protected runs, needs --allow-writes
+                  elsewhere)
   feedback[:MODE[:CAP]]  POST /api/feedback (default speakers:5). MODE speakers|basic is a caption rule (F1),
-                  full|scan a contract review rule (F2, sent with "product": "contract_review"). A new rule is
-                  stored as the next version and becomes 💡House's rule; the rule it already follows is a no-op.
-                  Prints the version, whether anything was written, and the rule history.
+                  full|scan a contract review rule (F2, "product": "contract_review"), organic|any a grocery rule
+                  (F3, "product": "groceries"). A new rule is stored as the next version and becomes 💡House's rule;
+                  the rule it already follows is a no-op. Prints the version, whether anything was written, and the
+                  rule history.
   restart-buyer   POST /api/restart-buyer -> new buyer PID != old PID
   cut             POST /api/cognee-access {"connected": false}, then POST /api/buy must fail closed:
                   HTTP 503, status=error, reason_code=memory_disconnected
@@ -108,12 +116,25 @@ def offers_of(p) -> tuple[dict, list]:
     return d, d.get("offers") or (p.get("offers") if isinstance(p, dict) else None) or []
 
 
-def shown_offers(offers: list) -> str:
-    return "; ".join(
-        f"{o.get('seller_name') or o.get('seller_id')} {o.get('record_id')} {o.get('mode')} "
-        f"{o.get('credits')}cr score={o.get('score')}{' eligible' if o.get('eligible') else ''}"
-        f"{' SELECTED' if o.get('selected') else ''}" for o in offers
+def _format_offer(o: dict) -> str:
+    name = o.get("seller_name") or o.get("seller_id")
+    base = f"{name} {o.get('record_id')} {o.get('mode')}"
+    if o.get("deliverable_kind") == "grocery_basket" or isinstance(o.get("quote"), dict):
+        q = o.get("quote") if isinstance(o.get("quote"), dict) else {}
+        price = f"${q.get('total')} week={q.get('week')}" if q else "unquoted"
+        return (
+            f"{base} {price}{' eligible' if o.get('eligible') else ''}"
+            f"{' SELECTED' if o.get('selected') else ''}"
+        )
+    return (
+        f"{base} {o.get('credits')}cr score={o.get('score')}"
+        f"{' eligible' if o.get('eligible') else ''}"
+        f"{' SELECTED' if o.get('selected') else ''}"
     )
+
+
+def shown_offers(offers: list) -> str:
+    return "; ".join(_format_offer(o) for o in offers)
 
 
 def offers_match(offers: list, expect: str) -> bool:
@@ -210,7 +231,7 @@ def main(argv: list[str]) -> int:
             status = p.get("status") if isinstance(p, dict) else None
             if name == "search":
                 ok = s == 200 and offers_match(offers, expect)
-                scored = all(o.get("score") is not None for o in offers)
+                scored = all(o.get("score") is not None or o.get("quote") is not None for o in offers)
                 ev = p.get("evidence") if isinstance(p, dict) and isinstance(p.get("evidence"), dict) else {}
                 srcs = ", ".join(str(x.get("dataset_name") or x.get("label")) for x in ev.get("sources") or [])
                 rd = p.get("readiness") if isinstance(p, dict) and isinstance(p.get("readiness"), dict) else {}
@@ -223,7 +244,25 @@ def main(argv: list[str]) -> int:
                 if s != 200 or sel is None:
                     report(step, False, f"search HTTP {s} status={status}: no selected offer [{shown}]")
                     continue
-                s2, _, p2, ms2 = c.req("POST", "/api/buy", {"query": query, "offer_id": sel.get("record_id")})
+                buy_body: dict[str, object] = {"query": query, "offer_id": sel.get("record_id")}
+                if sel.get("deliverable_kind") == "grocery_basket":
+                    if run in protected:
+                        print(
+                            f"refused: {step!r} would buy groceries and advance the demo week in protected run "
+                            f"{run!r} (protected: {sorted(protected)}); no order was placed"
+                        )
+                        return 3
+                    if "--allow-writes" not in opts:
+                        print(
+                            f"refused: {step!r} buys groceries and advances the week in run {run!r}; "
+                            "pass --allow-writes on a rehearsal run; no order was placed"
+                        )
+                        return 3
+                    q = sel.get("quote") if isinstance(sel.get("quote"), dict) else {}
+                    if "week" in q and "total" in q:
+                        buy_body["week"] = q["week"]
+                        buy_body["total"] = q["total"]
+                s2, _, p2, ms2 = c.req("POST", "/api/buy", buy_body)
                 seller = seller_of(p2)
                 ok = (s2 == 200 and isinstance(p2, dict) and p2.get("status") == "selected"
                       and (not expect or expect.lower() in str(seller).lower()))
@@ -244,7 +283,7 @@ def main(argv: list[str]) -> int:
             intent = chat.get("intent") if isinstance(chat.get("intent"), dict) else {}
             parser = intent.get("parser") if isinstance(intent.get("parser"), dict) else {}
             ok = s == 200 and bool(chat) and offers_match(offers, expect)
-            scored = all(o.get("score") is not None for o in offers)
+            scored = all(o.get("score") is not None or o.get("quote") is not None for o in offers)
             note = f" notice={parser.get('notice')!r}" if parser.get("notice") else ""
             report(step, ok, f"HTTP {s} in {ms:.0f} ms status={p.get('status') if isinstance(p, dict) else p!r:.80} "
                              f"plan={chat.get('status')} read_by={parser.get('label')} "
@@ -271,12 +310,14 @@ def main(argv: list[str]) -> int:
                              f"buyer_pid={p.get('pid') if isinstance(p, dict) else ''}{extra}")
         elif name == "feedback":
             mode, _, cap_s = (want or "speakers").partition(":")
-            if mode not in ("speakers", "basic", "full", "scan") or not re.fullmatch(r"[1-9][0-9]?", cap_s or "5"):
-                report(step, False, "usage: feedback[:speakers|basic|full|scan[:CAP 1-99]]")
+            if mode not in ("speakers", "basic", "full", "scan", "organic", "any") or not re.fullmatch(r"[1-9][0-9]?", cap_s or "5"):
+                report(step, False, "usage: feedback[:speakers|basic|full|scan|organic|any[:CAP 1-99]]")
                 continue
             body: dict[str, object] = {"mode": mode, "cap": int(cap_s or "5")}
             if mode in ("full", "scan"):
                 body = {"product": "contract_review", **body}
+            elif mode in ("organic", "any"):
+                body = {"product": "groceries", **body}
             s, _, p, ms = c.req("POST", "/api/feedback", body)
             ok = s == 200 and isinstance(p, dict) and p.get("status") not in ("error", "refused")
             d = p.get("decision") if isinstance(p, dict) and isinstance(p.get("decision"), dict) else {}

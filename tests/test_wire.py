@@ -598,3 +598,124 @@ def test_wire_schema_validation_negatives_and_cli_init(
         with pytest.raises(WireError):
             unwrap_a2a_request(cand, expected_seller="pine")
 
+
+def test_grocery_wire_bodies_strict_validation_and_raw_seller_rejection(tmp_path: Path) -> None:
+    import asyncio
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    import aiohttp
+    from market.peers import STATS_KEY, create_seller_app
+    from market.wire import canonical_aad, validate_order_body, validate_receipt_body
+    from tests.test_directory import _serve
+    from tests.test_peers import _free_port_block
+
+    oid = str(uuid4())
+    valid_basket = {"week": 2, "items": ["spinach", "avocados"], "total": 16}
+    order = make_order_body(offer_id="G3", mode="organic", basket=valid_basket)
+    assert set(order) == {"offer_id", "revision", "mode", "format", "basket"}
+    assert "credits" not in order
+
+    # Week 5 and credits key raise in make_order_body (F5).
+    with pytest.raises(WireError) as exc_w5:
+        make_order_body(offer_id="G3", mode="organic", basket={"week": 5, "items": ["spinach"], "total": 10})
+    assert exc_w5.value.code == "invalid_order_body"
+    with pytest.raises(WireError) as exc_cr:
+        make_order_body(offer_id="G3", mode="organic", credits=10, basket=valid_basket)
+    assert exc_cr.value.code == "invalid_order_body"
+
+    # Strict int, item ordering/uniqueness, bounds, and unknown-field checks (I11).
+    for bad in (
+        {**order, "credits": 10},
+        {**order, "mode": "speakers"},
+        {**order, "basket": {"week": 0, "items": ["spinach"], "total": 10}},
+        {**order, "basket": {"week": 5, "items": ["spinach"], "total": 10}},
+        {**order, "basket": {"week": True, "items": ["spinach"], "total": 10}},
+        {**order, "basket": {"week": 2.0, "items": ["spinach"], "total": 10}},
+        {**order, "basket": {"week": 2, "items": [], "total": 10}},
+        {**order, "basket": {"week": 2, "items": ["avocados", "spinach"], "total": 16}},  # out of ITEMS order
+        {**order, "basket": {"week": 2, "items": ["spinach", "spinach"], "total": 16}},  # duplicate
+        {**order, "basket": {"week": 2, "items": ["mango"], "total": 10}},
+        {**order, "basket": {"week": 2, "items": ["spinach"], "total": 55.0}},
+        {**order, "basket": {"week": 2, "items": ["spinach"], "total": True}},
+        {**order, "basket": {"week": 2, "items": ["spinach"], "total": "55"}},
+        {**order, "basket": {"week": 2, "items": ["spinach"], "total": 0}},
+        {**order, "basket": {"week": 2, "items": ["spinach"], "total": 100}},
+        {**order, "basket": {"week": 2, "items": ["spinach"], "total": 10, "extra": 1}},
+    ):
+        with pytest.raises(WireError) as exc:
+            validate_order_body(bad)
+        assert exc.value.code == "invalid_order_body"
+
+    # Valid ok and declined grocery receipts (no credits key).
+    ok_basket = {"week": 2, "lines": [["spinach", 7], ["avocados", 6]], "delivery": 3, "total": 16}
+    rec_ok = make_receipt_body(status="ok", order_id=oid, offer_id="G3", mode="organic", basket=ok_basket)
+    assert set(rec_ok) == {"status", "order_id", "offer_id", "revision", "mode", "format", "basket", "decline_code"}
+    assert "credits" not in rec_ok
+
+    rec_dec = make_receipt_body(
+        status="declined", order_id=oid, offer_id="G3", mode="organic", basket=None, decline_code="price_mismatch"
+    )
+    assert rec_dec["basket"] is None and "credits" not in rec_dec
+
+    # Receipt negatives (I11, I14).
+    for bad_rec in (
+        {**rec_ok, "credits": 16},
+        {**rec_ok, "decline_code": "price_mismatch"},
+        {**rec_ok, "basket": None},
+        {**rec_ok, "basket": {**ok_basket, "total": 15}},  # sum(lines)+delivery != total (I14)
+        {**rec_ok, "basket": {**ok_basket, "lines": [["spinach", 21]], "delivery": 3, "total": 24}},  # price > 20
+        {**rec_ok, "basket": {**ok_basket, "lines": [["spinach", 7.0]], "delivery": 3, "total": 10}},
+        {**rec_ok, "basket": {**ok_basket, "lines": [["avocados", 6], ["spinach", 7]], "delivery": 3, "total": 16}},
+        {**rec_ok, "basket": {**ok_basket, "lines": [["spinach", True]], "delivery": 3, "total": 4}},
+        {**rec_ok, "basket": {**ok_basket, "lines": [], "delivery": 3, "total": 3}},
+        {**rec_ok, "basket": {**ok_basket, "delivery": 0, "total": 13}},
+        {**rec_dec, "basket": ok_basket},
+        {**rec_dec, "decline_code": "unknown_code"},
+    ):
+        with pytest.raises(WireError) as exc:
+            validate_receipt_body(bad_rec)
+        assert exc.value.code == "invalid_receipt"
+
+    # F5: raw sealed grocery body with week 5 or a credits key gets HTTP 400 invalid_order_body at seller,
+    # counted in orders_rejected, never reaching seller pricing.
+    paths = resolve_run_paths(run="grocwire", env={"APP_STATE_DIR": str(tmp_path / "st")})
+    init_run_crypto(paths, grocery_seed="demo")
+    port = _free_port_block(2)
+    epoch = make_epoch()
+
+    async def _raw_send() -> None:
+        app = create_seller_app(paths, "greenleaf", broker_port=port, epoch=epoch)
+        runner = await _serve(paths, app, "greenleaf", port + 1)
+        keys = load_role_keys(paths, "buyer")["greenleaf"]
+        ctx = build_client_ssl_context(paths, "greenleaf")
+        try:
+            async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ctx)) as session:
+                for raw_body in (
+                    {"offer_id": "G3", "revision": 1, "mode": "organic", "format": "grocery_basket",
+                     "basket": {"week": 5, "items": ["spinach"], "total": 10}},
+                    {"offer_id": "G3", "revision": 1, "mode": "organic", "format": "grocery_basket",
+                     "credits": 10, "basket": {"week": 2, "items": ["spinach"], "total": 10}},
+                ):
+                    hdr = _make_header(seller="greenleaf", direction="order", epoch=epoch)
+                    nonce = os.urandom(12)
+                    pt = json.dumps(raw_body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ct = AESGCM(keys["order"]).encrypt(nonce, pt, canonical_aad(hdr))
+                    env = {
+                        "header": hdr,
+                        "nonce": base64.b64encode(nonce).decode("ascii"),
+                        "ciphertext": base64.b64encode(ct).decode("ascii"),
+                    }
+                    async with session.post(
+                        f"https://127.0.0.1:{port + 1}/a2a",
+                        json=wrap_a2a_request(env),
+                        headers={"A2A-Version": "1.0", "A2A-Extensions": EXTENSION_URI},
+                    ) as resp:
+                        assert resp.status == 400
+                        data = await resp.json()
+                        assert data["error"]["reason"] == "invalid_order_body"
+            assert app[STATS_KEY]["orders_rejected"] == 2
+            assert app[STATS_KEY]["orders_ok"] == 0
+            assert app[STATS_KEY]["orders_declined"] == 0
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(_raw_send())

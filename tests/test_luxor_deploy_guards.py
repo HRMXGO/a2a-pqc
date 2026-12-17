@@ -308,7 +308,7 @@ def test_switch_run_refuses_unbuilt_or_corrected_protected_run(tmp_path: Path) -
     conf = _write_conf(home, "START_CMD=exec\\ python\\ -m\\ market\\ serve\nAPP_EXTRA_ENV=MARKET_RUN=stage\n")
     _ready(home / "state" / "demo", expected_rule_count=2, build_checkpoint_id="CP1")  # corrected demo
     r = _deploy(cli, home, "switch-run", "demo")
-    assert r.returncode != 0 and "already holds a correction (F1 or F2)" in r.stderr
+    assert r.returncode != 0 and "already holds a correction (F1, F2 or F3)" in r.stderr
     r = _deploy(cli, home, "switch-run", "rehearsal")  # never loaded
     assert r.returncode != 0 and "not loaded and built" in r.stderr
     assert "APP_EXTRA_ENV=MARKET_RUN=stage" in conf.read_text()  # served run unchanged
@@ -401,7 +401,7 @@ def test_switch_run_refuses_protected_run_with_f2_correction(tmp_path: Path) -> 
     _ready(home / "state" / "demo3", expected_rule_count=1, build_checkpoint_id="CP1",
            contract_offers_dataset_id="x", contract_rules_dataset_id="y", contract_expected_rule_count=2)
     r = _deploy(cli, home, "switch-run", "demo3")
-    assert r.returncode != 0 and "already holds a correction (F1 or F2)" in r.stderr
+    assert r.returncode != 0 and "already holds a correction (F1, F2 or F3)" in r.stderr
     assert "APP_EXTRA_ENV=MARKET_RUN=demo2" in conf.read_text()
 
 
@@ -506,3 +506,187 @@ def test_verifier_chat_page_text_and_intent_parser_steps(verifier: Any, monkeypa
     assert verifier.main([prot, url, "chat:I need captions:Cedar"]) == 1
     # Every check above is read-only: nothing but GETs and chat messages was sent.
     assert {p for m, p in _FakeClient.calls if m == "POST"} == {"/api/chat"}
+
+
+# ---------- Grocery deploy guards (SD7, I13, F4 / AC-7) ----------
+
+
+def test_run_state_reports_grocery_fields_after_checkpoint_and_f3_corrected(tmp_path: Path) -> None:
+    import json
+
+    state = tmp_path / "state"
+    (tmp_path / "app" / "data").mkdir(parents=True)
+    (tmp_path / "app" / "data" / "contracts.txt").write_text("C1\n")
+    (tmp_path / "app" / "data" / "groceries.txt").write_text("G1\n")
+    _ready(
+        state / "g1",
+        expected_rule_count=1,
+        build_checkpoint_id="CP1",
+        contract_offers_dataset_id="c1",
+        contract_rules_dataset_id="c2",
+        contract_expected_rule_count=1,
+        grocery_offers_dataset_id="g1",
+        grocery_rules_dataset_id="g2",
+        grocery_expected_rule_count=1,
+    )
+    (state / "g1" / "groceries_loading.json").write_text("{}")
+    (state / "g1" / "grocery_orders.json").write_text(json.dumps({"delivered": 2, "last_items": ["spinach"]}))
+
+    _ready(
+        state / "g2",
+        expected_rule_count=1,
+        build_checkpoint_id="CP1",
+        grocery_offers_dataset_id="g3",
+        grocery_rules_dataset_id="g4",
+        grocery_expected_rule_count=2,
+    )
+
+    out1 = _remote(tmp_path, "run-state", "g1").stdout.strip()
+    assert "contract_rules=1 corrected=0 checkpoint=CP1 " in out1  # SD7: existing prefix unchanged
+    after_cp = out1.split("checkpoint=CP1 ", 1)[1]
+    assert after_cp == "groceries_available=1 groceries_attempted=1 groceries=1 grocery_rules=1 grocery_delivered=2"
+
+    out2 = _remote(tmp_path, "run-state", "g2").stdout.strip()
+    assert "corrected=1 checkpoint=CP1 " in out2  # F3 alone counts as corrected
+    assert "grocery_rules=2 grocery_delivered=0" in out2
+
+
+def test_switch_run_refuses_protected_run_with_f3_or_grocery_deliveries(tmp_path: Path) -> None:
+    import json
+
+    home, cli = _fake_luxor(tmp_path)
+    conf = _write_conf(
+        home,
+        "START_CMD=exec\\ python\\ -m\\ market\\ serve\n"
+        "APP_EXTRA_ENV=MARKET_RUN=stage\n"
+        "PROTECTED_RUNS=demo\\ demo5\n",
+    )
+    _ready(
+        home / "state" / "demo",
+        expected_rule_count=1,
+        build_checkpoint_id="CP1",
+        grocery_offers_dataset_id="go",
+        grocery_rules_dataset_id="gr",
+        grocery_expected_rule_count=2,
+    )
+    r1 = _deploy(cli, home, "switch-run", "demo")
+    assert r1.returncode != 0 and "already holds a correction (F1, F2 or F3)" in r1.stderr
+
+    _ready(
+        home / "state" / "demo5",
+        expected_rule_count=1,
+        build_checkpoint_id="CP1",
+        grocery_offers_dataset_id="go",
+        grocery_rules_dataset_id="gr",
+        grocery_expected_rule_count=1,
+    )
+    (home / "state" / "demo5" / "grocery_orders.json").write_text(json.dumps({"delivered": 1, "last_items": ["spinach"]}))
+    r2 = _deploy(cli, home, "switch-run", "demo5")
+    assert r2.returncode != 0 and "grocery delivery" in r2.stderr and "week 1" in r2.stderr
+    assert "APP_EXTRA_ENV=MARKET_RUN=stage" in conf.read_text()
+
+
+def test_bootstrap_run_uses_demo_grocery_seed_for_protected_runs_and_loads_groceries(tmp_path: Path) -> None:
+    home, cli = _fake_luxor(tmp_path)
+    _write_conf(
+        home,
+        "START_CMD=exec\\ python\\ -m\\ market\\ serve\n"
+        "APP_EXTRA_ENV=MARKET_RUN=other\n"
+        "PROTECTED_RUNS=demo\n",
+    )
+    (home / "app" / "data").mkdir(parents=True)
+    (home / "app" / "data" / "contracts.txt").write_text("C1\n")
+    (home / "app" / "data" / "groceries.txt").write_text("G1\n")
+    (home / "venv" / "bin").mkdir(parents=True)
+    log_file = home / "calls.log"
+    py_shim = home / "venv" / "bin" / "python"
+    py_shim.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {log_file}\n")
+    py_shim.chmod(0o755)
+
+    r_demo = _deploy(cli, home, "bootstrap-run", "demo")
+    assert r_demo.returncode == 0, r_demo.stdout + r_demo.stderr
+    demo_cmds = log_file.read_text().splitlines()
+    assert "-m market --run demo init --grocery-seed demo" in demo_cmds
+    assert "-m market --run demo --json load-groceries" in demo_cmds
+    assert demo_cmds.index("-m market --run demo --json load-groceries") < demo_cmds.index(
+        "-m market --run demo --json load-build"
+    )
+
+    log_file.write_text("")
+    r_stage = _deploy(cli, home, "bootstrap-run", "stage")
+    assert r_stage.returncode == 0, r_stage.stdout + r_stage.stderr
+    stage_cmds = log_file.read_text().splitlines()
+    assert "-m market --run stage init" in stage_cmds
+    assert not any("--grocery-seed demo" in cmd for cmd in stage_cmds)
+    assert "-m market --run stage --json load-groceries" in stage_cmds
+
+
+class _GroceryVerifyClient(_FakeClient):
+    BUY_BODIES: list[Any] = []
+    GROCERY_OFFERS = [
+        {
+            "seller_name": "Corner",
+            "seller_id": "corner",
+            "record_id": "G1",
+            "mode": "conventional",
+            "deliverable_kind": "grocery_basket",
+            "quote": {"week": 1, "total": 45},
+            "eligible": True,
+            "selected": True,
+        },
+        {
+            "seller_name": "Greenleaf",
+            "seller_id": "greenleaf",
+            "record_id": "G3",
+            "mode": "organic",
+            "deliverable_kind": "grocery_basket",
+            "quote": {"week": 1, "total": 55},
+            "eligible": True,
+        },
+    ]
+
+    def req(self, method: str, path: str, body: Any = None, auth: bool = True) -> Any:
+        _FakeClient.calls.append((method, path))
+        if path == "/api/ask":
+            if body and "grocer" in body.get("query", "").lower():
+                return 200, {}, {"status": "selected", "decision": {"product": "groceries", "offers": self.GROCERY_OFFERS}}, 1.0
+            return 200, {}, {"status": "selected", "decision": {"product": "captions", "offers": _SearchClient.OFFERS}}, 1.0
+        if path == "/api/chat":
+            return 200, {}, {
+                "status": "selected",
+                "decision": {"product": "groceries", "offers": self.GROCERY_OFFERS},
+                "chat": {"status": "search", "intent": {"parser": {"name": "keywords", "label": "Keyword rules", "latency_ms": 0.1}}},
+            }, 1.0
+        if path == "/api/buy":
+            _GroceryVerifyClient.BUY_BODIES.append(body)
+            seller = "Corner" if body.get("offer_id") == "G1" else "Mint"
+            return 200, {}, {"status": "selected", "decision": {"selected": {"seller_name": seller}}}, 1.0
+        return super().req(method, path, body, auth)
+
+
+def test_verifier_grocery_purchase_guard_and_shown_offers(verifier: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(verifier, "Client", _GroceryVerifyClient)
+    url = "https://caption-desk-demo.example"
+
+    shown = verifier.shown_offers(_GroceryVerifyClient.GROCERY_OFFERS)
+    assert "$45 week=1" in shown and "$55 week=1" in shown and "cr" not in shown
+
+    # F4 / AC-7: grocery purchase on protected run refused with exit 3 before any POST /api/buy (even with --allow-writes).
+    _FakeClient.run = "demo"
+    _FakeClient.calls = []
+    _GroceryVerifyClient.BUY_BODIES = []
+    assert verifier.main(["--allow-writes", url, "purchase:groceries:Corner"]) == 3
+    assert _GroceryVerifyClient.BUY_BODIES == []
+
+    # Read-only grocery chat and caption purchase still pass on protected run.
+    assert verifier.main([url, "chat:Veggies and fruit for the week, under $60:Corner"]) == 0
+    assert verifier.main([url, "purchase:captions:Mint"]) == 0
+    assert _GroceryVerifyClient.BUY_BODIES == [{"query": "captions", "offer_id": "M1"}]
+
+    # On non-protected run, grocery purchase requires --allow-writes, and with it sends week & total.
+    _FakeClient.run = "stage"
+    _GroceryVerifyClient.BUY_BODIES = []
+    assert verifier.main([url, "purchase:groceries:Corner"]) == 3
+    assert _GroceryVerifyClient.BUY_BODIES == []
+    assert verifier.main(["--allow-writes", url, "purchase:groceries:Corner"]) == 0
+    assert _GroceryVerifyClient.BUY_BODIES == [{"query": "groceries", "offer_id": "G1", "week": 1, "total": 45}]

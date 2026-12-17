@@ -1,0 +1,6 @@
+G1 Corner offers conventional groceries, 4.2 miles away, delivery 7 dollars.
+G2 Greenleaf offers conventional groceries, 1.1 miles away, delivery 3 dollars.
+G3 Greenleaf offers organic groceries, 1.1 miles away, delivery 3 dollars.
+G4 Harvest offers organic groceries, 2.5 miles away, delivery 5 dollars.
+G5 Valley offers organic groceries, 9.8 miles away, delivery 14 dollars.
+B3 Harbor needs conventional or organic groceries within 60 dollars a week, delivery included.

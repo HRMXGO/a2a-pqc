@@ -150,11 +150,26 @@ span[role="img"][aria-label="LightHouse"] { white-space: nowrap; }
 }
 .company-head > span[data-tone="0"] { color: #5342a1; background: #eeeaff; }
 .company-head > span[data-tone="3"] { color: #854719; background: #ffefda; }
+.company-head > img.logo {
+  width: 2.2rem;
+  height: 2.2rem;
+  flex: none;
+  display: block;
+  border-radius: .55rem;
+}
 .company-head h3 { flex: 1; }
 .company-head button { font-size: .91rem; font-weight: 500; min-height: 2.4rem; }
 .company-head button::after { content: "+"; font-size: 1.2rem; }
 .company-head [aria-expanded="true"]::after { content: "−"; }
 .agent-card { padding: .6rem 0 1rem; overflow-wrap: anywhere; font-size: .95rem; }
+.agent-card-head { display: flex; align-items: center; gap: .55rem; margin-bottom: .35rem; }
+.agent-card-head > img.logo, #caption-title > img.logo {
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  display: block;
+  border-radius: .45rem;
+}
 .agent-card p + p { margin-top: .4rem; }
 .tier {
   display: grid;
@@ -305,6 +320,13 @@ dd { margin: 0; font-weight: 600; text-align: right; }
 #findings .risk-high { color: #a3221a; }
 #findings .risk-medium { color: var(--rust); }
 #findings .risk-low { color: var(--green); }
+#basket-lines { width: 100%; border-collapse: collapse; font-size: .95rem; }
+#basket-lines caption { text-align: left; color: var(--muted); padding-bottom: .4rem; }
+#basket-lines th, #basket-lines td { text-align: left; padding: .45rem .5rem; border-top: 1px solid var(--line); }
+#basket-lines th:last-child, #basket-lines td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+#basket-lines thead th { font-size: .82rem; color: var(--muted); font-weight: 600; }
+#basket-lines tfoot th { font-weight: 500; color: var(--muted); }
+#basket-lines .basket-total th, #basket-lines .basket-total td { font-weight: 700; color: var(--ink); }
 
 .proof { margin: 1.3rem 0; padding: 0; overflow-wrap: anywhere; }
 summary { cursor: pointer; list-style: none; font-weight: 600; }
@@ -351,6 +373,7 @@ summary:hover { color: var(--blue); }
   .company { padding-block: .35rem; }
   .company-head { padding: 0 0 .25rem; }
   .company-head > span { width: 1.8rem; height: 1.8rem; font-size: 1rem; }
+  .company-head > img.logo { width: 1.8rem; height: 1.8rem; }
   .tier, .tier label, .tier button { min-height: 2.55rem; }
   #choice-info, #test-hint { margin: .45rem 0 .7rem; }
   dl { margin-top: .65rem; }
@@ -389,6 +412,7 @@ summary:hover { color: var(--blue); }
   .company { padding: .5rem .8rem; }
   .company-head { gap: .55rem; }
   .company-head > span { width: 1.85rem; height: 1.85rem; font-size: 1rem; }
+  .company-head > img.logo { width: 1.85rem; height: 1.85rem; }
   .company-head h3 { font-size: 1.03rem; }
   .company-head button { font-size: .855rem; gap: .2rem; }
   .tier { grid-template-columns: 1fr; padding: .38rem .5rem; }

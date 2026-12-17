@@ -42,12 +42,21 @@ CHALLENGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 MAX_TRANSCRIPT_CHARS = 300
 
 # How Harbor says each tier, and the words that count as naming it.
-TIER_SPOKEN = {"speakers": "speaker names", "basic": "basic captions", "scan": "quick scan", "full": "full review"}
+TIER_SPOKEN = {
+    "speakers": "speaker names",
+    "basic": "basic captions",
+    "scan": "quick scan",
+    "full": "full review",
+    "organic": "organic",
+    "conventional": "conventional",
+}
 TIER_WORDS: dict[str, tuple[str, ...]] = {
     "speakers": ("speaker names", "speaker name", "speakers", "speaker labels", "with names"),
     "basic": ("basic",),
     "scan": ("quick scan", "quick risk scan", "risk scan", "quick"),
     "full": ("full review", "full clause review", "full clause", "full"),
+    "organic": ("organic",),
+    "conventional": ("conventional",),
 }
 
 _ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -71,6 +80,10 @@ def say_number(value: int) -> str:
 
 def say_credits(value: int) -> str:
     return f"{say_number(value)} credit{'' if value == 1 else 's'}"
+
+
+def say_dollars(value: int) -> str:
+    return f"{say_number(value)} dollar{'' if value == 1 else 's'}"
 
 
 def _normalize(text: str) -> str:
@@ -119,6 +132,15 @@ def spoken_reply(chat: Mapping[str, Any], data: Mapping[str, Any] | None = None)
         pick = data["decision"].get("selected")
         if not sellers:
             parts = ["No seller offers that right now."]
+        elif pick and (pick.get("deliverable_kind") == "grocery_basket" or "quote" in pick):
+            q = pick["quote"]
+            n = len(q["items"])
+            m = n + len(q.get("missing") or ())
+            company = pick.get("company") or pick["seller_name"]
+            parts = [
+                count,
+                f"{company} fits best: {n} of {m} items, {say_dollars(int(q['total']))} delivered. Should I buy it?",
+            ]
         elif pick:
             parts = [count, f"{pick['seller_name']} fits best at {say_credits(int(pick['credits']))}. Should I buy it?"]
         else:
@@ -174,20 +196,30 @@ class Binding:
     session_id: str
     offer_id: str
     seller_id: str
-    seller: str  # "Pine"
-    tier: str  # mode: speakers, basic, scan or full
-    credits: int
+    seller: str  # "Pine" or "Greenleaf"
+    tier: str  # mode: speakers, basic, scan, full, organic or conventional
+    price: int
     query: str
     budget: int | None = None
     exclude: tuple[str, ...] = ()
+    currency: str = "credits"  # "credits" or "usd"
+    week: int | None = None
+    items: tuple[str, ...] = ()
+    line: str | None = None
+
+    @property
+    def credits(self) -> int:
+        return self.price
 
     @property
     def prompt(self) -> str:
-        return f"To confirm, say: buy {self.seller}, {TIER_SPOKEN[self.tier]}, {say_credits(self.credits)}."
+        spoken_price = say_dollars(self.price) if self.currency == "usd" else say_credits(self.price)
+        return f"To confirm, say: buy {self.seller}, {TIER_SPOKEN[self.tier]}, {spoken_price}."
 
     @property
     def phrase(self) -> str:
-        return f"buy {self.seller}, {TIER_SPOKEN[self.tier]}, {self.credits} credit{'' if self.credits == 1 else 's'}"
+        unit = f"dollar{'' if self.price == 1 else 's'}" if self.currency == "usd" else f"credit{'' if self.price == 1 else 's'}"
+        return f"buy {self.seller}, {TIER_SPOKEN[self.tier]}, {self.price} {unit}"
 
 
 @dataclass(frozen=True)
@@ -217,8 +249,12 @@ def match_confirmation(transcript: str, binding: Binding, seller_names: Mapping[
     # "speaker names" also contains no other tier word; "quick" and "full" must not both appear.
     if tiers != {binding.tier}:
         return Verdict(False, "wrong_tier", f"That didn't match the tier, {TIER_SPOKEN[binding.tier]}. Nothing was bought.")
-    if set(numbers) != {binding.credits}:
-        return Verdict(False, "wrong_price", f"That didn't match the price of {binding.credits} credits. Nothing was bought.")
+    if set(numbers) != {binding.price}:
+        if binding.currency == "usd":
+            unit = f"dollar{'' if binding.price == 1 else 's'}"
+        else:
+            unit = f"credit{'' if binding.price == 1 else 's'}"
+        return Verdict(False, "wrong_price", f"That didn't match the price of {binding.price} {unit}. Nothing was bought.")
     return Verdict(True, "match", "Confirmed.")
 
 
@@ -337,5 +373,7 @@ class VoiceGuard:
             self._live.pop(cid, None)
 
 
-def receipt(seller: str, credits: int) -> str:
-    return f"Bought {seller}, {credits} credit{'' if credits == 1 else 's'}."
+def receipt(seller: str, amount: int, *, currency: str = "credits") -> str:
+    if currency == "usd":
+        return f"Bought {seller}, {amount} dollar{'' if amount == 1 else 's'} delivered."
+    return f"Bought {seller}, {amount} credit{'' if amount == 1 else 's'}."

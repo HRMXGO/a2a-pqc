@@ -240,3 +240,36 @@ def test_memory_lines_name_the_layer_and_say_when_a_write_failed() -> None:
         "That was already in LightHouse's long-term memory.",
         "I couldn't save that to long-term memory.",
     ]
+
+
+def test_grocery_voice_binding_matching_and_spoken_reply() -> None:
+    greenleaf = Binding(
+        "chat-a", "G3", "greenleaf", "Greenleaf", "organic", 55, "groceries",
+        60, (), "usd", 2, ("spinach", "avocados"), "organic",
+    )
+    assert greenleaf.prompt == "To confirm, say: buy Greenleaf, organic, fifty five dollars."
+    assert greenleaf.phrase == "buy Greenleaf, organic, 55 dollars"
+    assert receipt("Greenleaf", 55, currency="usd") == "Bought Greenleaf, 55 dollars delivered."
+    assert receipt("Corner", 1, currency="usd") == "Bought Corner, 1 dollar delivered."
+
+    assert match_confirmation("buy Greenleaf, organic, fifty five dollars", greenleaf, SELLER_NAMES).ok
+    assert match_confirmation("buy greenleaf organic 55", greenleaf, SELLER_NAMES).ok
+    assert _code("yes", greenleaf) == "bare_yes"
+    assert _code("buy Greenleaf, conventional, 55", greenleaf) == "wrong_tier"
+    wrong_p = match_confirmation("buy Greenleaf, organic, 50 dollars", greenleaf, SELLER_NAMES)
+    assert wrong_p.code == "wrong_price" and "55 dollars" in wrong_p.message and "credit" not in wrong_p.message.casefold()
+    assert _code("buy Harvest, organic, 55", greenleaf) == "wrong_seller"
+
+    pick = {
+        "seller_id": "greenleaf",
+        "seller_name": "Greenleaf",
+        "company": "Greenleaf Market",
+        "deliverable_kind": "grocery_basket",
+        "quote": {"week": 2, "items": ["a"] * 8, "missing": [], "total": 55},
+    }
+    spoken = spoken_reply(
+        {"status": "search"},
+        {"decision": {"offers": [{"seller_id": s} for s in ("corner", "greenleaf", "harvest", "valley")], "selected": pick}},
+    )
+    assert spoken == "I found four sellers. Greenleaf Market fits best: 8 of 8 items, fifty five dollars delivered. Should I buy it?"
+    assert "credit" not in spoken.casefold()

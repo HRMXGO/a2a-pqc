@@ -23,6 +23,7 @@ from market.wire import (
     EXTENSION_URI,
     MAX_WIRE_BYTES,
     SUITE_ID,
+    TLS_LEAF_ROLES,
     WireError,
     _generate_self_signed_leaf,
     build_client_ssl_context,
@@ -44,7 +45,7 @@ from market.wire import (
     wrap_a2a_response,
 )
 
-ROLES = ("broker", "mint", "pine", "oak", "cedar", "willow")
+ROLES = TLS_LEAF_ROLES
 
 
 def _paths(tmp_path: Path, run: str = "t5fix") -> RunPaths:

@@ -19,10 +19,10 @@ class El {
     this._text = "";
     this.childNodes = [];
     this.dataset = {};
-    this.attrs = {};
+    this.attrs = { ...attrs };
     this.listeners = {};
-    this.className = "";
-    this._classes = new Set();
+    this.className = attrs.class ?? "";
+    this._classes = new Set(this.className ? this.className.split(/\s+/) : []);
   }
   get textContent() {
     return this._text + this.childNodes.map((c) => c.textContent).join("");
@@ -151,13 +151,57 @@ const search = async (words) => {
   await idle();
 };
 
-if (scenario === "pins" || scenario === "teach") {
+if (scenario === "pins" || scenario === "teach" || scenario === "grocery" || scenario === "grocery_unscored") {
   // The conversation id lives in this tab's sessionStorage.
   const store = new Map();
   globalThis.sessionStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
     removeItem: (k) => store.delete(k),
+  };
+}
+
+const downloads = [];
+const spokenLines = [];
+let fakeRec = null;
+if (scenario === "grocery") {
+  // Capture blob downloads created by #btn-download (V2a).
+  const origCreateElement = document.createElement;
+  const blobs = new Map();
+  let blobSeq = 0;
+  globalThis.URL.createObjectURL = (blob) => {
+    const url = `blob:test/${++blobSeq}`;
+    blobs.set(url, blob);
+    return url;
+  };
+  globalThis.URL.revokeObjectURL = () => {};
+  document.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    if (tag.toLowerCase() === "a") {
+      el.click = () => {
+        const blob = blobs.get(el.href);
+        downloads.push({ download: el.download, type: blob?.type ?? null, blob });
+      };
+    }
+    return el;
+  };
+  // Load voice.js with deterministic fake Web Speech APIs to exercise §18.3 voice handlers.
+  const voicePath = jsPath.replace(/app\.js$/, "voice.js");
+  vm.runInThisContext(readFileSync(voicePath, "utf8"), { filename: "voice.js" });
+  globalThis.SpeechRecognition = class FakeRecognition {
+    constructor() { fakeRec = this; }
+    start() {}
+    abort() { this.onend?.(); }
+  };
+  globalThis.SpeechSynthesisUtterance = class FakeUtterance {
+    constructor(t) { this.text = t; }
+  };
+  globalThis.speechSynthesis = {
+    cancel() {},
+    speak(u) {
+      spokenLines.push({ text: u.text, muted: byId("voice-state").dataset.state === "muted" });
+      setTimeout(() => u.onend?.(), 5);
+    },
   };
 }
 vm.runInThisContext(readFileSync(jsPath, "utf8"), { filename: "app.js" });
@@ -231,6 +275,187 @@ if (scenario === "teach") {
   button("Unpin").click();
   await until(() => !button("Unpin"), "unpinned");
   out.steps.unpinned = { log: lines().slice(-2), notes: notes() };
+} else if (scenario === "grocery_unscored") {
+  const catalogSnapshot = () => byId("catalog").children.map((card) => {
+    const head = card.children[0];
+    const profile = card.children[1];
+    const tiers = card.children.slice(2);
+    const headImgs = nodesOf(head).filter((n) => n.tagName === "IMG").map((n) => ({ src: n.getAttribute("src"), alt: n.getAttribute("alt"), cls: n.className }));
+    const headSpans = head.children.filter((n) => n.tagName === "SPAN").map((n) => n.textContent);
+    const cardImgs = nodesOf(profile).filter((n) => n.tagName === "IMG").map((n) => ({ src: n.getAttribute("src"), alt: n.getAttribute("alt"), cls: n.className }));
+    return {
+      company: head.children.find((n) => n.tagName === "H3")?.textContent ?? "",
+      head_imgs: headImgs,
+      head_initials: headSpans,
+      card_imgs: cardImgs,
+      tiers: tiers.map((t) => t.textContent),
+    };
+  });
+  byId("query").value = "groceries";
+  byId("search-form").dispatch("submit");
+  await titled("4 demo sellers online");
+  await idle();
+  out.steps.unscored = {
+    title: text("task-title"),
+    explanation: text("explanation"),
+    headline: text("headline"),
+    style_label: byId("style-label").textContent,
+    budget_label: byId("budget-label").textContent,
+    rule: text("rule"),
+    cards: catalogSnapshot(),
+  };
+} else if (scenario === "grocery") {
+  const catalogSnapshot = () => byId("catalog").children.map((card) => {
+    const head = card.children[0];
+    const profile = card.children[1];
+    const tiers = card.children.slice(2);
+    const headImgs = nodesOf(head).filter((n) => n.tagName === "IMG").map((n) => ({ src: n.getAttribute("src"), alt: n.getAttribute("alt"), cls: n.className }));
+    const headSpans = head.children.filter((n) => n.tagName === "SPAN").map((n) => n.textContent);
+    const cardImgs = nodesOf(profile).filter((n) => n.tagName === "IMG").map((n) => ({ src: n.getAttribute("src"), alt: n.getAttribute("alt"), cls: n.className }));
+    return {
+      company: head.children.find((n) => n.tagName === "H3")?.textContent ?? "",
+      head_imgs: headImgs,
+      head_initials: headSpans,
+      card_imgs: cardImgs,
+      tiers: tiers.map((t) => ({
+        text: t.textContent,
+        rejected: t.classList.contains("rejected"),
+        reason: t.children.find((c) => c.className === "reason")?.textContent ?? null,
+      })),
+    };
+  });
+  const receiptSnapshot = () => ({
+    visible: !byId("captions").hidden && !byId("basket").hidden,
+    heading: text("caption-heading"),
+    info: text("caption-info"),
+    icon_hidden: byId("caption-icon").hidden,
+    logo_hidden: byId("receipt-logo").hidden,
+    logo_src: byId("receipt-logo").getAttribute("src"),
+    logo_alt: byId("receipt-logo").getAttribute("alt"),
+    download_label: text("download-label"),
+    body_rows: rows("basket-body"),
+    foot_rows: rows("basket-foot"),
+    protection: text("protection"),
+  });
+
+  // 1. Caption search keeps letter initials (no logos).
+  await search("captions");
+  out.steps.captions = { cards: catalogSnapshot() };
+
+  // 2. Clarify includes Groceries; clicking "Something else" exercises V3 not_offered text.
+  send("book me a hotel room");
+  await titled("💡House has a question");
+  await idle();
+  const clarifyButtons = nodesOf(byId("chat-options")).filter((n) => n.tagName === "BUTTON");
+  out.steps.clarify_options = clarifyButtons.map((b) => b.textContent);
+  clarifyButtons.find((b) => b.textContent === "Something else").click();
+  await titled("No seller offers that here");
+  await idle();
+  out.steps.not_offered = { title: text("task-title"), explanation: text("explanation") };
+
+  // 3. Week 1 grocery chat: "Veggies and fruit for the week, under $60"
+  send("Veggies and fruit for the week, under $60");
+  await titled("💡House recommends Corner Fresh");
+  await idle();
+  out.steps.week1 = {
+    title: text("task-title"),
+    explanation: text("explanation"),
+    headline: text("headline"),
+    description: text("description"),
+    choice_info: text("choice-info"),
+    buy_button: text("btn-buy"),
+    budget_label: byId("budget-label").textContent,
+    memory: memory(),
+    cards: catalogSnapshot(),
+    chat_tail: lines().slice(-2),
+  };
+
+  // 4. Tap Buy (SD2 week/total) + V2a download receipt.
+  byId("btn-buy").click();
+  await titled("💡House ordered from Corner Fresh for $45");
+  await idle();
+  const week1Receipt = receiptSnapshot();
+  byId("btn-download").click();
+  const dl = downloads.pop();
+  const dlText = dl?.blob ? await dl.blob.text() : null;
+  out.steps.week1_bought = {
+    title: text("task-title"),
+    explanation: text("explanation"),
+    receipt: week1Receipt,
+    download: { filename: dl?.download ?? null, type: dl?.type ?? null, text: dlText, status: text("download-label") },
+  };
+
+  // 5. V2b: restart right after purchase (searched == "", product == "groceries") falls back to "groceries".
+  const callsBeforePostBuyRestart = calls.length;
+  byId("btn-restart").click();
+  await until(() => (text("process-change") || "").startsWith("Restart"), "restart after purchase");
+  await idle();
+  out.steps.restart_after_buy = {
+    title: text("task-title"),
+    explanation: text("explanation"),
+    ask_calls: calls.slice(callsBeforePostBuyRestart).filter((c) => c.path === "/api/ask").map((c) => c.body),
+  };
+
+  // 6. Teach organic rule permanently, open new conversation, run Week 2 8-item search.
+  send("From now on, my groceries need to be organic.");
+  await until(() => button("Make this a permanent rule"), "organic note");
+  await idle();
+  button("Make this a permanent rule").click();
+  await until(() => button("Unpin"), "organic pin");
+  await idle();
+  byId("btn-new-chat").click();
+  await until(() => lines().some((l) => l.includes("I remember:")), "grocery greeting");
+  await idle();
+  out.steps.greeting = { log: lines() };
+
+  send("Same list, plus avocados. Under $60.");
+  await titled("💡House recommends Greenleaf Market");
+  await idle();
+  out.steps.week2 = {
+    title: text("task-title"),
+    explanation: text("explanation"),
+    budget_label: byId("budget-label").textContent,
+    memory: memory(),
+    cards: catalogSnapshot(),
+    chat_tail: lines().slice(-2),
+  };
+
+  // 7. V2b: restart with active Week 2 narrowing preserves items, budget, line on /api/ask.
+  const callsBeforeWeek2Restart = calls.length;
+  byId("btn-restart").click();
+  await until(() => calls.slice(callsBeforeWeek2Restart).some((c) => c.path === "/api/chat/resume"), "week2 restart resume");
+  await idle();
+  out.steps.restart_week2 = {
+    ask_calls: calls.slice(callsBeforeWeek2Restart).filter((c) => c.path === "/api/ask").map((c) => c.body),
+    title: text("task-title"),
+    explanation: text("explanation"),
+  };
+
+  // 8. §18.3 voice challenge + confirm on Week 2 Greenleaf organic ($55) using real voice.js loop.
+  const speak = async (utterance) => {
+    fakeRec.onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: utterance } }],
+    });
+  };
+  byId("btn-voice").click();
+  await until(() => byId("voice-state").dataset.state === "listening", "voice listening");
+  const callsBeforeVoice = calls.length;
+  await speak("yes");
+  await until(() => calls.slice(callsBeforeVoice).some((c) => c.path === "/api/voice/challenge"), "voice challenge");
+  await until(() => byId("voice-state").dataset.state === "listening", "voice listening after muted read-back");
+  await speak("buy Greenleaf, organic, fifty five dollars");
+  await titled("💡House ordered from Greenleaf Market for $55");
+  await idle();
+  byId("btn-voice").click();
+  out.steps.voice_bought = {
+    title: text("task-title"),
+    explanation: text("explanation"),
+    receipt: receiptSnapshot(),
+    spoken: spokenLines,
+    voice_calls: calls.slice(callsBeforeVoice).filter((c) => c.path.startsWith("/api/voice/")).map((c) => ({ path: c.path, body: c.body })),
+    chat_tail: lines().slice(-3),
+  };
 }
 out.calls = calls.filter((c) => c.method === "POST").map((c) => ({ path: c.path, body: c.body }));
 console.log(JSON.stringify(out));

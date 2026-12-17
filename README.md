@@ -45,10 +45,29 @@ Search **contract review** and 💡House finds two more seller agents on the sam
 - **The correction** (`F2 v1 Harbor requires a full contract review within 6 credits for B2, saved 2026-12-15T17:02:00Z, from note <id>.`) goes into Cognee when you teach 💡House in the chat or by voice and tap **Make this a permanent rule** (see **Chat with 💡House**). Operators can also write it with `python -m market feedback full --cap 6` or `/api/feedback` (`{"product": "contract_review", "mode": "full", "cap": 6}`); the page never calls `/api/feedback`. Willow's full review (5 credits) then wins, also after **Restart 💡House**. A later rule is stored as `F2 v2` and replaces it; see **Rule history** below.
 - **Cut Cognee** refuses contract searches, purchases and corrections with no seller traffic. A run without contract memory lists the contract sellers but does not score them or let 💡House buy from them.
 
+## Third Product: Grocery Delivery (same marketplace)
+
+A2A SS Marketplace is **where buying and selling agents trade securely, whether your business is open or closed**. Your buying and selling agents work side by side: buy what you need, and earn from what you sell.
+
+Ask in the chat, by voice, or via search for **groceries** (`Veggies and fruit for the week, under $60`) and 💡House discovers four fictional grocery store selling agents on the same broker, exact Agent Card verification, TLS 1.3 and sealed AES-256-GCM path:
+
+| Store | Produce line | Distance | Delivery | Notes |
+|---|---|---:|---:|---|
+| **Corner Fresh** (`G1`) | Conventional | 4.2 mi | $7 | Neighborhood produce |
+| **Greenleaf Market** (`G2`, `G3`) | Conventional and organic | 1.1 mi | $3 | Both lines on one store |
+| **Harvest Co-op** (`G4`) | Organic | 2.5 mi | $5 | No avocados stocked |
+| **Valley Organics** (`G5`) | Organic | 9.8 mi | $14 | Lowest item prices, highest delivery |
+
+- **Decision order (deterministic, USD):** rules first (weekly dollar budget covering groceries + delivery; organic produce once taught) → **list match** (most requested items in stock) → **lowest delivered total** → **shortest distance**. Under the demo seed, Week 1 picks **Corner Fresh** (`7/7` items, `$38 + $7 = $45`). After teaching *"From now on, my groceries need to be organic."*, Week 2 (`Same list, plus avocados. Under $60.`) rejects Corner Fresh and Greenleaf conventional (`Not organic`), rejects Valley Organics (`Over budget: $63 > $60`), ranks Harvest Co-op behind on list match (`7/8 items: no avocados`, `$55`), and picks **Greenleaf Market** organic (`8/8` items, `$52 + $3 = $55`).
+- **4-week static flyer & per-run seed:** each grocery seller's Agent Card publishes a deterministic 4-week flyer derived from `grocery_seed` in the run's write-once `crypto_manifest.json` (`python -m market init --grocery-seed demo` replays the demo script; otherwise `init` picks a random 16-hex seed so stock and prices vary per run). `week = delivered % 4 + 1`, tracked in `<run>/grocery_orders.json` (mode `0600`) and advanced only after a verified sealed receipt. Before sealing an order, the buyer worker re-checks the shown `week` and `total`, the seller re-prices from its own flyer, and the buyer verifies the returned receipt basket line for line.
+- **Scoped directory:** to avoid regressing search latency as seller count grows from 5 to 9, `BuyerService` pre-matches candidate sellers statically from `SELLER_REGISTRY` and calls `GET /directory?sellers=…` so caption, contract and grocery searches fetch only their matching sellers' live cards (and unmatched queries make zero network calls).
+- **Grocery memory (`F3`):** `data/groceries.txt` seeds `grocery_offers_v1` (`G1`–`G5`) and `grocery_rules_v1` (`B3 Harbor needs conventional or organic groceries within 60 dollars a week, delivery included.`) via `python -m market load-groceries`. Teaching *"From now on, my groceries need to be organic."* creates a session note, then **Make this a permanent rule** writes `F3 v1` with your words kept in `harbor-rule-reasons` and pins it so new conversations greet with `"I remember: organic produce, $60 budget."`. Unpinning writes `F3 v2` back to the brief while preserving history.
+- **Buying by tap or by confirmed voice read-back:** grocery orders may be confirmed by tapping **Buy** or by voice. Voice uses the existing muted read-back (`"To confirm, say: buy Greenleaf, organic, fifty five dollars."`), refuses bare `"yes"` (`bare_yes`), re-checks the shown week and total before sealing, and is capped by the $60 grocery budget rule in USD; the 10-credit voice ledger (`voice_spend.json`) stays credits-only and untouched.
+- **Store logos:** each grocery store ships an original, static `viewBox="0 0 48 48"` SVG mark under `market/static/logos/{corner,greenleaf,harvest,valley}.svg` (≤ 1.5 KB each, strict static primitive allowlist, served from `STATIC_ALLOWLIST` under the unchanged CSP `img-src 'self' data:`), shown in offer cards, Agent Card panels and receipts while caption and contract sellers keep letter initials.
 
 ### Rule history: the latest rule replaces the old one
 
-The user's rule: the latest rule replaces the old one, and the history is kept. Each product has one correction record, `F1` for captions and `F2` for contract review, and every rule you save becomes its next version in Cognee:
+The user's rule: the latest rule replaces the old one, and the history is kept. Each product has one correction record — `F1` for captions, `F2` for contract review, and `F3` for groceries — and every rule you save becomes its next version in Cognee:
 
 ```
 F1 v1 Harbor requires speakers WebVTT within 5 credits for B1, saved 2026-12-15T17:02:00Z.
@@ -56,8 +75,8 @@ F1 v2 Harbor requires basic WebVTT within 4 credits for B1, replacing v1, saved 
 F2 v1 Harbor requires a full contract review within 6 credits for B2, saved 2026-12-15T17:02:00Z, from note 0b7c4a1e-2f3d-4e5f-8a9b-0c1d2e3f4a5b.
 ```
 
-- **The latest version is the rule 💡House follows.** The brief (`B1`, `B2`) stays the base, and its cap is the ceiling for every version. A version may choose either level: `speakers` or `basic` for captions, `full` or `scan` (written `quick`) for contract review.
-- **The history stays in Cognee and is checked on every recall.** `ready.json` counts the brief plus every version (`expected_rule_count`, `contract_expected_rule_count`, 1 to 21). Recall must return exactly `v1` to `vN`, each naming the version it replaces, saved in time order and within the brief's cap; a missing, extra, conflicting or out-of-order version fails closed. A restarted buyer recalls the same history.
+- **The latest version is the rule 💡House follows.** The brief (`B1`, `B2`, `B3`) stays the base, and its cap is the ceiling for every version. A version may choose either level: `speakers` or `basic` for captions, `full` or `scan` (written `quick`) for contract review, and `organic` or `any` for groceries.
+- **The history stays in Cognee and is checked on every recall.** `ready.json` counts the brief plus every version (`expected_rule_count`, `contract_expected_rule_count`, `grocery_expected_rule_count`, 1 to 21). Recall must return exactly `v1` to `vN`, each naming the version it replaces, saved in time order and within the brief's cap; a missing, extra, conflicting or out-of-order version fails closed. A restarted buyer recalls the same history.
 - **Saving the rule 💡House already follows is a no-op**: nothing is written (`mutated: false`). Going back to an earlier rule writes a new version; history is never rewritten.
 - **The page shows the history** in **What 💡House remembers**, which is read-only: the rule 💡House follows, `Your correction v2 (replaced v1 from 17:02). History in Cognee: B2 · v1 17:02 · v2 17:05.`, and under **Rule history** every version, newest first, each with your own words when it was taught in the chat (see below). Times are shown in the browser's local time. There is no form: you change a rule only by teaching 💡House in the chat or by voice.
 - **Limits**: 20 versions per product per run (`too_many_corrections`, HTTP 409, nothing written). Records written before versioning (`F1 Harbor requires speakers WebVTT within 5 credits for B1.`, no version or time) still read as `v1`, so an existing run continues with `v2`.
@@ -80,7 +99,7 @@ Captions are unchanged. A search with no matching service (for example "boba tea
 
 Above the search box, the buyer can type a request in plain words, for example `I need captions with speaker names for my workshop, max 5 credits`. `POST /api/chat` (`market/intent.py`, `market/web.py`) reads it in three steps:
 
-1. **What you asked for.** With a `GEMINI_API_KEY`, Google's **Gemini Decision 2** (`gemini-decision-2`, Decisions API `v1beta`) answers five fixed multiple-choice questions, and each answer comes with a confidence: product (captions, contract review, not offered here, no product named), caption style (basic, speaker names, not mentioned), contract depth (quick scan, full review, not mentioned), whether the request should last (lasting, just this time, not stated) and what kind of statement it is (a rule or a preference). Without a key, or when the call fails, fixed keyword rules answer the same questions offline.
+1. **What you asked for.** With a `GEMINI_API_KEY`, Google's **Gemini Decision 2** (`gemini-decision-2`, Decisions API `v1beta`) answers five fixed multiple-choice questions, and each answer comes with a confidence: product (captions, contract review, groceries, not offered here, no product named), caption style (basic, speaker names, not mentioned), contract depth (quick scan, full review, not mentioned), whether the request should last (lasting, just this time, not stated) and what kind of statement it is (a rule or a preference). Without a key, or when the call fails, fixed keyword rules answer the same questions offline.
 2. **The budget and the sellers.** A deterministic number parser reads the budget (`max 5 credits`, `up to four credits`, `under 6 credits`, `≤ 5`). The model never reads numbers. Budgets are whole credits from 1 to 99; two different budgets or a fraction get a question instead. A deterministic name matcher reads sellers to leave out (`not Oak`, `skip Pine`, `never use Mint`) and to bring back (`Oak is fine again`), using only the names in the seller registry.
 3. **Ask or search.** If an answer 💡House needs is below **0.7** confidence, 💡House asks one clarifying question with quick-reply buttons instead of guessing, and contacts no seller. Otherwise it runs the existing search with a fixed query for that product and style, plus the budget.
 
@@ -205,8 +224,10 @@ Stop `serve` before running one-time CLI setup commands (`init`, `load`, `load-b
 
 ```bash
 export MARKET_RUN=practice
-python -m market init
+python -m market init --grocery-seed demo   # omit --grocery-seed for varied stock and prices
 python -m market load
+python -m market load-contracts
+python -m market load-groceries
 python -m market load-build
 python -m market ask
 python -m market serve
@@ -221,7 +242,7 @@ Type a request into **Chat with 💡House**, for example `I need captions with s
 CLI commands share the same buyer logic (`0` = selected/ok, `1` = error, `2` = refused `no_eligible_seller` or argparse usage):
 - `python -m market ask` — live Cognee recall, returned source IDs & ranking
 - `python -m market buy --launch-peers` — live Cognee recall + encrypted A2A order + validated WebVTT
-- `python -m market feedback speakers --cap 5` — for operators: store the next version of the caption rule (`F1 vN`) in `harbor_rules_v1`; `basic` also works, and `full` or `scan` store the contract review rule (`F2 vN`) in `contract_rules_v1`. Such a version names no note, so it shows no reason; the page never calls `/api/feedback`
+- `python -m market feedback speakers --cap 5` — for operators: store the next version of the caption rule (`F1 vN`) in `harbor_rules_v1`; `basic` also works, `full` or `scan` store the contract review rule (`F2 vN`) in `contract_rules_v1`, and `organic` or `any` store the grocery rule (`F3 vN`) in `grocery_rules_v1`. Such a version names no note, so it shows no reason; the page never calls `/api/feedback`
 - `python -m market ask-build` — recall the reviewed build decision checkpoint from `caption_build_v1`
 
 ## Verified Test, Security & Performance Evidence
@@ -238,13 +259,16 @@ git diff --check
 
 `tests/test_restart.py` makes paid live Cognee and Anthropic calls, so it is skipped unless `MARKET_LIVE_E2E=1` is set: a bare `pytest -q` stays offline. The live proof counts only when that command prints `1 passed`; `1 skipped` means the variable was not set and nothing was proved.
 
-- **Offline + multi-process loopback suite:** **651 passed, 1 skipped** (`tests/test_restart.py` gated by `MARKET_LIVE_E2E=1`), **95.19% total statement coverage** (every module `>= 90%`), **0 Bandit findings**, **`pip check` clean**, **`pip-audit` clean under documented 4-ID SCA exception**, **`DLT_USE_JSON=simplejson` verified** (`0` `dlt.common.json._orjson` imports, `1` `dlt.common.json._simplejson` import), and **Luxor deployment contract verified** (`tests/test_luxor_contract.py`, `tests/test_web_t7_fixes.py`).
+- **Offline + multi-process loopback suite:** **733 passed, 1 skipped** (`tests/test_restart.py` gated by `MARKET_LIVE_E2E=1`, 28.0 s), **95.27% total statement coverage** (every module `>= 91%`, `market/groceries.py` `100%`), **0 Bandit findings** (10,712 LOC), **`pip check` clean**, **`pip-audit` clean under documented 4-ID SCA exception**, **`git diff --check` clean**, **`DLT_USE_JSON=simplejson` verified** (`0` `dlt.common.json._orjson` imports, `1` `dlt.common.json._simplejson` import), **Node page harness verified** (`tests/test_pins_page.py`, `tests/test_contract_teach_ui.py`, `tests/test_grocery_page.py`, `tests/test_voice_js.py`), and **Luxor deployment contract & guards verified** (`tests/test_luxor_contract.py`, `tests/test_web_t7_fixes.py`, `tests/test_luxor_deploy_guards.py`).
 - **Live M1–M5 integration (`tests/test_restart.py`):** **1 passed** against live Anthropic Opus 5.5 + FastEmbed MiniLM 384d + Cognee 1.6.13 across 5 separate OS PIDs (`load` `54984` → `ask1` `55183` → `buy1` `55218` → `buy2` `55299` → `ask_build` `55494`), seeds deleted after load, 3 distinct dataset UUIDs, **12 real `graph_edge` links**, verified Mint → feedback → Pine switch, verified `01M9XPYBVCY5ZFYDPGT8AR18EP` recall, and M5 missing-store ablation refusing with **0 relay requests**.
 - **Live browser walkthrough (`p2lprobe`, `http://127.0.0.1:8010`):** Verified Mint buy, real graph-link click, live F1 write, **Restart 💡House** changing OS PID (`56453 → 56930`), Pine buy (`Ana: Doors open.`) with both encryption badges, **Cut Cognee** refusal with zero seller contact, **Restore Cognee**, **Ask about our build** (`01M9XPYBVCY5ZFYDPGT8AR18EP`), desktop & `390×844` mobile layouts, **0 console/CSP errors**.
 - **SCA disclosure (`pip-audit`):** 4 open advisories on transitive `orjson==3.13.0` (`PYSEC-2026-4403..4406`, latest on PyPI, pulled by `dlt` under `cognee==1.6.13`; unused by `market/`). They are a documented SCA exception accepted for the 2026-12-15 demo, and the scan above ignores only these four IDs. See [Dependency advisories](#dependency-advisories).
 - **Measured same-operation latencies:**
   - Encrypted 2-hop TLS 1.3 + AES-256-GCM + A2A + VTT order (`n = 20`): fresh server `5.626 ms` (p95 `6.723 ms`) → persistent reused `0.844 ms` (p95 `0.966 ms`, **`6.67×`**; one-time startup `3.196 ms`); reconnect `2.179 ms` → reuse `0.844 ms` (**`2.58×`**).
   - Live Cognee CHUNKS recall on ready store (`n = 3`): 2 serial per-UUID calls `85.38 ms` median → 1 scoped multi-UUID call `53.71 ms` median (**`1.59×`**).
+  - Scoped live directory (`tests/bench_directory.py`, 9 sellers provisioned, `n = 400` after 30 warm-ups): unscoped 9 cards `1.211 ms` p50 (`1.327 ms` p95) → scoped `captions` (3 cards) `0.545 ms` p50 (`0.591 ms` p95, **`1.29×`** vs 5-card baseline `0.702 ms`, **`2.22×`** vs unscoped 9), `contract review` (2 cards) `0.450 ms` p50 (`0.494 ms` p95, **`1.56×`** vs baseline, **`2.69×`** vs unscoped 9), `groceries` (4 cards) `0.772 ms` p50 (`0.831 ms` p95, **`1.57×`** vs unscoped 9); unmatched search registry pre-match `1.891 µs` (**`371×`** vs `0.702 ms`).
+  - Grocery pure computation: 5-offer 4-week flyer build cold `138.17 µs` → `lru_cache` hit `0.344 µs` (**`401.6×`**); 8-item basket `quote()` `1.699 µs`; 5-offer `_rank_groceries()` `17.40 µs`.
+  - **10-role peer cluster (`PeerCluster`, broker + 9 sellers):** start time `0.193, 0.192, 0.192 s` (median **`0.192 s`** vs `0.180 s` for 6 roles); `52.4 MB` max RSS per peer (`~524 MB` total across 10 processes, inside Luxor's `4096 MB` sandbox).
 
 ## Dependency advisories
 

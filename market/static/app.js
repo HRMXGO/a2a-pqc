@@ -6,13 +6,30 @@
   const chatInput = byId("chat-input");
   const RULE_LABELS = {
     speakers: "Speaker names required", basic: "Basic captions", full: "Full clause review", scan: "Quick risk scan",
+    organic: "Organic produce required", any: "Conventional or organic produce",
   };
   const NEEDS = {
     speakers: "speaker names", basic: "basic captions", full: "a full clause review", scan: "a quick risk scan",
+    organic: "organic produce", any: "conventional or organic produce",
+  };
+  const LOGOS = {
+    corner: "/static/logos/corner.svg",
+    greenleaf: "/static/logos/greenleaf.svg",
+    harvest: "/static/logos/harvest.svg",
+    valley: "/static/logos/valley.svg",
   };
   const build = byId("btn-build");
   const catalog = byId("catalog");
+  const isGroceries = (kindOrProduct) => kindOrProduct === "groceries" || kindOrProduct === "grocery_basket";
   const credits = (amount) => `${amount} credit${amount === 1 ? "" : "s"}`;
+  const money = (amount, kindOrProduct) => (isGroceries(kindOrProduct) ? `$${amount}` : credits(amount));
+  const distance = (tenths) => `${(tenths / 10).toFixed(1)} mi`;
+  const buyLabel = (kindOrProduct) => (isGroceries(kindOrProduct)
+    ? "Ask 💡House to buy groceries"
+    : kindOrProduct === "contract_review" ? "Ask 💡House to buy a review" : "Ask 💡House to buy captions");
+  const briefLabel = (kind) => (kind === "groceries"
+    ? "grocery brief"
+    : kind === "contract_review" ? "contract brief" : "workshop brief");
   const defaultHeadline = byId("headline").textContent;
   const defaultDescription = byId("description").textContent;
   let product = null;
@@ -28,6 +45,9 @@
   let searchedBudget = null;
   // Sellers the conversation excluded. Buy sends them back; they only narrow the choice.
   let searchedExclude = [];
+  // Grocery list and organic filter from the chat; Buy and voice read-back send them back.
+  let searchedItems = null;
+  let searchedLine = null;
   // While 💡House waits for an answer to its clarifying question.
   let chatPending = null;
   // Talk to 💡House. The loop (voice.js) listens and speaks; this page decides what a turn means,
@@ -48,7 +68,10 @@
   const MAX_TURNS = 4;
   const MAX_CHAT_CHARS = 600;
   const SLOT_LABELS = {
-    product: { captions: "Captions", contract_review: "Contract review", not_offered: "Not offered here", not_mentioned: "No product named" },
+    product: {
+      captions: "Captions", contract_review: "Contract review", groceries: "Groceries",
+      not_offered: "Not offered here", not_mentioned: "No product named",
+    },
     caption_style: { basic: "Basic captions", speakers: "Speaker names", not_mentioned: "Style not mentioned" },
     contract_depth: { quick_scan: "Quick scan", full_review: "Full review", not_mentioned: "Depth not mentioned" },
     lasting: { lasting: "Lasting preference", just_this_time: "Just this order", not_stated: "Not said if lasting" },
@@ -153,9 +176,14 @@
     byId("rules").hidden = byId("rule-history").hidden = byId("testing").hidden = true;
     showText("source", "");
     const contract = kind === "contract_review";
-    byId("style-label").textContent = contract ? "Review depth" : "Caption style";
+    const grocery = kind === "groceries";
+    byId("style-label").textContent = grocery ? "Produce" : contract ? "Review depth" : "Caption style";
+    byId("budget-label").textContent = grocery ? "Budget per week" : "Budget per order";
     showMemoryPins();
-    if (contract) {
+    if (grocery) {
+      showText("headline", "Get this week's groceries delivered.");
+      showText("description", "Compare weekly store flyers, apply your produce rules and budget, and place a sealed delivery order.");
+    } else if (contract) {
       showText("headline", "Get a contract review for the sample NDA.");
       showText("description", "You’ll receive a findings table with risks, the clauses involved and suggested fixes.");
     } else if (kind === "captions") {
@@ -181,18 +209,38 @@
     searched = "";
     searchedBudget = null;
     searchedExclude = [];
+    searchedItems = null;
+    searchedLine = null;
     namedPrice = null;
     voiceOffer = false;
     voiceChallenge = null;
+  }
+
+  function shownPrice(tier) {
+    return isGroceries(tier?.deliverable_kind) && tier.quote
+      ? { week: tier.quote.week, total: tier.quote.total }
+      : {};
   }
 
   function choose(tier) {
     selected = tier;
     byId("choice").hidden = false;
     showText("choice-title", tier.selected ? "💡House’s pick" : "Your selection");
-    showText("choice-info", `${tier.company} · ${tier.label} · ${credits(tier.credits)}`);
-    setText(byId("btn-buy"), tier.deliverable_kind === "contract_review"
-      ? "Ask 💡House to buy a review" : "Ask 💡House to buy captions");
+    const priceText = isGroceries(tier.deliverable_kind)
+      ? `${money(tier.quote.total, tier.deliverable_kind)} delivered`
+      : money(tier.credits, tier.deliverable_kind);
+    showText("choice-info", `${tier.company} · ${tier.label} · ${priceText}`);
+    setText(byId("btn-buy"), buyLabel(tier.deliverable_kind));
+  }
+
+  function storeLogo(sellerId) {
+    const src = LOGOS[sellerId];
+    if (!src) return null;
+    const img = document.createElement("img");
+    img.className = "logo";
+    img.setAttribute("src", src);
+    img.setAttribute("alt", "");
+    return img;
   }
 
   function disclosure(title, panel) {
@@ -218,6 +266,33 @@
     radio.value = tier.record_id;
     radio.checked = Boolean(tier.selected);
     radio.disabled = !tier.eligible;
+    if (isGroceries(tier.deliverable_kind)) {
+      const store = tier.store ?? {};
+      const dist = distance(store.distance_tenths ?? 0);
+      if (!tier.quote) {
+        row.classList.add("unscored");
+        radio.setAttribute("aria-label", `${tier.company}, ${tier.label}, ${dist}, $${store.delivery} delivery`);
+        label.append(radio, element("span", `${tier.label} · ${dist}`), element("strong", `$${store.delivery} delivery`));
+        row.append(label, element("span", "Not scored"));
+        return row;
+      }
+      const q = tier.quote;
+      const itemsCount = `${q.items.length}/${q.items.length + q.missing.length} items`;
+      const summary = `${tier.label} · ${itemsCount} · $${q.subtotal} + $${q.delivery} delivery = $${q.total} · ${dist}`;
+      radio.setAttribute("aria-label", `${tier.company}, ${summary}`);
+      radio.addEventListener("change", () => choose(tier));
+      label.append(radio, element("span", summary), element("strong", `$${q.total}`));
+      row.append(label, element("span", tier.eligible ? tier.status_label : "Not eligible"));
+      if (!tier.eligible) {
+        row.classList.add("rejected");
+        const reason = element("p", `Rejected · ${tier.status_label}`);
+        reason.className = "reason";
+        row.append(reason);
+      } else if (tier.exclusion_reason) {
+        row.append(element("p", tier.exclusion_reason));
+      }
+      return row;
+    }
     radio.setAttribute("aria-label", `${tier.company}, ${tier.label}, ${credits(tier.credits)}`);
     radio.addEventListener("change", () => choose(tier));
     label.append(radio, element("span", tier.label), element("strong", credits(tier.credits)));
@@ -251,17 +326,34 @@
     card.className = "company card";
     const header = document.createElement("div");
     header.className = "company-head";
-    const initial = element("span", first.company.slice(0, 1));
-    initial.dataset.tone = String(first.company.codePointAt(0) % 4);
-    initial.setAttribute("aria-hidden", "true");
     const profile = document.createElement("div");
     profile.className = "agent-card";
     profile.id = `agent-${first.seller_id}`;
     const toggle = disclosure("Agent Card", profile);
     toggle.className = "link";
     toggle.setAttribute("aria-label", `Agent Card for ${first.company}`);
-    header.append(initial, element("h3", first.company), toggle);
-    profile.append(element("strong", `${first.service} · ${first.deliverable_kind} · A2A Agent Card`));
+    const logo = storeLogo(first.seller_id);
+    if (logo) {
+      header.append(logo, element("h3", first.company), toggle);
+    } else {
+      const initial = element("span", first.company.slice(0, 1));
+      initial.dataset.tone = String(first.company.codePointAt(0) % 4);
+      initial.setAttribute("aria-hidden", "true");
+      header.append(initial, element("h3", first.company), toggle);
+    }
+    const cardTitle = `${first.service} · ${first.deliverable_kind} · A2A Agent Card`;
+    const cardLogo = storeLogo(first.seller_id);
+    if (cardLogo) {
+      const cardHead = document.createElement("div");
+      cardHead.className = "agent-card-head";
+      cardHead.append(cardLogo, element("strong", cardTitle));
+      profile.append(cardHead);
+    } else {
+      profile.append(element("strong", cardTitle));
+    }
+    if (first.store) {
+      profile.append(element("p", `${distance(first.store.distance_tenths)} away · $${first.store.delivery} delivery`));
+    }
     for (const tier of tiers) {
       profile.append(element("p", `${tier.record_id} · ${tier.description} (${tier.tags.join(", ")})`));
     }
@@ -303,7 +395,6 @@
     showProduct(decision.product ?? "captions");
     memoryStatus("Memory connected", "ready");
     showProof(data);
-    const contract = product === "contract_review";
     const brief = decision.rules.find((record) => record.kind === "brief");
     const history = decision.rules.filter((record) => record.kind === "feedback");
     const rule = decision.effective_rule;
@@ -312,24 +403,27 @@
     byId("rule").hidden = true;
     byId("rules").hidden = false;
     showText("style", RULE_LABELS[rule.mode]);
-    showText("budget", `Up to ${credits(rule.cap)}`);
+    showText("budget", product === "groceries"
+      ? `$${rule.cap} a week, delivery included` : `Up to ${credits(rule.cap)}`);
     showText("rule-reason", reasonOf(latest));
-    showText("source", ruleSource(brief, history, contract));
+    showText("source", ruleSource(brief, history, product));
     byId("rule-versions").replaceChildren(
-      ...[brief, ...history].reverse().map((record) => versionRow(record, record === latest, contract)));
+      ...[brief, ...history].reverse().map((record) => versionRow(record, record === latest, product)));
     byId("rule-history").hidden = false;
     byId("testing").hidden = false;
     showMemoryPins();
   }
 
-  function versionRow(record, current, contract) {
+  function versionRow(record, current, kind) {
     const row = document.createElement("li");
     if (current) row.className = "current";
     const head = element("span", record.kind === "brief"
-      ? `${record.record_id} · your ${contract ? "contract" : "workshop"} brief`
+      ? `${record.record_id} · your ${briefLabel(kind)}`
       : `v${record.version}${record.saved_at ? ` · ${clock(record.saved_at)}` : ""}`);
     head.className = "version";
-    row.append(head, element("p", `${RULE_LABELS[record.mode]}, up to ${credits(record.cap)}`));
+    const limit = kind === "groceries"
+      ? `$${record.cap} a week, delivery included` : `up to ${credits(record.cap)}`;
+    row.append(head, element("p", `${RULE_LABELS[record.mode]}, ${limit}`));
     const why = reasonOf(record);
     if (why) {
       const words = element("p", why);
@@ -369,8 +463,8 @@
   }
 
   // "Your correction v2 (replaced v1 from 17:02). History in Cognee: B1 · v1 17:02 · v2 17:05."
-  function ruleSource(brief, history, contract) {
-    const briefName = contract ? "contract brief" : "workshop brief";
+  function ruleSource(brief, history, kind) {
+    const briefName = briefLabel(kind);
     if (!history.length) {
       return `From your ${briefName} (${brief.record_id}) in Cognee. 💡House follows your latest rule and keeps the history.`;
     }
@@ -383,17 +477,34 @@
     return `Your correction v${latest.version} (${replaced}). History in Cognee: ${[brief.record_id, ...versions].join(" · ")}.`;
   }
 
+  function downloadLabel(order) {
+    if (order?.receipt_text) return "Download receipt";
+    if (order?.review) return "Download review";
+    return "Download .vtt";
+  }
+
   function showOrder(order, example = false) {
     clearTimeout(downloadNotice);
     byId("captions").hidden = !order && !example;
     byId("receipt").hidden = !order;
+    const logoUrl = order ? LOGOS[order.seller_id] : null;
+    const receiptLogo = byId("receipt-logo");
+    byId("caption-icon").hidden = Boolean(logoUrl);
+    receiptLogo.hidden = !logoUrl;
+    if (logoUrl) {
+      receiptLogo.setAttribute("src", logoUrl);
+      receiptLogo.setAttribute("alt", "");
+    } else {
+      receiptLogo.removeAttribute("src");
+    }
     showText("caption-heading", order ? "Delivered captions" : "Sample captions");
     lastOrder = order;
     const cues = byId("cues");
     cues.replaceChildren();
-    cues.hidden = !order || Boolean(order.review);
+    cues.hidden = !order || Boolean(order.review) || Boolean(order.basket);
     byId("review").hidden = true;
-    showText("download-label", order?.review ? "Download review" : "Download .vtt");
+    byId("basket").hidden = true;
+    showText("download-label", downloadLabel(order));
     byId("btn-download").hidden = !order;
     byId("sample").hidden = !example;
     byId("order-proof").hidden = !order;
@@ -403,23 +514,30 @@
       showText("caption-info", "A WebVTT file pairs each line with its start and end time.");
       return;
     }
-    showText("protection", `Only 💡House and ${order.seller_name} can read the order and receipt. The broker forwards them without the keys.`);
-    showText("caption-info", `Delivered by ${order.seller_name} · ${credits(order.credits)}`);
-    if (order.review) showReview(order);
-    for (const cue of order.cue_previews ?? []) {
-      const row = document.createElement("li");
-      const timing = element("time", cue.timing.split(" --> ").map((stamp) => stamp.slice(3, 8)).join(" – "));
-      timing.dateTime = cue.timing.split(" ")[0];
-      timing.title = cue.timing;
-      const line = document.createElement("span");
-      const colon = cue.text.indexOf(":");
-      if (order.mode === "speakers" && colon !== -1) {
-        line.append(element("strong", cue.text.slice(0, colon + 1)), cue.text.slice(colon + 1));
-      } else {
-        line.textContent = cue.text;
+    const sellerLabel = order.company || order.seller_name;
+    showText("protection", `Only 💡House and ${sellerLabel} can read the order and receipt. The broker forwards them without the keys.`);
+    if (order.basket) {
+      showBasket(order);
+    } else if (order.review) {
+      showText("caption-info", `Delivered by ${order.seller_name} · ${credits(order.credits)}`);
+      showReview(order);
+    } else {
+      showText("caption-info", `Delivered by ${order.seller_name} · ${credits(order.credits)}`);
+      for (const cue of order.cue_previews ?? []) {
+        const row = document.createElement("li");
+        const timing = element("time", cue.timing.split(" --> ").map((stamp) => stamp.slice(3, 8)).join(" – "));
+        timing.dateTime = cue.timing.split(" ")[0];
+        timing.title = cue.timing;
+        const line = document.createElement("span");
+        const colon = cue.text.indexOf(":");
+        if (order.mode === "speakers" && colon !== -1) {
+          line.append(element("strong", cue.text.slice(0, colon + 1)), cue.text.slice(colon + 1));
+        } else {
+          line.textContent = cue.text;
+        }
+        row.append(timing, line);
+        cues.append(row);
       }
-      row.append(timing, line);
-      cues.append(row);
     }
 
     const { connection, sealed_message: sealed } = order.badges;
@@ -427,6 +545,31 @@
     showText("probe", `A separate handshake probe with the same settings reported groups ${connection.hop1_group} / ${connection.hop2_group}.`);
     showText("sealed", `AES-256-GCM seals the order and receipt end to end. The broker has no message keys. Relay time ${sealed.relay_elapsed_ms} ms.`);
     showText("ciphertext", `Ciphertext prefix ${sealed.order_prefix_b64} · Order ${sealed.order_ciphertext_bytes} bytes · Receipt ${sealed.receipt_ciphertext_bytes} bytes`);
+  }
+
+  function showBasket(order) {
+    const basket = order.basket;
+    const store = order.company || order.seller_name;
+    const modeLabel = order.mode === "organic" ? "Organic produce" : "Conventional produce";
+    showText("caption-heading", `Week ${basket.week} delivery from ${store}`);
+    showText("caption-info", `${modeLabel} · ${basket.lines.length} items · $${basket.total} delivered`);
+    showText("basket-caption", `Week ${basket.week} delivery from ${store}`);
+    byId("basket-body").replaceChildren(...basket.lines.map(([item, price]) => {
+      const row = document.createElement("tr");
+      row.append(element("td", item), element("td", `$${price}`));
+      return row;
+    }));
+    const deliveryRow = document.createElement("tr");
+    const deliveryHead = element("th", "Delivery fee");
+    deliveryHead.setAttribute("scope", "row");
+    deliveryRow.append(deliveryHead, element("td", `$${basket.delivery}`));
+    const totalRow = document.createElement("tr");
+    totalRow.className = "basket-total";
+    const totalHead = element("th", "Total");
+    totalHead.setAttribute("scope", "row");
+    totalRow.append(totalHead, element("td", `$${basket.total}`));
+    byId("basket-foot").replaceChildren(deliveryRow, totalRow);
+    byId("basket").hidden = false;
   }
 
   function showReview(order) {
@@ -504,12 +647,10 @@
     byId("responses").hidden = byId("btn-restore").hidden = false;
     byId("btn-retry").hidden = true;
     byId("btn-test").hidden = refused || !tested;
-    if (tested) {
-      setText(byId("btn-test"), tested === "contract_review"
-        ? "Ask 💡House to buy a review" : "Ask 💡House to buy captions");
-    }
+    if (tested) setText(byId("btn-test"), buyLabel(tested));
     if (refused) {
-      outcome("💡House refused to buy", "Without your rules in Cognee, 💡House stopped before contacting a seller. It spent 0 credits.");
+      const spent = tested === "groceries" ? "$0" : "0 credits";
+      outcome("💡House refused to buy", `Without your rules in Cognee, 💡House stopped before contacting a seller. It spent ${spent}.`);
     } else {
       outcome("💡House’s memory is disconnected", tested
         ? "💡House can’t check your rules. Try a purchase to see what happens."
@@ -569,7 +710,10 @@
     const sellers = `${count} demo seller${count === 1 ? "" : "s"}`;
     if (data.status === "unscored") {
       memoryStatus("Waiting for setup", "off");
-      if (tiers.every((tier) => tier.deliverable_kind === "contract_review")) {
+      if (tiers.every((tier) => tier.deliverable_kind === "grocery_basket")) {
+        showProduct("groceries");
+        showText("rule", "Grocery memory isn't loaded, so these stores are listed but not scored.");
+      } else if (tiers.every((tier) => tier.deliverable_kind === "contract_review")) {
         showProduct("contract_review");
         showText("rule", "The contract brief and seller bulletin haven’t been loaded into Cognee. 💡House needs both to score offers and buy.");
       } else {
@@ -588,9 +732,12 @@
     }
     choose(pick);
     const asked = data.job.request_budget
-      ? ` You asked to spend at most ${credits(data.job.request_budget)}.` : "";
+      ? ` You asked to spend at most ${money(data.job.request_budget, product)}.` : "";
+    const rationale = product === "groceries"
+      ? "💡House picked the best list match, then the lowest delivered total that fits your rules."
+      : "💡House picked the lowest price that fits your rules.";
     outcome(`💡House recommends ${pick.company}`,
-      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. 💡House picked the lowest price that fits your rules.${asked}`);
+      `${sellers} online · ${tiers.length} tier${tiers.length === 1 ? "" : "s"}. ${rationale}${asked}`);
   }
 
   function showReader(info) {
@@ -741,6 +888,9 @@
     showSearch(data);
     searchedBudget = reply.budget;
     searchedExclude = reply.exclude ?? [];
+    searchedItems = reply.items ?? null;
+    searchedLine = reply.line ?? null;
+    voiceOffer = Boolean(data.decision?.selected);
     if (reason === "restart") voice?.say(reply.spoken);
   }
 
@@ -759,11 +909,15 @@
   }
 
   // Show how 💡House read the message: which parser answered, how fast, and how sure it was.
-  function readout(intent) {
-    const { parser, slots, budget: asked } = intent;
+  function readout(intent, activeProduct = null) {
+    const { parser, slots } = intent;
+    const slotProduct = slots.product.value;
+    const kind = slotProduct !== "not_mentioned" ? slotProduct : (activeProduct ?? "captions");
+    const grocery = kind === "groceries" || (slotProduct === "not_mentioned" && !activeProduct && intent.dollars?.status !== "none");
+    const asked = grocery && intent.dollars ? intent.dollars : intent.budget;
     const shown = ["product"];
-    if (slots.product.value === "captions") shown.push("caption_style");
-    if (slots.product.value === "contract_review") shown.push("contract_depth");
+    if (slotProduct === "captions") shown.push("caption_style");
+    if (slotProduct === "contract_review") shown.push("contract_depth");
     // Mention lasting or one-off only when the buyer said so or 💡House is unsure.
     if (slots.lasting && (slots.lasting.value !== "not_stated" || slots.lasting.confidence < intent.threshold)) {
       shown.push("lasting");
@@ -775,8 +929,11 @@
         : slot.confidence < intent.threshold ? "unsure" : "keyword match";
       return `${SLOT_LABELS[name][slot.value]} (${how})`;
     });
+    if (grocery && intent.line === "organic") {
+      parts.push("Organic produce (keyword match)");
+    }
     const quoted = asked.text && asked.text !== "your answer" ? `, “${asked.text}”` : "";
-    parts.push(asked.value ? `Budget ${credits(asked.value)} (number parser${quoted})`
+    parts.push(asked.value ? `Budget ${money(asked.value, grocery ? "groceries" : kind)} (number parser${quoted})`
       : asked.status === "none" ? "No budget given" : "Budget unclear");
     const by = parser.name === "keywords" ? "keyword rules" : parser.label;
     const meta = element("p", `Read by ${by} in ${parser.latency_ms} ms · ${parts.join(" · ")}`);
@@ -816,7 +973,7 @@
     const reply = data.chat;
     const spoken = { text: reply.spoken };
     keepConversation(reply.session_id);
-    say("harbor", reply.reply, readout(reply.intent));
+    say("harbor", reply.reply, readout(reply.intent, reply.filters?.product));
     confirmMemory(reply.confirmations);
     showNotes(reply.session, reply.pins);
     if (reply.status === "clarify") {
@@ -827,7 +984,7 @@
     }
     chatPending = null;
     if (reply.status === "not_offered") {
-      outcome("No seller offers that here", "💡House can buy workshop captions or a contract review.");
+      outcome("No seller offers that here", "💡House can buy workshop captions, a contract review or groceries.");
       return spoken;
     }
     // Show the canonical search 💡House ran, so the buyer can see and refine it.
@@ -835,6 +992,8 @@
     showSearch(data);
     searchedBudget = reply.budget;
     searchedExclude = reply.exclude ?? [];
+    searchedItems = reply.items ?? null;
+    searchedLine = reply.line ?? null;
     // 💡House's spoken reply ends with “Should I buy it?” when it has a pick.
     voiceOffer = Boolean(data.decision?.selected);
     return spoken;
@@ -864,15 +1023,22 @@
   function narrowing() {
     const limit = searchedBudget ? { budget: searchedBudget } : {};
     if (searchedExclude.length) limit.exclude = searchedExclude;
+    if (searchedItems?.length) limit.items = searchedItems;
+    if (searchedLine) limit.line = searchedLine;
     return limit;
   }
 
   async function buy() {
     if (!selected?.eligible || !connected || query.value.trim() !== searched) return;
     voiceChallenge = null;  // a tap settles it: no spoken confirmation can follow
-    const data = await apiPost("/api/buy", { query: searched, offer_id: selected.record_id, ...narrowing() });
+    const data = await apiPost("/api/buy", { query: searched, offer_id: selected.record_id, ...narrowing(), ...shownPrice(selected) });
     showPurchase(data);
-    if (data.order) voice?.say(`Bought ${data.order.seller_name}, ${credits(data.order.credits)}.`);
+    if (data.order) {
+      const order = data.order;
+      voice?.say(order.basket
+        ? `Bought ${order.seller_name}, ${order.basket.total} dollars delivered.`
+        : `Bought ${order.seller_name}, ${credits(order.credits)}.`);
+    }
   }
 
   function showPurchase(data) {
@@ -885,6 +1051,15 @@
     }
     showOrder(order);
     const cheapest = data.decision.offers.find((offer) => offer.eligible);
+    if (order.basket) {
+      const store = order.company || order.seller_name;
+      const reason = cheapest?.record_id === order.offer_id
+        ? "This was the best list match and lowest delivered total that met your rules."
+        : "You chose this store over 💡House’s top match.";
+      outcome(`💡House ordered from ${store} for $${order.basket.total}`,
+        `${reason} Week ${order.basket.week}: ${order.basket.lines.length} items plus $${order.basket.delivery} delivery. 💡House checked every line against the store’s card.`);
+      return;
+    }
     const reason = cheapest?.record_id === order.offer_id
       ? "This was the lowest price that met your rules."
       : "You chose this tier over a cheaper match.";
@@ -1021,24 +1196,29 @@
   }
 
   async function restart() {
-    const contract = product === "contract_review";
-    const lastQuery = searched || "contract review";
+    const priorProduct = product;
+    const fallback = priorProduct === "groceries" ? "groceries" : "contract review";
+    const lastQuery = searched || fallback;
+    const narrow = narrowing();
     const data = await apiPost("/api/restart-buyer");
     clearDecision();
     showText("process-change", `Restart · PID ${data.old_pid} → ${data.new_pid}`);
     if (data.cutoff) return disconnected();
     if (!data.recalled) throw new Error("Recall failed", { cause: data.recall_error });
-    // The restart recall covers captions. For contracts, the new buyer recalls its contract memory too.
-    const recalled = contract ? await apiPost("/api/ask", { query: lastQuery }) : data.recalled;
-    if (contract && !recalled.decision) throw new Error("Recall failed", { cause: recalled });
+    // The restart recall covers captions. For other products, the new buyer recalls its product memory too.
+    const other = Boolean(priorProduct && priorProduct !== "captions");
+    const recalled = other ? await apiPost("/api/ask", { query: lastQuery, ...narrow }) : data.recalled;
+    if (other && !recalled.decision) throw new Error("Recall failed", { cause: recalled });
     recall(recalled);
     const rule = recalled.decision.effective_rule;
     const latest = recalled.decision.rules.filter((record) => record.kind === "feedback").pop();
     const source = latest
       ? `your correction v${latest.version}`
-      : (contract ? "your contract brief" : "the workshop brief");
+      : (priorProduct === "captions" || !priorProduct ? "the workshop brief" : `your ${briefLabel(priorProduct)}`);
+    const limit = priorProduct === "groceries"
+      ? `$${rule.cap} a week, delivery included` : credits(rule.cap);
     outcome("💡House remembered your preferences",
-      `After restarting, 💡House found ${source} in Cognee. It will look for ${NEEDS[rule.mode]} within ${credits(rule.cap)}. Search again to see the matches.`);
+      `After restarting, 💡House found ${source} in Cognee. It will look for ${NEEDS[rule.mode]} within ${limit}. Search again to see the matches.`);
     // The new process recalls this tab's conversation from Cognee session memory too.
     await resumeConversation("restart");
   }
@@ -1072,7 +1252,7 @@
       chatPending = null;
       showOptions(null);
       say("harbor", code ? `I couldn’t finish: ${data.message}` : "I couldn’t reach the server.",
-        data?.chat?.intent ? readout(data.chat.intent) : []);
+        data?.chat?.intent ? readout(data.chat.intent, data?.chat?.filters?.product) : []);
     }
     if (conversation) confirmMemory(data?.chat?.confirmations);
     if (conversation && !data?.chat?.confirmations?.length && action !== "chat") {
@@ -1251,17 +1431,19 @@
   byId("btn-download").addEventListener("click", () => {
     if (!lastOrder) return;
     const link = document.createElement("a");
+    const receipt = Boolean(lastOrder.receipt_text);
     const review = Boolean(lastOrder.review_text);
-    link.href = URL.createObjectURL(review
-      ? new Blob([lastOrder.review_text], { type: "text/plain;charset=utf-8" })
-      : new Blob([lastOrder.vtt], { type: "text/vtt;charset=utf-8" }));
-    link.download = `harbor-${lastOrder.seller_id}-${lastOrder.mode}${review ? "-review.txt" : ".vtt"}`;
+    const content = receipt ? lastOrder.receipt_text : review ? lastOrder.review_text : lastOrder.vtt;
+    const mime = receipt || review ? "text/plain;charset=utf-8" : "text/vtt;charset=utf-8";
+    const suffix = receipt ? "-receipt.txt" : review ? "-review.txt" : ".vtt";
+    link.href = URL.createObjectURL(new Blob([content], { type: mime }));
+    link.download = `harbor-${lastOrder.seller_id}-${lastOrder.mode}${suffix}`;
     link.click();
     URL.revokeObjectURL(link.href);
     showText("download-label", "Download requested");
     clearTimeout(downloadNotice);
     downloadNotice = setTimeout(() => {
-      showText("download-label", review ? "Download review" : "Download .vtt");
+      showText("download-label", downloadLabel(lastOrder));
     }, 1600);
   });
 

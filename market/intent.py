@@ -46,6 +46,7 @@ from market.chat_session import (
     credits as _credits,
     join_names,
 )
+from market.groceries import ITEM_WORDS, USUAL_LIST, ItemEdit, canonical_items, parse_line
 
 _LOG = logging.getLogger(__name__)
 
@@ -65,7 +66,7 @@ MAX_REPLIES = 3
 MIN_BUDGET = 1
 MAX_BUDGET = 99
 
-PRODUCTS = ("captions", "contract_review", "not_offered")
+PRODUCTS = ("captions", "contract_review", "groceries", "not_offered")
 CAPTION_STYLES = ("basic", "speakers", "not_mentioned")
 CONTRACT_DEPTHS = ("quick_scan", "full_review", "not_mentioned")
 LASTING = ("lasting", "just_this_time", "not_stated")
@@ -89,6 +90,10 @@ DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
                 "WebVTT files and captions that name the speakers."
             ),
             "contract_review": "A review of a contract, NDA or agreement: its clauses, risks or terms.",
+            "groceries": (
+                "Groceries for the week: fruit, vegetables or a shopping list delivered from a store, "
+                "organic or not."
+            ),
             "not_offered": "Another product or service, a general question or a greeting.",
             "not_mentioned": (
                 "The message names no product or service: it only changes a spending limit, a seller to "
@@ -149,14 +154,19 @@ DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
 
 _INPUT_PREFIX = (
     "A buyer wrote this message to Harbor, an AI buying agent in a marketplace whose seller "
-    "agents offer workshop captions and contract reviews.\n\nBuyer message:\n"
+    "agents offer workshop captions, contract reviews and grocery delivery.\n\nBuyer message:\n"
 )
 
 
 _CLARIFY: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
     "product": (
-        "Harbor’s sellers offer workshop captions and contract reviews. Which do you need?",
-        (("captions", "Workshop captions"), ("contract_review", "Contract review"), ("not_offered", "Something else")),
+        "Harbor’s sellers offer workshop captions, contract reviews and groceries. Which do you need?",
+        (
+            ("captions", "Workshop captions"),
+            ("contract_review", "Contract review"),
+            ("groceries", "Groceries"),
+            ("not_offered", "Something else"),
+        ),
     ),
     "caption_style": (
         "Should the captions include speaker names?",
@@ -205,6 +215,8 @@ class Intent:
     parser: str  # "gemini-decision-2" or "keywords"
     latency_ms: float
     notice: str | None = None
+    dollars: Budget = Budget(None, "none")
+    line: str | None = None
 
     def value(self, name: str) -> str:
         return self.slots[name].value
@@ -222,6 +234,14 @@ class Intent:
                 "candidates": list(self.budget.candidates),
                 "source": "number parser",
             },
+            "dollars": {
+                "value": self.dollars.value,
+                "status": self.dollars.status,
+                "text": self.dollars.text,
+                "candidates": list(self.dollars.candidates),
+                "source": "number parser",
+            },
+            "line": self.line,
             "parser": {
                 "name": self.parser,
                 "label": GEMINI_LABEL if self.parser == GEMINI_MODEL else KEYWORD_LABEL,
@@ -307,14 +327,90 @@ def parse_budget(turns: Sequence[str]) -> Budget:
     return Budget(None, "none")
 
 
+_DOLLAR_UNIT = r"(?:dollars?|bucks?|usd)\b"
+_DOLLAR_END = r"(?:[\s-]*" + _DOLLAR_UNIT + r"|(?=\s*(?:$|[.,;:!?)\n]|and\b|but\b|for\b|please\b|a\s+week\b|per\s+week\b)))"
+_DOLLAR_NUM = (
+    r"(?P<num>\d{1,6}(?:\.00)?|"
+    + "|".join(sorted(_WORD_NUMBERS, key=len, reverse=True))
+    + r")(?![\d]|\.\d)"
+)
+_SIGN_NUM = r"\$\s*(?P<num>\d{1,6}(?:\.00)?)(?![\d]|\.\d)"
+_DOLLAR_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # "under/below/less than" is inclusive for USD (D3).
+    re.compile(
+        r"(?:(?:<=|≤|<)\s*|\b(?:" + _MAX_WORDS + r"|under|below|less\s+than|fewer\s+than)\s*:?\s*)?"
+        + _SIGN_NUM
+    ),
+    re.compile(r"(?:<=|≤|<)\s*(?<![\d.,])" + _DOLLAR_NUM + _DOLLAR_END),
+    re.compile(
+        r"\b(?:" + _MAX_WORDS + r"|under|below|less\s+than|fewer\s+than)\s*:?\s*(?<![\d.,])"
+        + _DOLLAR_NUM + _DOLLAR_END
+    ),
+    re.compile(
+        r"\b" + _DOLLAR_NUM
+        + r"[\s-]*(?:" + _DOLLAR_UNIT + r")?\s*(?:max(?:imum)?|tops|at\s+most|or\s+(?:less|fewer|under))\b"
+    ),
+)
+_BARE_DOLLAR = re.compile(r"\b" + _DOLLAR_NUM + r"[\s-]*" + _DOLLAR_UNIT)
+_NONZERO_DOLLAR_FRACTION = re.compile(
+    r"(?:\$\s*\d+[.,](?!00(?![\d]))\d+|\b\d+[.,](?!00(?![\d]))\d+[\s-]*" + _DOLLAR_UNIT + r")"
+)
+
+
+def _dollar_number(raw: str) -> int:
+    if raw in _WORD_NUMBERS:
+        return _WORD_NUMBERS[raw]
+    return int(raw.split(".", 1)[0])
+
+
+def _dollar_mentions(text: str) -> list[tuple[int, str]]:
+    lowered = text.casefold()
+    taken: list[tuple[int, int]] = []
+    found: list[tuple[int, int, str]] = []
+
+    def _collect(pattern: re.Pattern[str]) -> None:
+        for match in pattern.finditer(lowered):
+            start, end = match.span()
+            if any(start < t_end and t_start < end for t_start, t_end in taken):
+                continue
+            taken.append((start, end))
+            found.append((start, _dollar_number(match.group("num")), text[start:end].strip()))
+
+    for pattern in _DOLLAR_PATTERNS:
+        _collect(pattern)
+    _collect(_BARE_DOLLAR)
+    return [(value, snippet) for _, value, snippet in sorted(found)]
+
+
+def parse_dollars(turns: Sequence[str]) -> Budget:
+    """Read a whole-dollar grocery budget (1..99, inclusive on 'under')."""
+    for turn in reversed(turns):
+        fraction = _NONZERO_DOLLAR_FRACTION.search(turn.casefold())
+        if fraction:
+            return Budget(None, "out_of_range", turn[fraction.start():fraction.end()].strip())
+        mentions = _dollar_mentions(turn)
+        if not mentions:
+            continue
+        values = sorted({value for value, _ in mentions})
+        if len(values) > 1:
+            in_range = tuple(v for v in values if MIN_BUDGET <= v <= MAX_BUDGET)
+            return Budget(None, "conflict", None, in_range)
+        value, snippet = mentions[-1]
+        if not MIN_BUDGET <= value <= MAX_BUDGET:
+            return Budget(None, "out_of_range", snippet)
+        return Budget(value, "ok", snippet)
+    return Budget(None, "none")
+
+
 # --- Deterministic seller-exclusion parser --------------------------------------------------
 
 # Seller names come from the provisioning registry ("Oak Captions" -> "oak"), never from a model.
 _SELLER_ALT = "|".join(sorted(SELLER_NAMES, key=len, reverse=True))
+_SELLER_SUFFIX = r"(?:captions|contract\s+review|legal\s+review|legal|fresh|market|co-?op|organics)"
 _SELLER_LIST = (
-    r"(?P<names>(?:" + _SELLER_ALT + r")(?:'s)?(?:\s+(?:captions|contract\s+review|legal\s+review|legal))?"
+    r"(?P<names>(?:" + _SELLER_ALT + r")(?:'s)?(?:\s+" + _SELLER_SUFFIX + r")?"
     r"(?:\s*(?:,|and|or|nor|&|/)\s*(?:(?:not|no)\s+)?(?:" + _SELLER_ALT + r")(?:'s)?"
-    r"(?:\s+(?:captions|contract\s+review|legal\s+review|legal))?)*)\b"
+    r"(?:\s+" + _SELLER_SUFFIX + r")?)*)\b"
 )
 _EXCLUDE_RE = re.compile(
     r"\b(?:not|no|exclud(?:e|ing)|except(?:\s+for)?|skip|avoid|without|minus|drop|remove|ban|block"
@@ -325,7 +421,7 @@ _EXCLUDE_RE = re.compile(
 _INCLUDE_RE = re.compile(
     r"\b(?:include|re-?include|allow|bring\s+back|consider|add\s+back|unblock|un-?exclude)\s+(?:the\s+)?"
     + _SELLER_LIST + r"(?:\s+(?:again|back|too))?"
-    r"|\b(?P<ok>(?:" + _SELLER_ALT + r"))(?:'s|\s+is)\s+(?:fine|ok(?:ay)?|back\s+in|allowed)\b"
+    r"|\b(?P<ok>(?:" + _SELLER_ALT + r")(?:\s+" + _SELLER_SUFFIX + r")?)(?:'s|\s+is)\s+(?:fine|ok(?:ay)?|back\s+in|allowed)\b"
 )
 _NAME_RE = re.compile(r"\b(" + _SELLER_ALT + r")\b")
 
@@ -367,6 +463,10 @@ _CONTRACT_RE = re.compile(
     # Contract risks, and the review tiers by name: no caption is a "full review" or a "risk scan".
     r"|liabilit(?:y|ies)|indemnit(?:y|ies)|indemnification|warrant(?:y|ies)|governing\s+law|non[\s-]?competes?"
     r"|(?:full|thorough|complete|detailed|in[\s-]depth|quick|risk)\s+(?:clause\s+|legal\s+)?(?:review|scan))\b"
+)
+_GROCERY_ITEMS_ALT = "|".join(sorted(ITEM_WORDS, key=len, reverse=True))
+_GROCERY_RE = re.compile(
+    rf"\b(?:grocer(?:y|ies)|produce|veggies?|vegetables?|fruits?|shopping\s+list|{_GROCERY_ITEMS_ALT})\b"
 )
 _SPEAKER_NEG_RE = re.compile(
     r"\b(?:without|no|not|skip|don't\s+need|do\s+not\s+need|dont\s+need)\s+(?:any\s+|the\s+)?"
@@ -427,12 +527,15 @@ def keyword_slots(text: str) -> dict[str, Slot]:
 
     caption_cue = bool(_CAPTION_RE.search(norm)) or speaker_pos
     contract_cue = bool(_CONTRACT_RE.search(norm))
-    if caption_cue and contract_cue:
+    grocery_cue = bool(_GROCERY_RE.search(norm))
+    if sum((caption_cue, contract_cue, grocery_cue)) > 1:
         product = Slot("not_offered", _UNSURE, "keywords")
     elif caption_cue:
         product = Slot("captions", 1.0, "keywords")
     elif contract_cue:
         product = Slot("contract_review", 1.0, "keywords")
+    elif grocery_cue:
+        product = Slot("groceries", 1.0, "keywords")
     else:
         product = Slot("not_mentioned", _NO_PRODUCT_SIGNAL, "keywords")
 
@@ -701,13 +804,24 @@ class IntentReader:
         if slots is None:
             slots = keyword_slots(text)
         budget = parse_budget(turns)
+        dollars = parse_dollars(turns)
+        line = parse_line(text)
         latency_ms = round((self._clock() - start) * 1000, 2)
         for name, value in (resolved or {}).items():
             if name == "budget":
                 budget = Budget(int(value), "ok", "your answer")
+                dollars = Budget(int(value), "ok", "your answer")
             else:
                 slots[name] = Slot(str(value), 1.0, "you")
-        return Intent(slots=slots, budget=budget, parser=parser, latency_ms=latency_ms, notice=notice)
+        return Intent(
+            slots=slots,
+            budget=budget,
+            parser=parser,
+            latency_ms=latency_ms,
+            notice=notice,
+            dollars=dollars,
+            line=line,
+        )
 
 
 # --- Request validation and planning -------------------------------------------------------
@@ -753,6 +867,15 @@ def parse_chat_request(body: Mapping[str, Any]) -> ChatRequest:
 
 
 def describe_filters(state: FilterState) -> str:
+    if state.product == "groceries":
+        what = "organic groceries" if state.line == "organic" else "groceries"
+        if state.items:
+            what += ": " + join_names(state.items, last="and")
+        sep = ", " if state.items else " "
+        limit = f"{sep}for at most ${state.cap} a week, delivery included" if state.cap is not None else ""
+        names = [SELLER_NAMES[sid] for sid in state.exclude]
+        avoid = f", not from {join_names(names)}" if names else ""
+        return f"You asked for {what}{limit}{avoid}."
     if state.product == "captions":
         what = {
             "speakers": "workshop captions with speaker names",
@@ -769,6 +892,10 @@ def describe_filters(state: FilterState) -> str:
     return f"You asked for {what}{limit}{avoid}."
 
 
+def _budget_of(product: str, intent: Intent) -> Budget:
+    return intent.dollars if product == "groceries" else intent.budget
+
+
 def plan_chat(
     intent: Intent,
     *,
@@ -776,6 +903,8 @@ def plan_chat(
     sellers: SellerFilter | None = None,
     threshold: float = CONFIDENCE_THRESHOLD,
     pinned: Mapping[str, FilterState] | None = None,
+    items: ItemEdit | None = None,
+    usual: Sequence[str] = USUAL_LIST,
 ) -> dict[str, Any]:
     """Decide Harbor's next step: ask, decline, or run a canonical search with merged filters.
 
@@ -805,6 +934,8 @@ def plan_chat(
             "query": None,
             "budget": None,
             "exclude": [],
+            "items": None,
+            "line": None,
             "filters": None,
             "note": None,
             "refined": False,
@@ -814,8 +945,12 @@ def plan_chat(
 
     slots = intent.slots
     style_slot, depth_slot, lasting_slot = slots["caption_style"], slots["contract_depth"], slots["lasting"]
+    has_item_edit = items is not None and (items.base or bool(items.named) or bool(items.add) or bool(items.remove))
     refines = (
         intent.budget.status != "none"
+        or intent.dollars.status != "none"
+        or intent.line == "organic"
+        or has_item_edit
         or bool(sellers.exclude or sellers.include)
         or (style_slot.value != "not_mentioned" and style_slot.confidence >= threshold)
         or (depth_slot.value != "not_mentioned" and depth_slot.confidence >= threshold)
@@ -824,7 +959,7 @@ def plan_chat(
     product_slot = slots["product"]
     inherited = False
     off_catalog = product_slot.value == "not_offered" and product_slot.confidence >= DECLINE_IN_CONVERSATION
-    if product_slot.value in ("captions", "contract_review") and product_slot.confidence >= threshold:
+    if product_slot.value in ("captions", "contract_review", "groceries") and product_slot.confidence >= threshold:
         product = product_slot.value
     elif prior is not None and refines and not off_catalog:
         # "under 4 credits", "not Oak", "remember that": the conversation's product carries over.
@@ -834,11 +969,13 @@ def plan_chat(
     else:
         return {
             "status": "not_offered",
-            "reply": "No seller in this marketplace offers that. Harbor can buy workshop captions or a contract review.",
+            "reply": "No seller in this marketplace offers that. Harbor can buy workshop captions, a contract review or groceries.",
             "clarify": None,
             "query": None,
             "budget": None,
             "exclude": [],
+            "items": None,
+            "line": None,
             "filters": None,
             "note": None,
             "refined": False,
@@ -852,10 +989,24 @@ def plan_chat(
         return _clarify("caption_style")
     if product == "contract_review" and depth_slot.confidence < threshold:
         return _clarify("contract_depth")
-    if intent.budget.status == "conflict":
-        options = [(value, _credits(value)) for value in intent.budget.candidates]
+    active_budget = _budget_of(product, intent)
+    if active_budget.status == "conflict":
+        if product == "groceries":
+            options = [(value, f"${value}") for value in active_budget.candidates]
+            if len(active_budget.candidates) == 2:
+                question = f"Which budget did you mean: ${active_budget.candidates[0]} or ${active_budget.candidates[1]}?"
+            else:
+                question = "Your message names more than one budget. What’s the most you want to spend?"
+            return _clarify("budget", question, options)
+        options = [(value, _credits(value)) for value in active_budget.candidates]
         return _clarify("budget", "Your message names more than one budget. What’s the most you want to spend?", options)
-    if intent.budget.status == "out_of_range":
+    if active_budget.status == "out_of_range":
+        if product == "groceries":
+            return _clarify(
+                "budget",
+                "A grocery budget is a whole number of dollars from 1 to 99. What's the most you want to spend?",
+                [],
+            )
         return _clarify(
             "budget",
             f"Budgets are whole credits from {MIN_BUDGET} to {MAX_BUDGET}. What’s the most you want to spend?",
@@ -865,21 +1016,41 @@ def plan_chat(
         return _clarify("lasting")
 
     mentioned: set[str] = set()
-    style = depth = "not_mentioned"
+    style = depth = line = "not_mentioned"
+    items_tuple: tuple[str, ...] = ()
     if product == "captions":
         if style_slot.value != "not_mentioned":
             style = style_slot.value
             mentioned.add("style")
         elif base is not None:
             style = base.style
-    else:
+    elif product == "contract_review":
         if depth_slot.value != "not_mentioned":
             depth = depth_slot.value
             mentioned.add("depth")
         elif base is not None:
             depth = base.depth
-    if intent.budget.status == "ok":
-        cap = intent.budget.value
+    else:
+        if intent.line == "organic":
+            line = "organic"
+            mentioned.add("line")
+        elif base is not None:
+            line = base.line
+        base_items = canonical_items(usual)
+        prior_items = base.items if base is not None and base.items else ()
+        if items is None:
+            items_tuple = prior_items or base_items
+        else:
+            if items.base or (not items.named and not prior_items):
+                start = base_items
+            elif items.named:
+                start = items.named
+            else:
+                start = prior_items
+            remove_set = set(items.remove)
+            items_tuple = canonical_items(tuple(i for i in (*start, *items.add) if i not in remove_set))
+    if active_budget.status == "ok":
+        cap = active_budget.value
         mentioned.add("cap")
     else:
         cap = base.cap if base is not None else None
@@ -890,7 +1061,7 @@ def plan_chat(
     if sellers.exclude:
         mentioned.add("exclude")
     lasting = lasting_slot.value == "lasting"
-    state = FilterState(product, style, depth, cap, tuple(sorted(excluded)), lasting)
+    state = FilterState(product, style, depth, cap, tuple(sorted(excluded)), lasting, line=line, items=items_tuple)
 
     note: NoteCandidate | None = None
     note_skipped = None
@@ -910,12 +1081,15 @@ def plan_chat(
     kept = same and (
         (product == "captions" and "style" not in mentioned and prior.style != "not_mentioned")
         or (product == "contract_review" and "depth" not in mentioned and prior.depth != "not_mentioned")
+        or (product == "groceries" and "line" not in mentioned and prior.line != "not_mentioned")
+        or (product == "groceries" and bool(prior.items) and not (items and (items.base or items.named)))
         or ("cap" not in mentioned and prior.cap is not None)
         or bool(prior.exclude)
     )
     from_pins = base is not None and not same and (
         (product == "captions" and "style" not in mentioned and base.style != "not_mentioned")
         or (product == "contract_review" and "depth" not in mentioned and base.depth != "not_mentioned")
+        or (product == "groceries" and "line" not in mentioned and base.line != "not_mentioned")
         or ("cap" not in mentioned and base.cap is not None)
         or bool(set(base.exclude) & set(state.exclude))
     )
@@ -936,6 +1110,8 @@ def plan_chat(
         "query": state.query,
         "budget": state.cap,
         "exclude": list(state.exclude),
+        "items": list(state.items) if product == "groceries" and state.items else None,
+        "line": state.line if product == "groceries" and state.line != "not_mentioned" else None,
         "filters": state.to_dict(),
         "note": note.to_dict() if note else None,
         "refined": inherited or kept,

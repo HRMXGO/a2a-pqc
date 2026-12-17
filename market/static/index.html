@@ -34,7 +34,7 @@
       <div>
         <p class="role">You are the buyer. <span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> is your AI buying agent.</p>
         <h1 id="headline" aria-label="Tell LightHouse what you need."><span aria-hidden="true">Tell 💡House what you need.</span></h1>
-        <p id="description"><span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> finds seller agents and compares their offers. You decide who to hire.</p>
+        <p id="description">Where buying and selling agents trade securely, whether your business is open or closed. Your buying and selling agents work side by side: buy what you need, and earn from what you sell.</p>
       </div>
 
       <span class="harbor" aria-hidden="true">
@@ -99,14 +99,14 @@
           <form id="chat-form">
             <label for="chat-input" class="sr-only">Message to LightHouse</label>
             <textarea id="chat-input" rows="2" maxlength="280" aria-describedby="chat-note"
-                      placeholder="I need captions with speaker names for my workshop, max 5 credits" required></textarea>
+                      placeholder="Veggies and fruit for the week under $60, or workshop captions max 5 credits" required></textarea>
             <button type="submit" id="btn-chat" class="primary" disabled>Send</button>
           </form>
           <div class="voice">
             <button type="button" id="btn-voice" class="secondary" aria-pressed="false" aria-describedby="voice-note" disabled aria-label="Talk to LightHouse"><span aria-hidden="true">Talk to 💡House</span></button>
             <p id="voice-state" role="status" data-state="off">Voice is off.</p>
           </div>
-          <p id="chat-note"><span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> reads your request and searches for you. It keeps this conversation’s filters in session memory. It buys or saves a rule only when you click. By voice, it buys only after you repeat the seller, tier and price it reads back, up to 10 credits per conversation.</p>
+          <p id="chat-note"><span role="img" aria-label="LightHouse"><span aria-hidden="true">💡House</span></span> reads your request and searches for you. It keeps this conversation’s filters in session memory. It buys or saves a rule only when you click. By voice, it buys only after you repeat the seller, tier and price it reads back, within your grocery budget or up to 10 credits per conversation.</p>
           <p id="voice-note">Voice uses your browser’s speech recognition: in Chrome, speech is processed by Google.</p>
         </section>
         <p class="or-search">Or search the directory yourself</p>
@@ -116,7 +116,7 @@
               <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
             </svg>
             <input id="query" type="search" aria-label="Search the marketplace" maxlength="120"
-                   placeholder="Workshop captions or contract review" required>
+                   placeholder="Groceries, workshop captions or contract review" required>
           </label>
           <button type="submit" id="btn-search" class="primary" disabled>Search</button>
         </form>
@@ -144,10 +144,11 @@
         <section class="card captions" aria-labelledby="caption-title" id="captions" hidden>
           <div class="caption-head">
             <h2 id="caption-title">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <svg id="caption-icon" class="icon" viewBox="0 0 24 24" aria-hidden="true">
                 <rect x="2" y="4" width="20" height="16" rx="3"/>
                 <path d="M6 11h2m4 0h6M6 15h6m4 0h2"/>
               </svg>
+              <img id="receipt-logo" class="logo" alt="" hidden>
               <span id="caption-heading">Sample captions</span>
             </h2>
             <button type="button" id="btn-download" class="link" hidden>
@@ -172,6 +173,18 @@
                   <tr><th scope="col">Risk</th><th scope="col">Clause</th><th scope="col">Why it matters</th><th scope="col">Suggested fix</th></tr>
                 </thead>
                 <tbody id="findings-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div id="basket" hidden>
+            <div class="table-wrap">
+              <table id="basket-lines">
+                <caption id="basket-caption">Grocery receipt</caption>
+                <thead>
+                  <tr><th scope="col">Item</th><th scope="col">Price</th></tr>
+                </thead>
+                <tbody id="basket-body"></tbody>
+                <tfoot id="basket-foot"></tfoot>
               </table>
             </div>
           </div>
@@ -205,7 +218,7 @@
           <div id="rules" hidden>
             <dl>
               <div><dt id="style-label">Caption style</dt><dd id="style"></dd></div>
-              <div><dt>Budget per order</dt><dd id="budget"></dd></div>
+              <div><dt id="budget-label">Budget per order</dt><dd id="budget"></dd></div>
             </dl>
             <p id="rule-reason" class="reason" hidden></p>
           </div>

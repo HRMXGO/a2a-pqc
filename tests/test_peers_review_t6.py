@@ -30,6 +30,7 @@ from market.wire import (
     A2A_VERSION,
     EXTENSION_URI,
     SUITE_ID,
+    TLS_LEAF_ROLES,
     WIRE_VERSION,
     WireError,
     build_client_ssl_context,
@@ -65,7 +66,7 @@ def _paths(tmp_path: Path, run: str) -> Any:
 
 def test_i1_second_cluster_on_busy_ports_fails_closed(tmp_path: Path) -> None:
     paths = _paths(tmp_path, "busy1")
-    base_port = _free_port_block(4)
+    base_port = _free_port_block(len(TLS_LEAF_ROLES))
 
     async def _run() -> None:
         first = PeerCluster(paths, base_port=base_port)
@@ -91,7 +92,7 @@ def test_i1_peer_that_exits_early_fails_closed(tmp_path: Path) -> None:
     paths = _paths(tmp_path, "exit1")
     # Mint cannot load its application keys, so its process exits at startup.
     (crypto_dir(paths) / "mint_keys.json").unlink()
-    base_port = _free_port_block(4)
+    base_port = _free_port_block(len(TLS_LEAF_ROLES))
 
     async def _run() -> None:
         cluster = PeerCluster(paths, base_port=base_port)
@@ -109,7 +110,7 @@ def test_i1_peer_that_exits_early_fails_closed(tmp_path: Path) -> None:
 def test_i1_health_pid_mismatch_is_port_busy(tmp_path: Path) -> None:
     """A healthy answer from a process other than the child just spawned is rejected."""
     paths = _paths(tmp_path, "pid1")
-    base_port = _free_port_block(4)
+    base_port = _free_port_block(len(TLS_LEAF_ROLES))
 
     async def _run() -> None:
         # An in-process Mint (pid == this test process) already holds Mint's port.

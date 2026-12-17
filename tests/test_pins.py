@@ -40,18 +40,23 @@ SPEAKERS_4 = "Workshop captions must include speaker names, within 4 credits, ne
 FULL = "Contract reviews must be a full clause review."
 NO_OAK = "Never hire Oak for workshop captions."
 CAP_3 = "Workshop captions must stay within 3 credits."
-BRIEFS = {"captions": {"mode": "basic", "cap": 5}, "contract_review": {"mode": "scan", "cap": 6}}
+BRIEFS = {
+    "captions": {"mode": "basic", "cap": 5},
+    "contract_review": {"mode": "scan", "cap": 6},
+    "groceries": {"mode": "any", "cap": 60},
+}
 
 
 def _pin(content: str, rule: tuple[str, int] | None = None, entry: str | None = "n1") -> Pin:
     return Pin.make(content, pinned_at=NOW, rule=rule, source=None if entry is None else (SID, entry))
 
 
-def _truth(captions=None, contracts=None, notes=None) -> dict:
+def _truth(captions=None, contracts=None, groceries=None, notes=None) -> dict:
     return {
         "rules": {
             "captions": {"brief": BRIEFS["captions"], "effective": captions or BRIEFS["captions"]},
             "contract_review": {"brief": BRIEFS["contract_review"], "effective": contracts or BRIEFS["contract_review"]},
+            "groceries": {"brief": BRIEFS["groceries"], "effective": groceries or BRIEFS["groceries"]},
         },
         "notes": notes or {},
     }
@@ -61,19 +66,20 @@ def _truth(captions=None, contracts=None, notes=None) -> dict:
 
 
 def test_every_note_harbor_words_reads_back_into_its_filters() -> None:
+    from market.chat_session import KEY_FIELD
+
     sellers = sorted(SELLER_NAMES)
     seen = 0
     for (product, kind, key), cap, count in itertools.product(NOTE_HEADS, (None, 1, 4, 99), (0, 1, 2, 3)):
         exclude = tuple(sorted(sellers[:count]))
-        captions = product == "captions"
+        field_name = KEY_FIELD[product]
         state = FilterState(
             product,
-            style=key if captions else "not_mentioned",
-            depth="not_mentioned" if captions else key,
+            **{field_name: key},
             cap=cap,
             exclude=exclude,
         )
-        mentioned = {"style", "depth"} | ({"cap"} if cap else set()) | ({"exclude"} if exclude else set())
+        mentioned = {field_name} | ({"cap"} if cap else set()) | ({"exclude"} if exclude else set())
         note = compose_note(state, mentioned, kind, 0.9)
         if note is None:
             continue
@@ -406,3 +412,42 @@ def test_the_adapter_checks_pinned_notes_by_strict_shape(tmp_path: Path) -> None
     for bad in [{**good, "extra": 1}, {**good, "pin_id": ""}, {**good, "content": "x" * 401}, "x"]:
         with pytest.raises(MarketMemoryError, match="Check pinned notes"):
             asyncio.run(market.adapter.permanent_notes([bad]))
+
+
+def test_grocery_rule_pin_greeting_and_sd1_per_product_rule_pin_read_check(tmp_path: Path) -> None:
+    # A6: grocery rule pin without explicit cap in note inherits $60 from mirrored rule -> exact greeting.
+    g_pin = _pin("Groceries must be organic.", ("organic", 60), entry="ng1")
+    board = Board((g_pin,))
+    baselines = board.baselines()
+    assert baselines["groceries"] == FilterState("groceries", line="organic", cap=60, lasting=True)
+    greeting = describe_pins(baselines)
+    assert greeting == "I remember: organic produce, $60 budget."
+    assert "credit" not in greeting.casefold()
+
+    # Reconcile rebuilds a grocery rule pin from long-term memory.
+    rebuilt_board, changes, complete = reconcile(Board(), _truth(groceries={"mode": "organic", "cap": 60}), NOW)
+    assert complete is True
+    assert len(changes) == 1
+    assert rebuilt_board.rule_pin("groceries").content == "Groceries must be organic, within $60."
+
+    # SD1 / I7: one rule pin per product (3 products) accepted on read; two caption rule pins refused.
+    store = PinStore.for_run(tmp_path)
+    three = Board((
+        _pin(rule_content("captions", "speakers", 4), ("speakers", 4), entry="r1"),
+        _pin(rule_content("contract_review", "full", 6), ("full", 6), entry="r2"),
+        g_pin,
+    ))
+    store.write(three)
+    assert len(store.read().pins) == 3
+
+    dup_cap = {
+        "version": 1,
+        "pins": [
+            _pin(rule_content("captions", "speakers", 4), ("speakers", 4), entry="r1").to_dict(),
+            _pin(rule_content("captions", "speakers", 3), ("speakers", 3), entry="r2").to_dict(),
+        ],
+        "history": [],
+    }
+    store.path.write_text(json.dumps(dup_cap), encoding="utf-8")
+    with pytest.raises(PinError, match="not valid"):
+        store.read()

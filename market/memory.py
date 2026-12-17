@@ -17,6 +17,7 @@ from uuid import UUID
 from dotenv import dotenv_values
 
 from market import DLT_JSON_BACKEND
+from market.groceries import ITEMS as GROCERY_ITEMS, canonical_items as canonical_grocery_items
 from market.chat_session import (
     ChatSessionError,
     FilterState,
@@ -32,17 +33,23 @@ from market.buyer import (
     BUILD_DATASET,
     CONTRACT_OFFERS_DATASET,
     CONTRACT_RULES_DATASET,
+    GROCERY_OFFERS_DATASET,
+    GROCERY_RULES_DATASET,
     OFFERS_DATASET,
     RULES_DATASET,
     EvidenceError,
     decide_contract_from_records,
     decide_from_records,
+    decide_grocery_from_records,
     MAX_CORRECTION_VERSIONS,
     NOTE_ID_RE,
     format_contract_feedback_sentence,
     format_feedback_sentence,
+    format_grocery_feedback_sentence,
     parse_contract_offer_record,
     parse_contract_rule_record,
+    parse_grocery_offer_record,
+    parse_grocery_rule_record,
     parse_offer_record,
     parse_rule_record,
 )
@@ -58,6 +65,8 @@ RECALL_QUERY = "Harbor WebVTT offers, requirements and producer corrections"
 GRAPH_QUERY = "Harbor caption offers, rules, and relationships"
 CONTRACT_RECALL_QUERY = "Harbor contract review offers, contract brief and producer corrections"
 CONTRACT_GRAPH_QUERY = "Harbor contract review offers, rules, and relationships"
+GROCERY_RECALL_QUERY = "Harbor grocery store offers, grocery brief and producer corrections"
+GROCERY_GRAPH_QUERY = "Harbor grocery store offers, rules, and relationships"
 BUILD_QUESTION = "Why did we change how the buyer verifies memory and corrections?"
 
 EXPECTED_PROVIDER: dict[str, Any] = {
@@ -96,7 +105,23 @@ _UNSAFE_ENV_PREFIXES = (
 CUTOFF_FILE_NAME = "memory_cutoff.json"
 LOADING_MARKER_NAME = "loading.json"
 CONTRACT_LOADING_MARKER_NAME = "contracts_loading.json"
+GROCERY_LOADING_MARKER_NAME = "groceries_loading.json"
 _CONTRACT_KEYS = ("contract_offers_dataset_id", "contract_rules_dataset_id", "contract_expected_rule_count")
+_GROCERY_KEYS = ("grocery_offers_dataset_id", "grocery_rules_dataset_id", "grocery_expected_rule_count")
+_DATASET_ID_KEYS = (
+    "offers_dataset_id",
+    "rules_dataset_id",
+    "build_dataset_id",
+    "contract_offers_dataset_id",
+    "contract_rules_dataset_id",
+    "grocery_offers_dataset_id",
+    "grocery_rules_dataset_id",
+)
+
+
+def _dataset_ids(ready: Mapping[str, Any]) -> list[str]:
+    """Every dataset UUID currently present in readiness, across all products and build."""
+    return [str(ready[key]) for key in _DATASET_ID_KEYS if ready.get(key)]
 
 
 def _check_taught(taught: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -409,6 +434,69 @@ def write_cutoff_flag(paths: RunPaths, enabled: bool) -> bool:
     return read_cutoff_flag(paths)
 
 
+GROCERY_ORDERS_FILE = "grocery_orders.json"
+
+
+def _grocery_orders_path(paths: RunPaths) -> Path:
+    return paths.run_dir / GROCERY_ORDERS_FILE
+
+
+def read_grocery_orders(paths: RunPaths) -> dict[str, Any]:
+    """Read private buyer-owned grocery delivery state (delivered count + last items)."""
+    path = _grocery_orders_path(paths)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {"delivered": 0, "last_items": ()}
+    except OSError as exc:
+        raise MemoryError("invalid_readiness", "Grocery order state is unreadable or unsafe.") from exc
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            st = os.fstat(handle.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+                raise MemoryError(
+                    "invalid_readiness",
+                    "Grocery order state must be a private file owned by this user.",
+                )
+            raw = handle.read(4097)
+    except MemoryError:
+        raise
+    except OSError as exc:  # pragma: no cover
+        raise MemoryError("invalid_readiness", "Grocery order state could not be read.") from exc
+    if len(raw) > 4096:
+        raise MemoryError("invalid_readiness", "Grocery order state exceeds size limit.")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise MemoryError("invalid_readiness", "Grocery order state is not valid JSON.") from exc
+    if not isinstance(data, dict) or set(data.keys()) != {"delivered", "last_items"}:
+        raise MemoryError("invalid_readiness", "Grocery order state has invalid fields.")
+    delivered = data["delivered"]
+    last_items = data["last_items"]
+    if type(delivered) is not int or delivered < 0:
+        raise MemoryError("invalid_readiness", "Grocery delivered count is invalid.")
+    if not isinstance(last_items, list) or len(last_items) > len(GROCERY_ITEMS):
+        raise MemoryError("invalid_readiness", "Grocery last_items list is invalid.")
+    try:
+        canon = canonical_grocery_items(last_items)
+    except ValueError as exc:
+        raise MemoryError("invalid_readiness", "Grocery last_items contains an unknown item.") from exc
+    if list(canon) != last_items:
+        raise MemoryError("invalid_readiness", "Grocery last_items must be unique and in canonical order.")
+    return {"delivered": delivered, "last_items": canon}
+
+
+def record_grocery_delivery(paths: RunPaths, items: Sequence[str]) -> dict[str, Any]:
+    """Increment the grocery delivery counter and store the delivered list atomically."""
+    current = read_grocery_orders(paths)
+    canon = canonical_grocery_items(items)
+    if not canon:
+        raise MemoryError("invalid_readiness", "Delivered grocery basket cannot be empty.")
+    updated = {"delivered": current["delivered"] + 1, "last_items": list(canon)}
+    _atomic_write_json(_grocery_orders_path(paths), updated)
+    return {"delivered": updated["delivered"], "last_items": canon}
+
+
 def parse_build_excerpt(raw: str) -> tuple[str, str]:
     if not isinstance(raw, str):
         raise MemoryError("invalid_build_excerpt", "Build excerpt must be text.")
@@ -673,25 +761,22 @@ class MemoryAdapter:
                 "dataset_isolation_error",
                 "Offers and rules datasets share the same UUID.",
             )
-        present = [key in data for key in _CONTRACT_KEYS]
-        if any(present):
-            # Contract memory is optional, but all or nothing and isolated from the caption datasets.
+        for label, keys in (("Contract", _CONTRACT_KEYS), ("Grocery", _GROCERY_KEYS)):
+            present = [key in data for key in keys]
+            if not any(present):
+                continue
             if not all(present):
-                raise MemoryError("invalid_readiness", "Contract memory readiness is incomplete.")
-            if not _valid_rule_count(data["contract_expected_rule_count"]):
-                raise MemoryError("invalid_readiness", "Invalid contract rule count in readiness.")
-            ids = []
-            for key in _CONTRACT_KEYS[:2]:
+                raise MemoryError("invalid_readiness", f"{label} memory readiness is incomplete.")
+            if not _valid_rule_count(data[keys[2]]):
+                raise MemoryError("invalid_readiness", f"Invalid {label.lower()} rule count in readiness.")
+            for key in keys[:2]:
                 try:
                     UUID(str(data[key]))
                 except ValueError as exc:
                     raise MemoryError("invalid_readiness", f"Invalid dataset UUID for {key}.") from exc
-                ids.append(str(data[key]))
-            ids += [str(data["offers_dataset_id"]), str(data["rules_dataset_id"])]
-            if data.get("build_dataset_id"):
-                ids.append(str(data["build_dataset_id"]))
-            if len(set(ids)) != len(ids):
-                raise MemoryError("dataset_isolation_error", "Contract datasets must not share a UUID.")
+        ids = _dataset_ids(data)
+        if len(set(ids)) != len(ids):
+            raise MemoryError("dataset_isolation_error", "Marketplace datasets must not share a UUID.")
         return data
 
     async def _remember_one(
@@ -1238,7 +1323,7 @@ class MemoryAdapter:
             words = turn.get("question")
             if (
                 not isinstance(link, dict) or set(link) != _REASON_KEYS
-                or link["rule"] not in ("F1", "F2")
+                or link["rule"] not in ("F1", "F2", "F3")
                 or isinstance(link["version"], bool) or not isinstance(link["version"], int)
                 or not 1 <= link["version"] <= MAX_CORRECTION_VERSIONS
                 or not isinstance(link["note"], str) or not NOTE_ID_RE.fullmatch(link["note"])
@@ -1515,13 +1600,23 @@ class MemoryAdapter:
 
         return await self._locked_session(work, timeout=self._read_timeout_s)
 
+    def _recall_for_product(self, product: str) -> Any:
+        recalls = {
+            "captions": self.recall_evidence,
+            "contract_review": self.recall_contract_evidence,
+            "groceries": self.recall_grocery_evidence,
+        }
+        if product not in recalls:
+            raise MemoryError("bad_request", f"Unknown product '{product}'.")
+        return recalls[product]
+
     async def rule_state(self, product: str = "captions") -> dict[str, Any]:
-        """A product's brief (B1 or B2) and its latest correction version, freshly recalled.
+        """A product's brief (B1, B2 or B3) and its latest correction version, freshly recalled.
 
         A permanent rule from the chat can only lower the brief's cap, and the thread names
         the rule it replaces.
         """
-        recall = self.recall_contract_evidence if product == "contract_review" else self.recall_evidence
+        recall = self._recall_for_product(product)
         rules = (await recall(include_graph=False))["decision"]["rules"]
         brief = next(r for r in rules if r["kind"] == "brief")
         versions = [r for r in rules if r["kind"] == "feedback"]
@@ -1584,7 +1679,7 @@ class MemoryAdapter:
             if len(offer_uuids) != 1 or len(rule_uuids) != 1:
                 raise MemoryError("dataset_isolation_error", "Contract records resolved to inconsistent dataset UUIDs.")
             offers_uuid, rules_uuid = next(iter(offer_uuids)), next(iter(rule_uuids))
-            existing = {str(ready["offers_dataset_id"]), str(ready["rules_dataset_id"]), str(ready.get("build_dataset_id"))}
+            existing = set(_dataset_ids(ready))
             if offers_uuid == rules_uuid or {str(offers_uuid), str(rules_uuid)} & existing:
                 raise MemoryError("dataset_isolation_error", "Contract datasets must have their own UUIDs.")
 
@@ -1703,6 +1798,176 @@ class MemoryAdapter:
             taught=taught,
         )
 
+    # --- grocery memory: same proof as captions and contracts, in two more datasets --------
+
+    async def load_groceries(self, groceries_path: Path) -> dict[str, Any]:
+        """Add grocery offers (G1-G5) and brief B3 to a loaded run, once."""
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            ready = self.read_readiness()
+            if "grocery_offers_dataset_id" in ready:
+                raise MemoryError("already_loaded", f"Run '{self.paths.run}' already has grocery memory.")
+            marker = self.paths.run_dir / GROCERY_LOADING_MARKER_NAME
+            if os.path.lexists(marker):
+                raise MemoryError(
+                    "store_not_clean",
+                    f"Run '{self.paths.run}' already had a grocery load attempt. Choose a fresh run name.",
+                )
+            try:
+                lines = [
+                    line.strip()
+                    for line in Path(groceries_path).read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            except (OSError, UnicodeDecodeError) as exc:
+                raise MemoryError("invalid_seed_files", "Grocery seed file could not be read as UTF-8 text.") from exc
+            try:
+                rule_lines = [line for line in lines if line.startswith("B3 ")]
+                parsed_rules = [parse_grocery_rule_record(line) for line in rule_lines]
+                parsed_offers = [parse_grocery_offer_record(line) for line in lines if line not in rule_lines]
+            except EvidenceError as exc:
+                raise MemoryError(exc.code, exc.message) from exc
+            if sorted(o.record_id for o in parsed_offers) != ["G1", "G2", "G3", "G4", "G5"] or [
+                r.record_id for r in parsed_rules
+            ] != ["B3"]:
+                raise MemoryError(
+                    "invalid_seed_files", "Grocery seed file must contain G1-G5 offers plus the B3 brief."
+                )
+
+            sdk = self._get_sdk()
+            t0 = time.perf_counter()
+            # Never cleared: a failed grocery load leaves a dirty store that must not be retried.
+            _atomic_write_json(marker, {"run": self.paths.run, "started": True})
+            offer_uuids = {
+                await self._remember_one(sdk, rec.text, dataset_name=GROCERY_OFFERS_DATASET) for rec in parsed_offers
+            }
+            rule_uuids = {
+                await self._remember_one(sdk, rec.text, dataset_name=GROCERY_RULES_DATASET) for rec in parsed_rules
+            }
+            if len(offer_uuids) != 1 or len(rule_uuids) != 1:
+                raise MemoryError("dataset_isolation_error", "Grocery records resolved to inconsistent dataset UUIDs.")
+            offers_uuid, rules_uuid = next(iter(offer_uuids)), next(iter(rule_uuids))
+            existing = set(_dataset_ids(ready))
+            if offers_uuid == rules_uuid or {str(offers_uuid), str(rules_uuid)} & existing:
+                raise MemoryError("dataset_isolation_error", "Grocery datasets must have their own UUIDs.")
+
+            updated = {
+                **ready,
+                "grocery_offers_dataset_id": str(offers_uuid),
+                "grocery_rules_dataset_id": str(rules_uuid),
+                "grocery_expected_rule_count": 1,
+            }
+            verified = await self._recall_grocery_unlocked(updated, include_graph=True, require_graph=True)
+            _atomic_write_json(self.paths.ready_file, updated)
+            verified.update(
+                status="loaded",
+                grocery_offers_dataset_id=str(offers_uuid),
+                grocery_rules_dataset_id=str(rules_uuid),
+                load_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
+            return verified
+
+    def _grocery_ready(self, ready: Mapping[str, Any]) -> Mapping[str, Any]:
+        if "grocery_offers_dataset_id" not in ready:
+            raise MemoryError(
+                "not_loaded",
+                f"Run '{self.paths.run}' has no grocery memory. Load the grocery sample first.",
+            )
+        return ready
+
+    async def _recall_grocery_unlocked(
+        self,
+        ready: Mapping[str, Any],
+        *,
+        include_graph: bool = True,
+        require_graph: bool = False,
+    ) -> dict[str, Any]:
+        sdk = self._get_sdk()
+        offers_id = str(ready["grocery_offers_dataset_id"])
+        rules_id = str(ready["grocery_rules_dataset_id"])
+        expected = int(ready["grocery_expected_rule_count"])
+        t0 = time.perf_counter()
+        entries = await self._recall_chunks_with_retry(
+            sdk, GROCERY_RECALL_QUERY, [UUID(offers_id), UUID(rules_id)], top_k=_recall_top_k(5, expected)
+        )
+        recall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        offer_texts, rule_texts, excerpts = self._parse_market_chunks(
+            entries,
+            offers_id,
+            rules_id,
+            names=(GROCERY_OFFERS_DATASET, GROCERY_RULES_DATASET),
+            correction_id="F3",
+            brief_label="From the grocery brief",
+        )
+        try:
+            decision = decide_grocery_from_records(offer_texts, rule_texts, expected_rule_count=expected)
+        except EvidenceError as exc:
+            raise MemoryError(exc.code, exc.message) from exc
+        graph_status, graph_links = "skipped", []
+        if include_graph:
+            graph_status, graph_links = await self._recall_graph_evidence(
+                sdk,
+                {offers_id: GROCERY_OFFERS_DATASET, rules_id: GROCERY_RULES_DATASET},
+                require_each=require_graph,
+                query=GROCERY_GRAPH_QUERY,
+            )
+        return {
+            "status": decision["status"],
+            "run": self.paths.run,
+            "pid": os.getpid(),
+            "decision": decision,
+            "evidence": {
+                "sources": [
+                    {"dataset_name": GROCERY_OFFERS_DATASET, "dataset_id": offers_id, "label": "Grocery store bulletin"},
+                    {"dataset_name": GROCERY_RULES_DATASET, "dataset_id": rules_id, "label": "Grocery brief & corrections"},
+                ],
+                "excerpts": excerpts,
+                "graph_status": graph_status,
+                "graph_links": graph_links,
+            },
+            "readiness": {
+                "offers_dataset_id": offers_id,
+                "rules_dataset_id": rules_id,
+                "expected_rule_count": expected,
+                "grocery_expected_rule_count": expected,
+                "build_loaded": bool(ready.get("build_dataset_id")),
+            },
+            "timing_ms": {
+                "recall_ms": recall_ms,
+                "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            },
+        }
+
+    async def recall_grocery_evidence(self, *, include_graph: bool = True) -> dict[str, Any]:
+        self._require_connected()
+        if self._lock.locked():
+            raise MemoryError("memory_busy", "Another memory operation is already in progress.")
+        async with self._lock:
+            ready = self._grocery_ready(self.read_readiness())
+            recalled = await self._recall_grocery_unlocked(ready, include_graph=include_graph)
+            await self._attach_reasons(recalled)
+            self._require_connected()
+            return recalled
+
+    async def record_grocery_feedback(
+        self, mode: str, cap: int, *, taught: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Store a grocery rule as the next version of F3, as captions do with F1."""
+        return await self._record_correction(
+            mode,
+            cap,
+            recall=self._recall_grocery_unlocked,
+            ready_for=self._grocery_ready,
+            count_key="grocery_expected_rule_count",
+            dataset_key="grocery_rules_dataset_id",
+            dataset_name=GROCERY_RULES_DATASET,
+            sentence=format_grocery_feedback_sentence,
+            rule_id="F3",
+            taught=taught,
+        )
+
     async def load_build_decision(self) -> dict[str, Any]:
         """Remember the reviewed excerpt from the adapter's fixed path, once per run."""
         self._require_connected()
@@ -1737,10 +2002,7 @@ class MemoryAdapter:
                 normalized,
                 dataset_name=BUILD_DATASET,
             )
-            if str(build_uuid) in {
-                str(ready["offers_dataset_id"]),
-                str(ready["rules_dataset_id"]),
-            }:
+            if str(build_uuid) in set(_dataset_ids(ready)):
                 raise MemoryError(
                     "dataset_isolation_error",
                     "Build dataset UUID collided with a marketplace dataset UUID.",

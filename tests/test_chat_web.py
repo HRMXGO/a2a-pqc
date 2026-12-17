@@ -197,7 +197,9 @@ def test_chat_clarifies_or_declines_without_contacting_sellers(tmp_path: Path) -
     async def scenario(post, session, base) -> None:
         asked = await post("chat", {"message": "boba tea nearby"})
         assert asked["status"] == "clarify" and asked["chat"]["clarify"]["slot"] == "product"
-        assert [o["value"] for o in asked["chat"]["clarify"]["options"]] == ["captions", "contract_review", "not_offered"]
+        assert [o["value"] for o in asked["chat"]["clarify"]["options"]] == [
+            "captions", "contract_review", "groceries", "not_offered",
+        ]
         declined = await post("chat", {"message": "boba tea nearby", "resolved": {"product": "not_offered"}})
         assert declined["status"] == "not_offered" and "No seller" in declined["chat"]["reply"]
         style = await post("chat", {"message": "basic captions with speaker names for my workshop"})

@@ -60,7 +60,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     fb_help = (
         "Teach 💡House a rule. It is stored in Cognee as the next version of the correction: "
-        "'speakers' or 'basic' for captions (F1), 'full' or 'scan' for contract review (F2)."
+        "'speakers' or 'basic' for captions (F1), 'full' or 'scan' for contract review (F2), "
+        "'organic' or 'any' for groceries (F3)."
     )
     p_fb = sub.add_parser(
         "feedback",
@@ -68,7 +69,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description=fb_help + " 💡House follows the latest version and keeps the earlier ones as history; "
         "saving the rule it already follows changes nothing. The cap may not exceed the brief's.",
     )
-    p_fb.add_argument("mode", choices=("speakers", "basic", "full", "scan"))
+    p_fb.add_argument("mode", choices=("speakers", "basic", "full", "scan", "organic", "any"))
     p_fb.add_argument("--cap", type=int, required=True)
 
     p_lc = sub.add_parser(
@@ -76,6 +77,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Add the contract review sample (offers C1, C2, W1 and brief B2) to a loaded run, once.",
     )
     p_lc.add_argument("--contracts", default=str(REPO_ROOT / "data" / "contracts.txt"))
+
+    p_lg = sub.add_parser(
+        "load-groceries",
+        help="Add the grocery sample (offers G1-G5 and brief B3) to a loaded run, once.",
+    )
+    p_lg.add_argument("--groceries", default=str(REPO_ROOT / "data" / "groceries.txt"))
 
     sub.add_parser(
         "load-build",
@@ -85,10 +92,16 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("ask-build", help="Ask Cognee about the recorded build decision.")
     sub.add_parser("check-config", help="Report boolean provider configuration readiness.")
     p_init = sub.add_parser("init", help="Provision per-run keys and TLS certificates.")
-    p_init.add_argument(
+    p_init_mode = p_init.add_mutually_exclusive_group()
+    p_init_mode.add_argument(
         "--rotate-tls",
         action="store_true",
         help="Replace only the short-lived TLS leaves of an initialized run; keeps the AEAD keys.",
+    )
+    p_init_mode.add_argument(
+        "--grocery-seed",
+        default=None,
+        help="Seed for grocery weekly flyers ('demo' or 16 lowercase hex chars; default random).",
     )
     p_buy = sub.add_parser("buy", help="Recall memory and execute an encrypted caption purchase.")
     p_buy.add_argument(
@@ -136,10 +149,21 @@ def _print_result(payload: dict[str, Any], *, as_json: bool) -> None:
         print(f"decision: {dec.get('summary')}")
         for offer in dec.get("offers", []):
             marker = "*" if offer.get("selected") else "-"
-            print(
-                f"  {marker} {offer['seller_name']}: {offer['credits']} credits, "
-                f"{offer['mode']} ({offer['status_label']})"
-            )
+            if "credits" in offer:
+                print(
+                    f"  {marker} {offer['seller_name']}: {offer['credits']} credits, "
+                    f"{offer['mode']} ({offer['status_label']})"
+                )
+            elif "quote" in offer:
+                print(
+                    f"  {marker} {offer['seller_name']}: ${offer['quote']['total']} delivered, "
+                    f"{offer['mode']} ({offer['status_label']})"
+                )
+            else:
+                print(
+                    f"  {marker} {offer['seller_name']}: {offer['mode']}, "
+                    f"{offer['distance_tenths'] / 10:.1f} mi, ${offer['delivery']} delivery"
+                )
         evidence = payload.get("evidence") or {
             "excerpts": payload.get("excerpts", []),
             "graph_status": payload.get("graph_status"),
@@ -196,7 +220,11 @@ async def _dispatch_async(
     service = BuyerService(adapter)
 
     if args.command == "init":
-        res = rotate_run_tls(adapter.paths) if args.rotate_tls else init_run_crypto(adapter.paths)
+        res = (
+            rotate_run_tls(adapter.paths)
+            if args.rotate_tls
+            else init_run_crypto(adapter.paths, grocery_seed=args.grocery_seed)
+        )
         return 0, res
     if args.command == "load":
         res = await service.load(Path(args.offers), Path(args.brief))
@@ -205,11 +233,19 @@ async def _dispatch_async(
         res = await service.ask()
         return (0 if res["status"] == "selected" else 2), res
     if args.command == "feedback":
-        product = "contract_review" if args.mode in ("full", "scan") else "captions"
+        if args.mode in ("full", "scan"):
+            product = "contract_review"
+        elif args.mode in ("organic", "any"):
+            product = "groceries"
+        else:
+            product = "captions"
         res = await service.feedback(args.mode, args.cap, product)
-        return (0 if res["status"] == "selected" else 2), res
+        return (0 if res["status"] in ("selected", "recalled") else 2), res
     if args.command == "load-contracts":
         res = await service.load_contracts(Path(args.contracts))
+        return 0, res
+    if args.command == "load-groceries":
+        res = await service.load_groceries(Path(args.groceries))
         return 0, res
     if args.command == "peer":
         base_port = int(os.environ.get("MARKET_BASE_PORT", str(DEFAULT_BASE_PORT)))

@@ -86,7 +86,7 @@ cmd_conf_commit() { [ -f "$CONF.new" ] && mv "$CONF.new" "$CONF"; log "app.conf 
 cmd_conf_show() { load_conf; local k; for k in $CONF_KEYS; do printf '%s=%q\n' "$k" "${!k}"; done; }
 
 cmd_run() {
-  # One-off command with the app's exact env. `feedback` stores the next version of a rule (F1 or F2) in a
+  # One-off command with the app's exact env. `feedback` stores the next version of a rule (F1, F2 or F3) in a
   # run's Cognee store; versions are never removed, so it needs ALLOW_WRITES=1 and is always refused on
   # PROTECTED_RUNS (default: demo) - P8 review B1.
   app_env
@@ -111,7 +111,9 @@ cmd_run_state() {
   # build_checkpoint_id; each saved caption rule version (F1 v1, v2, ...) raises expected_rule_count by one, so
   # rules=N means the brief plus N-1 versions. Contract memory (if the release has it): contracts_loading.json
   # on a load-contracts attempt, contract_* keys in ready.json, and each F2 version raises
-  # contract_expected_rule_count by one. corrected = at least one F1 or F2 version written.
+  # contract_expected_rule_count by one. Grocery memory (if the release has it): groceries_loading.json on a
+  # load-groceries attempt, grocery_* keys in ready.json, each F3 version raises grocery_expected_rule_count
+  # by one, and grocery_orders.json tracks grocery_delivered. corrected = at least one F1, F2 or F3 version.
   local name=${1:-}; valid_run "$name" || { log "run name must be 1-24 lowercase letters/digits"; exit 2; }
   python3 - "$STATE/$name" "$name" "$APP_DIR" <<'PY2'
 import json, os, sys
@@ -122,17 +124,30 @@ try:
         r = json.load(fh)
 except (OSError, ValueError):
     pass
-def n(key):
-    v = r.get(key)
+orders = {}
+try:
+    with open(os.path.join(d, "grocery_orders.json"), encoding="utf-8") as fh:
+        orders = json.load(fh)
+except (OSError, ValueError):
+    pass
+def n(key, src=r):
+    v = src.get(key) if isinstance(src, dict) else None
     return v if isinstance(v, int) and not isinstance(v, bool) else None
-f1, f2 = (n("expected_rule_count") or 0) > 1, (n("contract_expected_rule_count") or 0) > 1
+f1 = (n("expected_rule_count") or 0) > 1
+f2 = (n("contract_expected_rule_count") or 0) > 1
+f3 = (n("grocery_expected_rule_count") or 0) > 1
+delivered = n("delivered", orders) or 0
 print(f"run={name} initialized={int(os.path.isdir(os.path.join(d, 'crypto')))} "
       f"load_attempted={int(os.path.lexists(os.path.join(d, 'loading.json')))} loaded={int(bool(r))} "
       f"built={int(bool(r.get('build_checkpoint_id')))} rules={r.get('expected_rule_count', '-')} "
       f"contracts_available={int(os.path.isfile(os.path.join(app, 'data', 'contracts.txt')))} "
       f"contracts_attempted={int(os.path.lexists(os.path.join(d, 'contracts_loading.json')))} "
       f"contracts={int('contract_offers_dataset_id' in r)} contract_rules={r.get('contract_expected_rule_count', '-')} "
-      f"corrected={int(f1 or f2)} checkpoint={r.get('build_checkpoint_id') or '-'}")
+      f"corrected={int(f1 or f2 or f3)} checkpoint={r.get('build_checkpoint_id') or '-'} "
+      f"groceries_available={int(os.path.isfile(os.path.join(app, 'data', 'groceries.txt')))} "
+      f"groceries_attempted={int(os.path.lexists(os.path.join(d, 'groceries_loading.json')))} "
+      f"groceries={int('grocery_offers_dataset_id' in r)} grocery_rules={r.get('grocery_expected_rule_count', '-')} "
+      f"grocery_delivered={delivered}")
 PY2
 }
 

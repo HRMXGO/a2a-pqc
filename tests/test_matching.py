@@ -76,7 +76,7 @@ def test_search_scores_live_tiers_and_keeps_memory_evidence(marketplace, query: 
     assert set(sdk.recall_calls[0]["dataset_ids"]) == {
         sdk.datasets_by_name[name] for name in (OFFERS_DATASET, RULES_DATASET)
     }
-    client.discover.assert_awaited_once_with()
+    client.discover.assert_awaited_once_with(sellers=["mint", "pine", "oak"])
     client.execute_order.assert_not_awaited()
 
 
@@ -161,15 +161,26 @@ def test_unrelated_request_cannot_be_purchased_with_a_known_offer_id(marketplace
 
 
 def test_search_uses_live_service_description_and_tags(marketplace) -> None:
+    from market.buyer import _matches_query, _search_terms
+
     service, _, client = marketplace
     first, second = client.discover.return_value[:2]
-    client.discover.return_value = [
+    # Live matching checks service, description and tags directly.
+    synthetic = [
         {**first, "service": "Reception", "description": "Entrance", "tags": ["invitation"]},
         {**second, "service": "Seminar", "description": "Dialogue", "tags": ["keynote"]},
     ]
     for query in ("seminar", "dialogue", "keynote"):
-        offers = asyncio.run(service.search(query))["decision"]["offers"]
-        assert [o["record_id"] for o in offers] == ["P1"]
+        terms = _search_terms(query)
+        assert [r["record_id"] for r in synthetic if _matches_query(r, terms)] == ["P1"]
+    # Through BuyerService, registry pre-match scopes discovery and live rows are still filtered.
+    client.discover.return_value = [
+        {**first, "service": "Reception", "description": "Entrance", "tags": ["invitation"]},
+        {**second, "service": "Workshop captions", "description": "Plain dialogue", "tags": ["webvtt"]},
+    ]
+    assert [o["record_id"] for o in asyncio.run(service.search("dialogue"))["decision"]["offers"]] == ["P1"]
+    assert [o["record_id"] for o in asyncio.run(service.search("webvtt"))["decision"]["offers"]] == ["P1"]
+    client.discover.return_value = synthetic
     assert asyncio.run(service.search(QUERY))["status"] == "empty"
     assert asyncio.run(service.purchase("keynote", "O1"))["status"] == "refused"
     client.execute_order.assert_not_awaited()
@@ -296,7 +307,7 @@ def test_cutoff_stops_the_next_operation(marketplace, when: str) -> None:
 
         service.adapter.recall_evidence = recall_then_cut
     else:
-        async def discover_then_cut():
+        async def discover_then_cut(*_args: Any, **_kwargs: Any) -> Any:
             service.set_cutoff(True)
             return client.discover.return_value
 
